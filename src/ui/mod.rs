@@ -831,9 +831,9 @@ impl Dashboard {
     }
     /// The menu bar and system tray stay icon-only. No limit or usage text.
     fn update_tray(&mut self) {
-        if let Some(tray) = &self.tray {
-            tray.icon.set_title(tray::menu_bar_title());
-            let _ = tray.icon.set_tooltip(Some(tray::TOOLTIP));
+        if let Some(icon) = self.tray.as_ref().and_then(|tray| tray.icon.as_ref()) {
+            icon.set_title(tray::menu_bar_title());
+            let _ = icon.set_tooltip(Some(tray::TOOLTIP));
         }
     }
     fn perform(&mut self, action: UiAction, window: &mut Window, cx: &mut Context<Self>) {

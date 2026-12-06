@@ -6583,6 +6583,7 @@ dependencies = [
  "dirs 6.0.0",
  "gpui",
  "gpui-component",
+ "gtk",
  "objc2",
  "objc2-app-kit",
  "raw-window-handle",
