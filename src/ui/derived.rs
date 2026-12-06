@@ -155,7 +155,15 @@ impl Dashboard {
         current.wanted = Some(key.clone());
         // Replacing the task drops the previous one, which cancels it.
         current.task = Some(cx.spawn(async move |view, cx| {
-            let value = cx.background_executor().spawn(async move { work() }).await;
+            let value = cx
+                .background_executor()
+                .spawn(async move {
+                    let started = super::timing::start();
+                    let value = work();
+                    super::timing::finish(started, std::any::type_name::<V>(), 0.5);
+                    value
+                })
+                .await;
             let _ = view.update(cx, |view, cx| {
                 let current = slot(&mut view.derived);
                 if current.wanted.as_ref() != Some(&key) {

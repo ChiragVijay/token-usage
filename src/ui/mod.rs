@@ -5,6 +5,7 @@ mod insights;
 mod layout;
 mod table;
 mod theme;
+mod timing;
 mod tray;
 mod views;
 mod window;
@@ -107,6 +108,21 @@ enum UiAction {
     UpdateDelay,
 }
 
+/// Background work and tray events reach the window through here. Each message
+/// wakes the window at once; nothing polls.
+#[derive(Clone)]
+struct Inbox {
+    messages: Sender<RefreshMsg>,
+    wake: futures::channel::mpsc::UnboundedSender<()>,
+}
+impl Inbox {
+    fn send(&self, message: RefreshMsg) {
+        if self.messages.send(message).is_ok() {
+            let _ = self.wake.unbounded_send(());
+        }
+    }
+}
+
 enum RefreshMsg {
     /// The cached history, read from disk after the window opens.
     Loaded(Option<Snapshot>),
@@ -118,6 +134,8 @@ enum RefreshMsg {
         result: Result<token_usage::update::Check, String>,
     },
     UpdateInstalled(Result<token_usage::update::Install, String>),
+    Menu(tray_icon::menu::MenuEvent),
+    Tray(tray_icon::TrayIconEvent),
 }
 
 pub struct Dashboard {
@@ -146,13 +164,12 @@ pub struct Dashboard {
     tray_error: Option<String>,
     last_minute: Instant,
     receiver: Receiver<RefreshMsg>,
-    sender: Sender<RefreshMsg>,
+    sender: Inbox,
     last_refresh: Instant,
     focus: FocusHandle,
     toast: Option<(String, Instant)>,
     tray: Option<tray::Tray>,
     compact: bool,
-    pending_size: Option<Size<Pixels>>,
     activity_page: usize,
     model_query: Entity<InputState>,
     activity_query: Entity<InputState>,
@@ -184,7 +201,19 @@ pub struct Dashboard {
 
 impl Dashboard {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (sender, receiver) = mpsc::channel();
+        let (messages, receiver) = mpsc::channel();
+        let (wake, mut woken) = futures::channel::mpsc::unbounded::<()>();
+        let sender = Inbox { messages, wake };
+        {
+            let inbox = sender.clone();
+            tray_icon::menu::MenuEvent::set_event_handler(Some(move |event| {
+                inbox.send(RefreshMsg::Menu(event));
+            }));
+            let inbox = sender.clone();
+            tray_icon::TrayIconEvent::set_event_handler(Some(move |event| {
+                inbox.send(RefreshMsg::Tray(event));
+            }));
+        }
         let (config, error) = match Config::load() {
             Ok(config) => (config, None),
             Err(error) => (Config::default(), Some(error.to_string())),
@@ -194,7 +223,7 @@ impl Dashboard {
             let sender = sender.clone();
             std::thread::spawn(move || {
                 let snapshot = Store::open().and_then(|store| store.load()).ok().flatten();
-                let _ = sender.send(RefreshMsg::Loaded(snapshot));
+                sender.send(RefreshMsg::Loaded(snapshot));
             });
         }
         // Settings are written by one thread in order, keeping only the latest.
@@ -207,7 +236,7 @@ impl Dashboard {
                         config = newer;
                     }
                     if let Err(error) = config.save() {
-                        let _ = sender.send(RefreshMsg::Message(error.to_string()));
+                        sender.send(RefreshMsg::Message(error.to_string()));
                     }
                 }
             });
@@ -282,7 +311,6 @@ impl Dashboard {
             toast: error.map(|error| (error, Instant::now())),
             tray: None,
             compact: false,
-            pending_size: None,
             activity_page: 0,
             model_query,
             activity_query,
@@ -312,17 +340,32 @@ impl Dashboard {
                 });
             }),
         };
+        // Messages are handled the moment they arrive. Wakes that pile up while
+        // the window is busy fold into one pass.
         cx.spawn_in(window, async move |view, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
+            use futures::StreamExt;
+            while woken.next().await.is_some() {
+                while woken.try_recv().is_ok() {}
                 if cx
-                    .update(|window, cx| view.update(cx, |view, cx| view.tick(window, cx)))
+                    .update(|window, cx| view.update(cx, |view, cx| view.drain(window, cx)))
                     .is_err()
                 {
                     break;
                 }
+            }
+        })
+        .detach();
+        // Clocks: scheduled refresh, the minute rollover and toast expiry. Each
+        // pass is a few comparisons and repaints only when something changed.
+        cx.spawn_in(window, async move |view, cx| {
+            loop {
+                if cx
+                    .update(|window, cx| view.update(cx, |view, cx| view.housekeep(window, cx)))
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
             }
         })
         .detach();
@@ -394,7 +437,7 @@ impl Dashboard {
                         .is_none_or(|at| at.elapsed() >= Duration::from_millis(300))
                     {
                         last.set(Some(Instant::now()));
-                        let _ = sender.send(RefreshMsg::Update(Arc::new(snapshot.clone())));
+                        sender.send(RefreshMsg::Update(Arc::new(snapshot.clone())));
                     }
                 })
             }));
@@ -402,7 +445,7 @@ impl Dashboard {
                 Ok(result) => result.map(Arc::new).map_err(|error| error.to_string()),
                 Err(_) => Err("Usage scan stopped unexpectedly. Refresh to retry.".into()),
             };
-            let _ = sender_done.send(RefreshMsg::Done(result));
+            sender_done.send(RefreshMsg::Done(result));
         });
         cx.notify();
     }
@@ -550,7 +593,7 @@ impl Dashboard {
         let sender = self.sender.clone();
         std::thread::spawn(move || {
             let result = token_usage::update::check();
-            let _ = sender.send(RefreshMsg::UpdateChecked { manual, result });
+            sender.send(RefreshMsg::UpdateChecked { manual, result });
         });
         cx.notify();
     }
@@ -565,15 +608,12 @@ impl Dashboard {
         let sender = self.sender.clone();
         std::thread::spawn(move || {
             let result = token_usage::update::install(&offer);
-            let _ = sender.send(RefreshMsg::UpdateInstalled(result));
+            sender.send(RefreshMsg::UpdateInstalled(result));
         });
         cx.notify();
     }
-    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(size) = self.pending_size.take() {
-            window.resize(size);
-            cx.notify();
-        }
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    fn housekeep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tray_attempted {
             self.tray_attempted = true;
             match tray::create() {
@@ -597,7 +637,35 @@ impl Dashboard {
             self.update_auto = true;
             self.check_update(false, cx);
         }
-        // Apply only the newest history among this tick's messages.
+        if token_usage::pricing::take_updated() {
+            self.invalidate();
+            cx.notify();
+        }
+        if self.last_minute.elapsed() >= Duration::from_secs(60) {
+            self.last_minute = Instant::now();
+            self.invalidate();
+            cx.notify();
+        }
+        if self.tray.is_some() {
+            self.ensure_today(cx);
+        }
+        if !self.refreshing
+            && !self.loading
+            && self.last_refresh.elapsed() >= Duration::from_secs(self.config.refresh_seconds)
+        {
+            self.refresh(cx);
+        }
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|(_, time)| time.elapsed() > Duration::from_secs(12))
+        {
+            self.toast = None;
+            cx.notify();
+        }
+    }
+    fn drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Apply only the newest history among the waiting messages.
         let mut latest = None;
         let mut restart_for_update = false;
         while let Ok(message) = self.receiver.try_recv() {
@@ -668,6 +736,12 @@ impl Dashboard {
                         }
                     }
                 }
+                RefreshMsg::Menu(event) => {
+                    if self.menu_event(event, window, cx) {
+                        return;
+                    }
+                }
+                RefreshMsg::Tray(event) => self.tray_event(event, window, cx),
                 RefreshMsg::UpdateInstalled(result) => {
                     self.update_busy = false;
                     match result {
@@ -696,33 +770,15 @@ impl Dashboard {
             self.pending_refresh = false;
             self.refresh(cx);
         }
-        if token_usage::pricing::take_updated() {
-            self.invalidate();
-            cx.notify();
-        }
-        if self.last_minute.elapsed() >= Duration::from_secs(60) {
-            self.last_minute = Instant::now();
-            self.invalidate();
-            cx.notify();
-        }
-        if self.tray.is_some() {
-            self.ensure_today(cx);
-        }
-        if !self.refreshing
-            && !self.loading
-            && self.last_refresh.elapsed() >= Duration::from_secs(self.config.refresh_seconds)
+    }
+    /// Returns true when the app is quitting.
+    fn menu_event(
+        &mut self,
+        event: tray_icon::menu::MenuEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         {
-            self.refresh(cx);
-        }
-        if self
-            .toast
-            .as_ref()
-            .is_some_and(|(_, time)| time.elapsed() > Duration::from_secs(12))
-        {
-            self.toast = None;
-            cx.notify();
-        }
-        while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
             if let Some(tray) = &self.tray {
                 let action = if event.id == tray.overview {
                     Some(UiAction::Page(Page::Overview))
@@ -743,7 +799,7 @@ impl Dashboard {
                     let quit = matches!(action, UiAction::Quit);
                     self.perform(action, window, cx);
                     if quit {
-                        return;
+                        return true;
                     }
                     if show_window {
                         window::show(window, cx);
@@ -751,7 +807,15 @@ impl Dashboard {
                 }
             }
         }
-        while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
+        false
+    }
+    fn tray_event(
+        &mut self,
+        event: tray_icon::TrayIconEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        {
             if !cfg!(target_os = "macos")
                 && matches!(
                     event,
@@ -763,7 +827,7 @@ impl Dashboard {
                 )
             {
                 self.compact = true;
-                self.resize_window(window, size(px(440.), px(700.)));
+                self.resize_window(window, size(px(440.), px(700.)), cx);
                 window.focus(&self.focus);
                 window::show(window, cx);
                 cx.notify();
@@ -777,11 +841,16 @@ impl Dashboard {
             .filter(|status| token_usage::config::listed_on_dashboard(&self.config, status))
             .collect()
     }
-    fn resize_window(&mut self, window: &mut Window, size: Size<Pixels>) {
-        self.pending_size = None;
+    fn resize_window(&mut self, window: &mut Window, size: Size<Pixels>, cx: &mut Context<Self>) {
         if window::restore_before_resize(window) {
             // Windows restores asynchronously. Resize after its placement has settled.
-            self.pending_size = Some(size);
+            cx.spawn_in(window, async move |_, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let _ = cx.update(|window, _| window.resize(size));
+            })
+            .detach();
         } else {
             window.resize(size);
         }
@@ -847,7 +916,7 @@ impl Dashboard {
                 self.detail = None;
                 if self.compact {
                     self.compact = false;
-                    self.resize_window(window, size(px(1280.), px(860.)));
+                    self.resize_window(window, size(px(1280.), px(860.)), cx);
                 }
                 window.focus(&self.focus);
             }
@@ -983,7 +1052,7 @@ impl Dashboard {
                 } else {
                     size(px(1280.), px(860.))
                 };
-                self.resize_window(window, size);
+                self.resize_window(window, size, cx);
                 window.focus(&self.focus);
             }
             UiAction::Quit => cx.quit(),
@@ -1110,6 +1179,7 @@ impl Dashboard {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let started = timing::start();
         // Starts background work for anything out of date; renders what is ready.
         self.ensure_derived(cx);
         let theme = self.theme();
@@ -1158,7 +1228,12 @@ impl Render for Dashboard {
                 )
                 .into_any_element()
         };
-        div()
+        let page = if self.compact {
+            "quick view"
+        } else {
+            self.page.title()
+        };
+        let root = div()
             .id("root")
             .track_focus(&self.focus)
             .size_full()
@@ -1197,7 +1272,9 @@ impl Render for Dashboard {
                         .shadow_lg()
                         .child(message.clone()),
                 )
-            })
+            });
+        timing::finish(started, &format!("render {page}"), 2.);
+        root
     }
 }
 pub fn assets() -> Assets {

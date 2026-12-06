@@ -162,6 +162,8 @@ pub fn mono_font() -> &'static str {
         "Menlo"
     }
 }
+/// Linux keeps the system title bar, so it reads neither color.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 #[derive(Clone, Copy)]
 pub struct TitleBarColors {
     pub background: u32,
