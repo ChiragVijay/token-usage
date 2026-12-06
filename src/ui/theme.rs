@@ -5,7 +5,6 @@ use token_usage::model::Provider;
 pub struct Theme {
     pub bg: u32,
     pub panel: u32,
-    pub sidebar: u32,
     pub ink: u32,
     pub muted: u32,
     /// Axis ticks and other tertiary text.
@@ -14,41 +13,53 @@ pub struct Theme {
     /// Chart gridlines; quieter than `line`.
     pub grid: u32,
     pub wash: u32,
+    /// Background of a segmented control; `chip` is its selected segment.
+    pub well: u32,
+    pub chip: u32,
+    /// Empty part of a bar, and the neutral fill of a bar.
+    pub track: u32,
+    pub bar: u32,
     pub focus: u32,
-    pub warn: u32,
     pub danger: u32,
+    pub good: u32,
 }
 impl Theme {
     pub fn new(dark: bool) -> Self {
         if dark {
             Self {
-                bg: 0x131417,
-                panel: 0x1b1c20,
-                sidebar: 0x16171a,
-                ink: 0xeceef1,
-                muted: 0x9ba1ab,
-                faint: 0x6d737d,
-                line: 0x2b2d33,
-                grid: 0x24262b,
-                wash: 0x26282e,
-                focus: 0x7c9cff,
-                warn: 0xd9a441,
-                danger: 0xef6b6b,
+                bg: 0x232428,
+                panel: 0x2a2b30,
+                ink: 0xedeef1,
+                muted: 0xa0a4ad,
+                faint: 0x8b9099,
+                line: 0x37383d,
+                grid: 0x2e2f34,
+                wash: 0x2e2f34,
+                well: 0x33353a,
+                chip: 0x4a4c53,
+                track: 0x38393e,
+                bar: 0x7a7b80,
+                focus: 0x0a84ff,
+                danger: 0xff6b5e,
+                good: 0x4cc38a,
             }
         } else {
             Self {
-                bg: 0xf6f7f9,
+                bg: 0xffffff,
                 panel: 0xffffff,
-                sidebar: 0xf6f7f9,
-                ink: 0x1d2025,
-                muted: 0x646b76,
-                faint: 0x9aa1ac,
-                line: 0xe4e7ec,
-                grid: 0xf0f2f5,
-                wash: 0xeceef2,
-                focus: 0x3b6ef5,
-                warn: 0xb7791f,
-                danger: 0xd64545,
+                ink: 0x1a1b1f,
+                muted: 0x62666f,
+                faint: 0x6e737c,
+                line: 0xebebed,
+                grid: 0xf2f2f4,
+                wash: 0xf4f4f6,
+                well: 0xf0f0f2,
+                chip: 0xffffff,
+                track: 0xededef,
+                bar: 0xb3b4b7,
+                focus: 0x007aff,
+                danger: 0xd1352a,
+                good: 0x0f8a5f,
             }
         }
     }
@@ -59,9 +70,6 @@ impl Theme {
 pub const TYPE_CAPTION: f32 = 12.;
 pub const TYPE_BODY: f32 = 14.;
 pub const TYPE_TITLE: f32 = 16.;
-pub const TYPE_DISPLAY: f32 = 20.;
-pub const TYPE_FIGURE: f32 = 24.;
-pub const TYPE_LEAD: f32 = 32.;
 /// Space on a 4px grid. A parent sets the gap; a child does not carry a margin
 /// of its own. Related items use a smaller step than the groups around them.
 pub const SPACE_2XS: f32 = 4.;
@@ -81,40 +89,26 @@ pub const TEXT_ACTION_HEIGHT: f32 = 20.;
 pub const RADIUS: f32 = 6.;
 pub const PANEL_RADIUS: f32 = 10.;
 pub const CONTROL_HEIGHT: f32 = SPACE_XL;
-/// Gap under a chart heading, and the legend row reserved beneath the chart.
-/// `chart_block_height` is the panel minus padding, the heading, this gap and the legend.
-pub const CHART_GAP: f32 = SPACE_XS;
-pub const LEGEND_BLOCK: f32 = 28.;
 /// Provider dot, and the gap before the name beside it. Column headers that
 /// sit over a dotted cell reserve the same space.
 pub const MARK_SIZE: f32 = 7.;
 pub const MARK_GAP: f32 = 6.;
-/// Live-status pip. Smaller than a provider dot so it reads as state, not identity.
-pub const STATUS_PIP: f32 = 6.;
 
-/// Height left for a chart, including its own axis, inside a panel of `panel_height`.
-pub fn chart_block_height(panel_height: f32, legend: bool) -> f32 {
-    panel_height
-        - SPACE_M * 2.
-        - CONTROL_HEIGHT
-        - CHART_GAP
-        - if legend { LEGEND_BLOCK } else { 0. }
-}
-/// Series colors from Notion's tag palette, so charts stay distinct without shouting.
+/// Brand-near colors for logos and series. Each reads on white and on the dark background.
 pub fn color(provider: Provider, dark: bool) -> u32 {
     match (provider, dark) {
-        (Provider::Codex, false) => 0x337ea9,
-        (Provider::Claude, false) => 0xd9730d,
-        (Provider::Cursor, false) => 0x9065b0,
-        (Provider::Codex, true) => 0x529cca,
-        (Provider::Claude, true) => 0xe08a3c,
-        (Provider::Cursor, true) => 0xa484c7,
-        (Provider::Kiro, false) => 0xad4381,
-        (Provider::Kiro, true) => 0xd779b0,
-        (Provider::Antigravity, false) => 0x268269,
-        (Provider::Antigravity, true) => 0x53b99d,
-        (Provider::OpenCode, false) => 0x68707c,
-        (Provider::OpenCode, true) => 0xb4bcc8,
+        (Provider::Codex, false) => 0x3b78f2,
+        (Provider::Claude, false) => 0xe07a3f,
+        (Provider::Cursor, false) => 0x8758e8,
+        (Provider::Kiro, false) => 0xd63f78,
+        (Provider::Antigravity, false) => 0x139e73,
+        (Provider::OpenCode, false) => 0x6a7485,
+        (Provider::Codex, true) => 0x6b9cff,
+        (Provider::Claude, true) => 0xf0965f,
+        (Provider::Cursor, true) => 0xa585f2,
+        (Provider::Kiro, true) => 0xeb6f9d,
+        (Provider::Antigravity, true) => 0x3cc79b,
+        (Provider::OpenCode, true) => 0xa3acba,
     }
 }
 pub fn tint(provider: Provider, dark: bool) -> u32 {
@@ -133,24 +127,9 @@ pub fn tint(provider: Provider, dark: bool) -> u32 {
         (Provider::OpenCode, true) => 0x323944,
     }
 }
-/// Token-type series: input, output, cache read, cache write.
-pub fn token_colors(dark: bool) -> [u32; 4] {
-    if dark {
-        [0x529cca, 0xe08a3c, 0x4b5563, 0xa484c7]
-    } else {
-        [0x337ea9, 0xd9730d, 0xc3cbd6, 0x9065b0]
-    }
-}
 pub fn body_font() -> &'static str {
     if cfg!(target_os = "windows") {
         "Segoe UI"
-    } else {
-        ".AppleSystemUIFont"
-    }
-}
-pub fn display_font() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "Segoe UI Variable Display"
     } else {
         ".AppleSystemUIFont"
     }
@@ -296,6 +275,10 @@ impl gpui::AssetSource for Assets {
             "activity" => "<path d='M3 12h4l3-7 4 14 3-7h4'/>",
             "models" => "<path d='m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5'/>",
             "limits" => "<circle cx='12' cy='12' r='9'/><path d='M12 7v5l4 2'/>",
+            "cost" => {
+                "<path d='M12 2v20M17 6.5c-1-1.5-2.8-2.3-5-2.3-2.8 0-4.7 1.4-4.7 3.4 0 4.9 10.2 2.6 10.2 7.8 0 2.1-2.1 3.6-5.2 3.6-2.4 0-4.4-1-5.3-2.6'/>"
+            }
+            "tokens" => "<path d='M4 7h16M4 12h16M4 17h10'/>",
             "connections" => "<path d='M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4'/>",
             "settings" => {
                 "<path d='M4 7h16M4 17h16'/><circle cx='9' cy='7' r='3' fill='white'/><circle cx='15' cy='17' r='3' fill='white'/>"
@@ -329,14 +312,7 @@ mod tests {
 
     #[test]
     fn type_steps_climb_without_a_jump() {
-        let steps = [
-            TYPE_CAPTION,
-            TYPE_BODY,
-            TYPE_TITLE,
-            TYPE_DISPLAY,
-            TYPE_FIGURE,
-            TYPE_LEAD,
-        ];
+        let steps = [TYPE_CAPTION, TYPE_BODY, TYPE_TITLE];
         for pair in steps.windows(2) {
             let ratio = pair[1] / pair[0];
             assert!(
@@ -356,7 +332,6 @@ mod tests {
             assert_eq!(pair[1] % 4., 0.);
         }
         assert_eq!(CONTROL_HEIGHT, SPACE_XL);
-        assert_eq!(CHART_GAP, SPACE_XS);
     }
 
     fn luma(rgb: u32) -> u32 {
@@ -378,13 +353,5 @@ mod tests {
         assert!(luma(light.background) > 2000);
         assert!(luma(light.text) < 500);
         assert_ne!(dark.background, light.background);
-    }
-
-    #[test]
-    fn chart_plot_keeps_the_heading_and_legend() {
-        let with_legend = chart_block_height(300., true);
-        let bare = chart_block_height(300., false);
-        assert!(with_legend > 160.);
-        assert_eq!(bare - with_legend, LEGEND_BLOCK);
     }
 }

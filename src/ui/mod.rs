@@ -1,12 +1,15 @@
+mod activity;
 mod charts;
 mod controls;
 mod derived;
-mod insights;
 mod layout;
+mod pocket;
+mod settings;
 mod table;
 mod theme;
 mod timing;
 mod tray;
+mod usage;
 mod views;
 mod window;
 
@@ -35,46 +38,21 @@ use token_usage::{
     providers,
     store::Store,
 };
+use usage::{Group, Mode};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
-    Overview,
-    Insights,
+    Usage,
     Activity,
-    Models,
-    Limits,
-    Connections,
     Settings,
 }
 impl Page {
     fn title(self) -> &'static str {
         match self {
-            Self::Overview => "Accounts",
-            Self::Insights => "Insights",
+            Self::Usage => "Usage",
             Self::Activity => "Activity",
-            Self::Models => "Models",
-            Self::Limits => "Limits",
-            Self::Connections => "Connections",
             Self::Settings => "Settings",
         }
-    }
-    fn icon(self) -> &'static str {
-        match self {
-            Self::Overview => "overview",
-            Self::Insights => "insights",
-            Self::Activity => "activity",
-            Self::Models => "models",
-            Self::Limits => "limits",
-            Self::Connections => "connections",
-            Self::Settings => "settings",
-        }
-    }
-    /// Pages whose numbers follow the selected period.
-    fn uses_period(self) -> bool {
-        matches!(
-            self,
-            Self::Overview | Self::Insights | Self::Activity | Self::Models
-        )
     }
 }
 #[derive(Clone)]
@@ -83,7 +61,6 @@ enum UiAction {
     Page(Page),
     Period(Period),
     Provider(Option<Provider>),
-    AccountActivity(Provider),
     Sort(Table, Column),
     ResetSort(Table),
     CostFilter(Table, CostFilter),
@@ -95,7 +72,8 @@ enum UiAction {
     Dark,
     Compact,
     Quit,
-    Metric(bool),
+    Mode(Mode),
+    Group(Group),
     /// The one control on an on row. Sets a folder, sets a Cursor CSV, or clears that hint.
     ConnectionHint(Provider),
     Interval(u64),
@@ -155,7 +133,8 @@ pub struct Dashboard {
     page: Page,
     period: Period,
     provider: Option<Provider>,
-    token_chart: bool,
+    mode: Mode,
+    group: Group,
     /// Hovered chart and bar index, for dimming the other bars.
     hovered: Option<(&'static str, usize)>,
     refreshing: bool,
@@ -171,12 +150,8 @@ pub struct Dashboard {
     tray: Option<tray::Tray>,
     compact: bool,
     activity_page: usize,
-    model_query: Entity<InputState>,
     activity_query: Entity<InputState>,
-    model_sort: Sort,
     activity_sort: Sort,
-    project_sort: Sort,
-    model_cost: CostFilter,
     activity_cost: CostFilter,
     _input_subscriptions: Vec<Subscription>,
     /// `None` shows as many rows as fit in the window.
@@ -258,11 +233,6 @@ impl Dashboard {
                 true
             }
         });
-        let model_query = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Search models or accounts")
-                .clean_on_escape()
-        });
         let activity_query = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Search models, accounts or projects")
@@ -271,11 +241,6 @@ impl Dashboard {
         let input_subscriptions = vec![
             // The input paints the keystroke itself. Filtering starts in the
             // background at once and replaces any search still running.
-            cx.subscribe(&model_query, |view, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.ensure_derived(cx);
-                }
-            }),
             cx.subscribe(&activity_query, |view, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     view.activity_page = 0;
@@ -294,10 +259,11 @@ impl Dashboard {
             has_records: [false; Provider::COUNT],
             loading: true,
             saver,
-            page: Page::Overview,
+            page: Page::Usage,
             period: Period::Month,
             provider: None,
-            token_chart: true,
+            mode: Mode::Limits,
+            group: Group::Model,
             hovered: None,
             refreshing: false,
             pending_refresh: false,
@@ -312,12 +278,8 @@ impl Dashboard {
             tray: None,
             compact: false,
             activity_page: 0,
-            model_query,
             activity_query,
-            model_sort: Sort::new(Column::Tokens),
             activity_sort: Sort::new(Column::Time),
-            project_sort: Sort::new(Column::Tokens),
-            model_cost: CostFilter::All,
             activity_cost: CostFilter::All,
             _input_subscriptions: input_subscriptions,
             activity_rows: None,
@@ -644,10 +606,8 @@ impl Dashboard {
         if self.last_minute.elapsed() >= Duration::from_secs(60) {
             self.last_minute = Instant::now();
             self.invalidate();
+            self.update_tray();
             cx.notify();
-        }
-        if self.tray.is_some() {
-            self.ensure_today(cx);
         }
         if !self.refreshing
             && !self.loading
@@ -765,6 +725,7 @@ impl Dashboard {
         }
         if let Some(snapshot) = latest {
             self.set_live(snapshot);
+            self.update_tray();
         }
         if self.pending_refresh && !self.refreshing && !self.loading {
             self.pending_refresh = false;
@@ -781,7 +742,7 @@ impl Dashboard {
         {
             if let Some(tray) = &self.tray {
                 let action = if event.id == tray.overview {
-                    Some(UiAction::Page(Page::Overview))
+                    Some(UiAction::Page(Page::Usage))
                 } else if event.id == tray.compact {
                     Some(UiAction::Compact)
                 } else if event.id == tray.refresh {
@@ -827,7 +788,11 @@ impl Dashboard {
                 )
             {
                 self.compact = true;
-                self.resize_window(window, size(px(440.), px(700.)), cx);
+                self.resize_window(
+                    window,
+                    size(px(pocket::POCKET_SIZE.0), px(pocket::POCKET_SIZE.1)),
+                    cx,
+                );
                 window.focus(&self.focus);
                 window::show(window, cx);
                 cx.notify();
@@ -861,33 +826,6 @@ impl Dashboard {
             .map(|cost| self.money(cost))
             .unwrap_or_else(|| analytics::empty_value().into())
     }
-    fn cost_caption(&self, totals: &analytics::Totals) -> String {
-        if totals.events == 0 {
-            return "No usage".into();
-        }
-        if totals.reported_rows + totals.estimated_rows > 0 {
-            let sep = analytics::separator();
-            let caption = match (totals.reported_rows, totals.estimated_rows) {
-                (_, 0) => "Reported".to_string(),
-                (0, _) => format!("Estimated{sep}API rates"),
-                _ => "Reported + estimated".to_string(),
-            };
-            return if totals.events > totals.reported_rows + totals.estimated_rows {
-                match (totals.reported_rows, totals.estimated_rows) {
-                    (_, 0) => format!("Partial{sep}reported"),
-                    (0, _) => format!("Partial{sep}estimated"),
-                    _ => format!("Partial{sep}reported + estimated"),
-                }
-            } else {
-                caption
-            };
-        }
-        match token_usage::pricing::state() {
-            token_usage::pricing::RateState::Loading => "Loading model rates".into(),
-            token_usage::pricing::RateState::Unavailable => "Model rates unavailable".into(),
-            token_usage::pricing::RateState::Ready => "No public rate".into(),
-        }
-    }
     fn event_cost(&self, record: &token_usage::model::UsageRecord) -> (String, String) {
         match analytics::record_cost(record) {
             Some((cost, false)) => (self.money(cost), "Reported".into()),
@@ -899,10 +837,32 @@ impl Dashboard {
         }
     }
     /// The menu bar and system tray stay icon-only. No limit or usage text.
+    /// The icon gains a dot when an allowance will run out before it resets,
+    /// and the hover text names the first one.
     fn update_tray(&mut self) {
-        if let Some(icon) = self.tray.as_ref().and_then(|tray| tray.icon.as_ref()) {
-            icon.set_title(tray::menu_bar_title());
-            let _ = icon.set_tooltip(Some(tray::TOOLTIP));
+        if self.tray.is_none() {
+            return;
+        }
+        let first = self
+            .limit_rows()
+            .into_iter()
+            .filter_map(|row| row.out_at.map(|at| (at, row.provider)))
+            .min();
+        let tooltip = match first {
+            Some((at, provider)) if !self.config.privacy => format!(
+                "{}\n{} runs out {}",
+                tray::TOOLTIP,
+                provider.account_name(),
+                usage::when(at)
+            ),
+            _ => tray::TOOLTIP.to_string(),
+        };
+        if let Some(tray) = &mut self.tray {
+            tray.show(first.is_some());
+            if let Some(icon) = &tray.icon {
+                icon.set_title(tray::menu_bar_title());
+                let _ = icon.set_tooltip(Some(tooltip));
+            }
         }
     }
     fn perform(&mut self, action: UiAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -910,9 +870,6 @@ impl Dashboard {
             UiAction::Noop => {}
             UiAction::Page(page) => {
                 self.page = page;
-                if page == Page::Overview {
-                    self.provider = None;
-                }
                 self.detail = None;
                 if self.compact {
                     self.compact = false;
@@ -931,35 +888,20 @@ impl Dashboard {
                 self.hovered = None;
             }
             UiAction::Refresh => self.refresh(cx),
-            UiAction::AccountActivity(provider) => {
-                self.provider = Some(provider);
-                self.page = Page::Activity;
-                self.activity_page = 0;
-                self.activity_cost = CostFilter::All;
-                self.activity_query
-                    .update(cx, |input, cx| input.set_value("", window, cx));
-                self.detail = None;
-                window.focus(&self.focus);
-            }
             UiAction::Sort(table, column) => match table {
-                Table::Models => self.model_sort.select(column),
                 Table::Activity => {
                     self.activity_sort.select(column);
                     self.activity_page = 0;
                 }
-                Table::Projects => self.project_sort.select(column),
             },
             UiAction::ResetSort(table) => match table {
-                Table::Models => self.model_sort.reset(),
                 Table::Activity => {
                     self.activity_sort.reset();
                     self.activity_page = 0;
                 }
-                Table::Projects => self.project_sort.reset(),
             },
             UiAction::CostFilter(table, filter) => match table {
-                Table::Models => self.model_cost = filter,
-                Table::Activity | Table::Projects => {
+                Table::Activity => {
                     self.activity_cost = filter;
                     self.activity_page = 0;
                 }
@@ -967,12 +909,7 @@ impl Dashboard {
             UiAction::ClearFilters(table) => {
                 self.provider = None;
                 match table {
-                    Table::Models => {
-                        self.model_cost = CostFilter::All;
-                        self.model_query
-                            .update(cx, |input, cx| input.set_value("", window, cx));
-                    }
-                    Table::Activity | Table::Projects => {
+                    Table::Activity => {
                         self.activity_cost = CostFilter::All;
                         self.activity_page = 0;
                         self.activity_query
@@ -1048,7 +985,7 @@ impl Dashboard {
             UiAction::Compact => {
                 self.compact = !self.compact;
                 let size = if self.compact {
-                    size(px(440.), px(700.))
+                    size(px(pocket::POCKET_SIZE.0), px(pocket::POCKET_SIZE.1))
                 } else {
                     size(px(1280.), px(860.))
                 };
@@ -1065,10 +1002,12 @@ impl Dashboard {
                     self.message("Update delayed. The next launch asks again.", cx);
                 }
             }
-            UiAction::Metric(tokens) => {
-                self.token_chart = tokens;
+            UiAction::Mode(mode) => {
+                self.mode = mode;
+                self.page = Page::Usage;
                 self.hovered = None;
             }
+            UiAction::Group(group) => self.group = group,
             UiAction::ConnectionHint(provider) => {
                 let hint = self.connection_choices().get(provider).hint.clone();
                 if hint.is_some() {
@@ -1118,25 +1057,19 @@ impl Dashboard {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let typing = self
-            .model_query
+            .activity_query
             .read(cx)
             .focus_handle(cx)
-            .is_focused(window)
-            || self
-                .activity_query
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window);
+            .is_focused(window);
         if typing && !mods.control && !mods.platform {
             return;
         }
         let action = if (mods.control || mods.platform) && mods.shift {
             match key {
-                "1" => Some(UiAction::Period(Period::TwoHours)),
-                "2" => Some(UiAction::Period(Period::Day)),
-                "3" => Some(UiAction::Period(Period::Week)),
-                "4" => Some(UiAction::Period(Period::Month)),
-                "5" => Some(UiAction::Period(Period::Quarter)),
+                "1" => Some(UiAction::Period(Period::Today)),
+                "2" => Some(UiAction::Period(Period::Week)),
+                "3" => Some(UiAction::Period(Period::Month)),
+                "4" => Some(UiAction::Period(Period::Quarter)),
                 _ => None,
             }
         } else if mods.control || mods.platform {
@@ -1144,20 +1077,18 @@ impl Dashboard {
                 "r" => Some(UiAction::Refresh),
                 "p" => Some(UiAction::Privacy),
                 "q" => Some(UiAction::Quit),
-                "1" => Some(UiAction::Page(Page::Overview)),
-                "2" => Some(UiAction::Page(Page::Insights)),
-                "3" => Some(UiAction::Page(Page::Models)),
+                "1" => Some(UiAction::Mode(Mode::Limits)),
+                "2" => Some(UiAction::Mode(Mode::Cost)),
+                "3" => Some(UiAction::Mode(Mode::Tokens)),
                 "4" => Some(UiAction::Page(Page::Activity)),
-                "5" => Some(UiAction::Page(Page::Limits)),
-                "6" => Some(UiAction::Page(Page::Connections)),
-                "7" => Some(UiAction::Page(Page::Settings)),
+                "," => Some(UiAction::Page(Page::Settings)),
                 _ => None,
             }
         } else {
             match key {
-                "c" => Some(UiAction::Metric(false)),
-                "t" => Some(UiAction::Metric(true)),
-                "l" => Some(UiAction::Page(Page::Limits)),
+                "l" => Some(UiAction::Mode(Mode::Limits)),
+                "c" => Some(UiAction::Mode(Mode::Cost)),
+                "t" => Some(UiAction::Mode(Mode::Tokens)),
                 "escape" => Some(UiAction::CloseDetail),
                 "tab" => {
                     if mods.shift {
@@ -1186,47 +1117,34 @@ impl Render for Dashboard {
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
         let height = f32::from(viewport.height);
-        let rail = width < 1000.;
         let content = if self.compact {
             self.compact_view(cx).into_any_element()
         } else {
             let page = match self.page {
-                Page::Overview => self.overview(width, height, cx),
-                Page::Insights => self.insights_view(width, height, cx),
-                Page::Activity => self.activity(width, height, cx),
-                Page::Models => self.models_view(width, height, cx),
-                Page::Limits => self.limits_view(width, height, cx),
-                Page::Connections => self.connections(cx),
-                Page::Settings => self.settings(width, cx),
+                Page::Usage => self.usage_page(width, cx).into_any_element(),
+                Page::Activity => div()
+                    .p(px(layout::page_padding(width, height)))
+                    .child(self.activity(width, height, cx))
+                    .into_any_element(),
+                Page::Settings => div()
+                    .p(px(layout::page_padding(width, height)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(SPACE_S))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(760.))
+                            .mx_auto()
+                            .pt(px(SPACE_XS))
+                            .child(title("Connections", self.theme())),
+                    )
+                    .child(self.connections(cx))
+                    .child(div().h(px(SPACE_M)))
+                    .child(self.settings(width, cx))
+                    .into_any_element(),
             };
-            div()
-                .flex()
-                .size_full()
-                .child(self.sidebar(rail, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(self.header(width, height, cx))
-                        .child({
-                            let pinned =
-                                matches!(self.page, Page::Overview | Page::Activity | Page::Models);
-                            div()
-                                .id(SharedString::from(format!(
-                                    "main-scroll-{}",
-                                    self.page.title()
-                                )))
-                                .flex_1()
-                                .min_h_0()
-                                .p(px(layout::page_padding(width, height)))
-                                .when(pinned, |region| region.flex().flex_col().overflow_hidden())
-                                .when(!pinned, |region| region.overflow_y_scroll())
-                                .child(page)
-                        }),
-                )
-                .into_any_element()
+            self.shell(width, page, cx).into_any_element()
         };
         let page = if self.compact {
             "quick view"

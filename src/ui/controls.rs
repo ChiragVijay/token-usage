@@ -22,10 +22,6 @@ impl Segment {
             tooltip: None,
         }
     }
-    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
-        self.tooltip = Some(tooltip.into());
-        self
-    }
 }
 
 impl Dashboard {
@@ -180,24 +176,6 @@ impl Dashboard {
                     .child(segment.label)
             }))
     }
-    pub(super) fn period_control(&self, narrow: bool, cx: &Context<Self>) -> Div {
-        self.segmented(
-            "period",
-            Period::ALL
-                .into_iter()
-                .map(|period| {
-                    Segment::new(
-                        period.key(),
-                        self.period == period,
-                        UiAction::Period(period),
-                    )
-                    .tooltip(period.label())
-                })
-                .collect(),
-            if narrow { 34. } else { 40. },
-            cx,
-        )
-    }
     /// Small muted text action, used for secondary links such as "Reset sort".
     pub(super) fn text_action(
         &self,
@@ -234,9 +212,7 @@ impl Dashboard {
     }
     pub(super) fn sort_of(&self, table: Table) -> Sort {
         match table {
-            Table::Models => self.model_sort,
             Table::Activity => self.activity_sort,
-            Table::Projects => self.project_sort,
         }
     }
     /// A clickable column heading. The arrow slot is always reserved, so the
