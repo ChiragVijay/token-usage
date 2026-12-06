@@ -16,6 +16,7 @@ Supports **ChatGPT / Codex, Claude Code, Cursor, Kiro, Antigravity, and OpenCode
 | --- | --- | --- |
 | Windows x64 | `token-usage-X.Y.Z.exe` | Run the installer. No administrator access required. |
 | macOS 13+ · Apple Silicon | `token-usage-X.Y.Z.dmg` | Open the disk image and drag **Token Usage.app** into **Applications**. |
+| Linux x64 | Build from source (below) | Run `cargo run --release --bin package`, then `dist/token-usage-linux/install.sh`. |
 
 Mac builds are not notarized. If macOS blocks the download or app, open **System Settings → Privacy & Security → Open Anyway**, then confirm. Only do this for a download you trust. Intel Mac downloads are not available.
 
@@ -49,6 +50,15 @@ Network requests check provider usage, fetch model prices, and check releases. U
 ## Build and CLI
 
 Install Rust **1.97.1** (`mise install`), plus Xcode command-line tools on macOS or Visual Studio C++ Build Tools and a Windows SDK on Windows.
+
+On Linux (Debian or Ubuntu), install the GTK, tray and windowing libraries first:
+
+```sh
+sudo apt-get install libgtk-3-dev libxdo-dev libayatana-appindicator3-dev \
+  libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libssl-dev libxcb1-dev
+```
+
+The tray icon needs an AppIndicator host; on GNOME, enable the AppIndicator extension. Linux builds do not update themselves.
 
 ```sh
 cargo run --release --bin token-usage
