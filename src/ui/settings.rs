@@ -42,10 +42,13 @@ impl Dashboard {
         let status = self.data().providers.get(provider.index());
         let detected = status.is_some_and(|status| status.detected);
         // The status line already says when sign-in is missing.
+        let needs_sign_in = status.is_some_and(|status| {
+            status.detected && !(status.connected && status.checked_at.is_some())
+        });
         let summary = row.caption.clone().and_then(|caption| {
             let kept = caption
                 .split(token_usage::analytics::separator())
-                .filter(|part| *part != "No sign-in")
+                .filter(|part| !(needs_sign_in && part.to_lowercase().contains("sign")))
                 .collect::<Vec<_>>();
             (!kept.is_empty()).then(|| kept.join(token_usage::analytics::separator()))
         });

@@ -750,14 +750,14 @@ impl Dashboard {
                         "No reset date".into()
                     };
                     let note = match scope_of(&limit.label) {
-                        Some(scope) => format!("{scope}: {}", note.to_lowercase()),
+                        Some(scope) => format!("{scope}: {}", lower_first(&note)),
                         None => note,
                     };
                     // Credit allowances read like the rest, in percent, with the
                     // balance beside the reset.
                     let note = match &limit.credits {
                         Some(credits) => {
-                            format!("{}, {}", credits_left(credits), note.to_lowercase())
+                            format!("{}, {}", credits_left(credits), lower_first(&note))
                         }
                         None => note,
                     };
@@ -1096,7 +1096,7 @@ impl Dashboard {
             }))
     }
 
-    fn area_chart(&self, analysis: &Analysis, cost: bool, cx: &Context<Self>) -> Div {
+    fn area_chart(&self, analysis: &Analysis, cost: bool, cx: &Context<Self>) -> Stateful<Div> {
         let theme = self.theme();
         let dark = self.config.dark;
         let value = |bucket: &token_usage::analytics::Bucket, provider: Provider| {
@@ -1179,7 +1179,7 @@ impl Dashboard {
             })
             .unwrap_or_default();
         // Dark backgrounds need a stronger fill, or warm colors turn brown.
-        let fill_alpha = if dark { 0.4 } else { 0.28 };
+        let fill_alpha = if dark { (0.62, 0.16) } else { (0.4, 0.1) };
         let painted = self.plot_bounds.clone();
         let plot = canvas(
             move |_, _, _| {},
@@ -1244,8 +1244,18 @@ impl Dashboard {
                     trace(&mut fill, below, false);
                     fill.close();
                     if let Ok(path) = fill.build() {
-                        window
-                            .paint_path(path, alpha(*shade, if *dim { 0.07 } else { fill_alpha }));
+                        // Strong at the line, fading toward the axis, so warm
+                        // colors stay bright on dark backgrounds.
+                        let (top_alpha, bottom_alpha) =
+                            if *dim { (0.08, 0.04) } else { fill_alpha };
+                        window.paint_path(
+                            path,
+                            linear_gradient(
+                                180.,
+                                linear_color_stop(alpha(*shade, top_alpha), 0.),
+                                linear_color_stop(alpha(*shade, bottom_alpha), 1.),
+                            ),
+                        );
                     }
                     // Outline only where this account used something, so an idle
                     // account does not draw a line over the one below it.
@@ -1367,9 +1377,42 @@ impl Dashboard {
                 .bg(rgb(theme.grid))
         };
         div()
+            .id("area-chart")
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                if !hovered && view.hovered.is_some_and(|h| h.0 == "area") {
+                    view.hovered = None;
+                    cx.notify();
+                }
+            }))
             .flex()
             .flex_col()
             .gap(px(SPACE_XS))
+            // Hover is read on the whole chart block, not the plot alone, and
+            // mapped onto the painted plot, so nothing drawn over the plot can
+            // swallow it.
+            .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
+                let Some(bounds) = view.plot_bounds.get() else {
+                    return;
+                };
+                let inside = count > 0 && bounds.contains(&event.position);
+                let hovered = inside.then(|| {
+                    let fraction = f32::from(event.position.x - bounds.origin.x)
+                        / f32::from(bounds.size.width).max(1.);
+                    ("area", nearest_slot(fraction, count))
+                });
+                if timing::enabled() {
+                    eprintln!(
+                        "chart hover: at {:?} plot {:?} -> {:?}",
+                        event.position, bounds, hovered
+                    );
+                }
+                if view.hovered != hovered
+                    && (hovered.is_some() || view.hovered.is_some_and(|h| h.0 == "area"))
+                {
+                    view.hovered = hovered;
+                    cx.notify();
+                }
+            }))
             .child(
                 div()
                     .h(px(CHART_HEIGHT))
@@ -1398,12 +1441,6 @@ impl Dashboard {
                             .relative()
                             .border_b_1()
                             .border_color(rgb(theme.line))
-                            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                                if !hovered && view.hovered.is_some_and(|h| h.0 == "area") {
-                                    view.hovered = None;
-                                    cx.notify();
-                                }
-                            }))
                             .child(gridline(0.))
                             .child(gridline(0.5))
                             .child(plot)
@@ -1430,23 +1467,6 @@ impl Dashboard {
                                 )
                             })
                             .children(dots)
-                            .on_mouse_move(cx.listener(
-                                move |view, event: &MouseMoveEvent, _, cx| {
-                                    let Some(bounds) = view.plot_bounds.get() else {
-                                        return;
-                                    };
-                                    if count == 0 || !bounds.contains(&event.position) {
-                                        return;
-                                    }
-                                    let fraction = f32::from(event.position.x - bounds.origin.x)
-                                        / f32::from(bounds.size.width).max(1.);
-                                    let index = nearest_slot(fraction, count);
-                                    if view.hovered != Some(("area", index)) {
-                                        view.hovered = Some(("area", index));
-                                        cx.notify();
-                                    }
-                                },
-                            ))
                             .when_some(card.map(|(_, card)| card), |plot, card| plot.child(card)),
                     ),
             )
@@ -1703,6 +1723,32 @@ impl Dashboard {
             .map(key)
             .fold(0., f64::max)
             .max(f64::MIN_POSITIVE);
+        // Bar segments for a row: one per account on a day, else one.
+        let parts = |row: &(String, Option<Provider>, u64, Option<f64>)| -> Vec<(u32, f64)> {
+            match (self.group, row.1) {
+                (_, Some(provider)) => vec![(color(provider, dark), key(row))],
+                (Group::Day, None) => analysis
+                    .buckets
+                    .iter()
+                    .find(|bucket| self.bucket_name(bucket.start, true) == row.0)
+                    .map(|bucket| {
+                        Provider::ALL
+                            .into_iter()
+                            .map(|provider| {
+                                let value = if cost {
+                                    bucket.cost[provider.index()]
+                                } else {
+                                    bucket.tokens[provider.index()] as f64
+                                };
+                                (color(provider, dark), value)
+                            })
+                            .filter(|(_, value)| *value > 0.)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                (_, None) => vec![(theme.focus, key(row))],
+            }
+        };
         let sum: f64 = match self.group {
             Group::Day | Group::Model | Group::Project => {
                 if cost {
@@ -1827,7 +1873,6 @@ impl Dashboard {
                 )))
             })
             .children(rows.iter().enumerate().map(|(index, row)| {
-                let fraction = (key(row) / top).clamp(0., 1.) as f32;
                 let share = if sum > 0. { key(row) / sum * 100. } else { 0. };
                 let name = div()
                     .flex()
@@ -1849,11 +1894,21 @@ impl Dashboard {
                             }),
                     )
                     .child(
+                        // A short meter on its own track, split by account
+                        // for days, so it reads as a bar and not a link.
                         div()
-                            .w(relative(fraction * 0.6))
-                            .h(px(2.))
-                            .rounded(px(1.))
-                            .bg(rgb(row.1.map(|p| color(p, dark)).unwrap_or(theme.focus))),
+                            .w(relative(0.6))
+                            .h(px(4.))
+                            .rounded(px(2.))
+                            .overflow_hidden()
+                            .bg(rgb(theme.track))
+                            .flex()
+                            .children(parts(row).into_iter().map(|(shade, value)| {
+                                div()
+                                    .h_full()
+                                    .w(relative((value / top).clamp(0., 1.) as f32))
+                                    .bg(rgb(shade))
+                            })),
                     );
                 row_of(
                     Some(index),
@@ -1947,6 +2002,16 @@ fn nearest_slot(fraction: f32, count: usize) -> usize {
         return 0;
     }
     ((fraction.clamp(0., 1.) * (count - 1) as f32).round() as usize).min(count - 1)
+}
+
+/// "Resets Thu 18:00" to "resets Thu 18:00": only the first letter changes,
+/// so day names keep their capital.
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// "987 credits" for an allowance counted in credits rather than percent.
