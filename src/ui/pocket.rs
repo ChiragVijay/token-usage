@@ -205,10 +205,9 @@ impl Dashboard {
                             .pt(px(10.))
                             .pb(px(SPACE_S))
                             .cursor_pointer()
-                            .on_click(cx.listener(move |view, _, window, cx| {
+                            .on_click(cx.listener(move |view, _, _, cx| {
                                 view.mode = mode;
                                 view.hovered = None;
-                                window.focus(&view.focus);
                                 cx.notify();
                             }))
                             .child(
@@ -388,11 +387,208 @@ impl Dashboard {
                             .hover(|s| s.bg(alpha(theme.ink, 0.1)))
                             .cursor_pointer()
                             .font_weight(FontWeight::MEDIUM)
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.perform(UiAction::Page(Page::Usage), window, cx)
-                            }))
+                            .on_click(cx.listener(|view, _, _, cx| view.open_main(cx)))
                             .child("Open Token Usage"),
                     ),
             )
+    }
+}
+
+/// How long after the popover closes itself a tray click still counts as the
+/// click that closed it.
+const REOPEN_GRACE: Duration = Duration::from_millis(400);
+
+impl Dashboard {
+    /// Opens the quick view beside the tray icon, or closes it if it is open.
+    pub(super) fn toggle_pocket(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.pocket.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            return;
+        }
+        if self
+            .pocket_closed
+            .is_some_and(|at| at.elapsed() < REOPEN_GRACE)
+        {
+            return;
+        }
+        let bounds = pocket_bounds(self.tray_rect, window.scale_factor(), cx);
+        let dashboard = cx.entity().downgrade();
+        // Open after this update, since the popover renders from the dashboard.
+        cx.defer(move |cx| {
+            cx.activate(true);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                focus: true,
+                show: true,
+                ..Default::default()
+            };
+            let opened = cx.open_window(options, {
+                let dashboard = dashboard.clone();
+                move |window, cx| {
+                    let view = cx.new(|cx| Pocket::new(dashboard, window, cx));
+                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
+                }
+            });
+            if let Ok(handle) = opened {
+                let handle: AnyWindowHandle = handle.into();
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                let _ = dashboard.update(cx, |view, cx| {
+                    view.pocket = Some(handle);
+                    cx.notify();
+                });
+            }
+        });
+    }
+
+    /// Closes the quick view and brings the main window forward.
+    pub(super) fn open_main(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.pocket.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+        self.page = Page::Usage;
+        let main = self.main_window;
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, cx| window::show(window, cx));
+        });
+        cx.notify();
+    }
+}
+
+/// Where the popover goes: above or below the tray icon, kept on its screen.
+/// Without the icon's position it sits in the corner where the tray usually is.
+fn pocket_bounds(rect: Option<tray_icon::Rect>, scale: f32, cx: &App) -> Bounds<Pixels> {
+    let scale = if scale > 0. { scale } else { 1. };
+    let icon = rect.map(|rect| {
+        Bounds::new(
+            point(
+                px(rect.position.x as f32 / scale),
+                px(rect.position.y as f32 / scale),
+            ),
+            size(
+                px(rect.size.width as f32 / scale),
+                px(rect.size.height as f32 / scale),
+            ),
+        )
+    });
+    let screen = icon
+        .and_then(|icon| {
+            cx.displays()
+                .into_iter()
+                .map(|display| display.bounds())
+                .find(|screen| screen.contains(&icon.center()))
+        })
+        .or_else(|| cx.primary_display().map(|display| display.bounds()))
+        .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(900.))));
+    place(icon, screen)
+}
+
+fn place(icon: Option<Bounds<Pixels>>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
+    let (w, h) = POCKET_SIZE;
+    let gap = 8.;
+    let (left, top) = (f32::from(screen.origin.x), f32::from(screen.origin.y));
+    let (right, bottom) = (
+        left + f32::from(screen.size.width),
+        top + f32::from(screen.size.height),
+    );
+    let (x, y) = match icon {
+        Some(icon) => {
+            let center = f32::from(icon.center().x);
+            let (icon_top, icon_bottom) = (
+                f32::from(icon.origin.y),
+                f32::from(icon.origin.y + icon.size.height),
+            );
+            let below = icon_top < top + (bottom - top) / 2.;
+            (
+                center - w / 2.,
+                if below {
+                    icon_bottom + gap
+                } else {
+                    icon_top - h - gap
+                },
+            )
+        }
+        // The menu bar is at the top on macOS; taskbars are usually at the bottom.
+        None if cfg!(target_os = "macos") => (right - w - 12., top + 32.),
+        None => (right - w - 12., bottom - h - 60.),
+    };
+    let x = x.clamp(left + gap, (right - w - gap).max(left + gap));
+    let y = y.clamp(top + gap, (bottom - h - gap).max(top + gap));
+    Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+}
+
+/// The quick view's own window. It draws the dashboard's quick view, closes
+/// when it loses focus, and follows the dashboard's changes.
+pub struct Pocket {
+    dashboard: WeakEntity<Dashboard>,
+    _subscriptions: Vec<Subscription>,
+}
+impl Pocket {
+    fn new(dashboard: WeakEntity<Dashboard>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut subscriptions = vec![];
+        if let Some(entity) = dashboard.upgrade() {
+            subscriptions.push(cx.observe(&entity, |_, _, cx| cx.notify()));
+        }
+        let owner = dashboard.clone();
+        subscriptions.push(cx.observe_window_activation(window, move |_, window, cx| {
+            if window.is_window_active() {
+                return;
+            }
+            window.remove_window();
+            let _ = owner.update(cx, |view, cx| {
+                view.pocket = None;
+                view.pocket_closed = Some(Instant::now());
+                cx.notify();
+            });
+        }));
+        Self {
+            dashboard,
+            _subscriptions: subscriptions,
+        }
+    }
+}
+impl Render for Pocket {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(dashboard) = self.dashboard.upgrade() else {
+            return div().into_any_element();
+        };
+        let (content, line) = dashboard.update(cx, |view, cx| {
+            view.ensure_derived(cx);
+            (view.compact_view(cx), view.theme().line)
+        });
+        div()
+            .size_full()
+            .border_1()
+            .border_color(rgb(line))
+            .font_family(body_font())
+            .text_size(px(TYPE_BODY))
+            .line_height(relative(1.4))
+            .child(content)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{POCKET_SIZE, place};
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn the_popover_sits_by_the_icon_and_on_screen() {
+        let screen = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+        // Taskbar icon near the bottom-right corner: above it, pulled on screen.
+        let icon = Bounds::new(point(px(1880.), px(1050.)), size(px(24.), px(24.)));
+        let at = place(Some(icon), screen);
+        assert_eq!(f32::from(at.origin.y), 1050. - POCKET_SIZE.1 - 8.);
+        assert_eq!(f32::from(at.origin.x), 1920. - POCKET_SIZE.0 - 8.);
+        // Menu bar icon at the top: below it, centered on it.
+        let icon = Bounds::new(point(px(900.), px(0.)), size(px(24.), px(24.)));
+        let at = place(Some(icon), screen);
+        assert_eq!(f32::from(at.origin.y), 32.);
+        assert_eq!(f32::from(at.origin.x), 912. - POCKET_SIZE.0 / 2.);
     }
 }

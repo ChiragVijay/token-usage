@@ -139,6 +139,8 @@ pub struct Dashboard {
     hovered: Option<(&'static str, usize)>,
     /// Where the area chart was last painted, so a mouse position maps to a day.
     plot_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// The main window's last saved position.
+    placement: Option<token_usage::config::Placement>,
     /// The account under the pointer in a list; charts dim the others.
     spotlight: Option<Provider>,
     refreshing: bool,
@@ -152,7 +154,15 @@ pub struct Dashboard {
     focus: FocusHandle,
     toast: Option<(String, Instant)>,
     tray: Option<tray::Tray>,
-    compact: bool,
+    /// The quick view popover, while it is open.
+    pocket: Option<AnyWindowHandle>,
+    /// When the popover last closed itself, so the tray click that caused it
+    /// does not open it again straight away.
+    pocket_closed: Option<Instant>,
+    /// The main window, for the popover's "Open Token Usage".
+    main_window: AnyWindowHandle,
+    /// The tray icon's last reported screen rectangle, in physical pixels.
+    tray_rect: Option<tray_icon::Rect>,
     activity_page: usize,
     activity_query: Entity<InputState>,
     activity_sort: Sort,
@@ -270,6 +280,7 @@ impl Dashboard {
             group: Group::Model,
             hovered: None,
             plot_bounds: Default::default(),
+            placement: None,
             spotlight: None,
             refreshing: false,
             pending_refresh: false,
@@ -282,7 +293,10 @@ impl Dashboard {
             focus,
             toast: error.map(|error| (error, Instant::now())),
             tray: None,
-            compact: false,
+            pocket: None,
+            pocket_closed: None,
+            main_window: window.window_handle(),
+            tray_rect: None,
             activity_page: 0,
             activity_query,
             activity_sort: Sort::new(Column::Time),
@@ -609,6 +623,7 @@ impl Dashboard {
             self.invalidate();
             cx.notify();
         }
+        self.remember_placement(window, cx);
         if self.last_minute.elapsed() >= Duration::from_secs(60) {
             self.last_minute = Instant::now();
             self.invalidate();
@@ -628,6 +643,37 @@ impl Dashboard {
         {
             self.toast = None;
             cx.notify();
+        }
+    }
+    /// Saves where the main window sits, once it has stopped moving, so the
+    /// next launch opens it in the same place.
+    fn remember_placement(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let bounds = match window.window_bounds() {
+            WindowBounds::Windowed(bounds)
+            | WindowBounds::Maximized(bounds)
+            | WindowBounds::Fullscreen(bounds) => bounds,
+        };
+        let placement = token_usage::config::Placement {
+            x: f32::from(bounds.origin.x),
+            y: f32::from(bounds.origin.y),
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+        };
+        // Windows parks minimized windows far off screen.
+        if placement.x < -20_000. || placement.y < -20_000. || placement.width < 420. {
+            return;
+        }
+        if self.placement == Some(placement) {
+            return;
+        }
+        let first = self.placement.is_none();
+        self.placement = Some(placement);
+        if !first {
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = placement.save();
+                })
+                .detach();
         }
     }
     fn drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -759,10 +805,7 @@ impl Dashboard {
                     None
                 };
                 if let Some(action) = action {
-                    if matches!(action, UiAction::Compact) {
-                        self.compact = false;
-                    }
-                    let show_window = matches!(action, UiAction::Page(_) | UiAction::Compact);
+                    let show_window = matches!(action, UiAction::Page(_));
                     let quit = matches!(action, UiAction::Quit);
                     self.perform(action, window, cx);
                     if quit {
@@ -782,27 +825,31 @@ impl Dashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use tray_icon::TrayIconEvent;
+        let rect = match &event {
+            TrayIconEvent::Click { rect, .. }
+            | TrayIconEvent::DoubleClick { rect, .. }
+            | TrayIconEvent::Enter { rect, .. }
+            | TrayIconEvent::Move { rect, .. }
+            | TrayIconEvent::Leave { rect, .. } => Some(*rect),
+            _ => None,
+        };
+        if let Some(rect) = rect.filter(|rect| rect.size.width > 0) {
+            self.tray_rect = Some(rect);
+        }
+        // A left click opens the quick view beside the icon. On macOS a click
+        // opens the menu, which holds the same item.
+        if !cfg!(target_os = "macos")
+            && matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: tray_icon::MouseButton::Left,
+                    button_state: tray_icon::MouseButtonState::Up,
+                    ..
+                }
+            )
         {
-            if !cfg!(target_os = "macos")
-                && matches!(
-                    event,
-                    tray_icon::TrayIconEvent::Click {
-                        button: tray_icon::MouseButton::Left,
-                        button_state: tray_icon::MouseButtonState::Up,
-                        ..
-                    }
-                )
-            {
-                self.compact = true;
-                self.resize_window(
-                    window,
-                    size(px(pocket::POCKET_SIZE.0), px(pocket::POCKET_SIZE.1)),
-                    cx,
-                );
-                window.focus(&self.focus);
-                window::show(window, cx);
-                cx.notify();
-            }
+            self.toggle_pocket(window, cx);
         }
     }
     fn visible_accounts(&self) -> Vec<&token_usage::model::ProviderStatus> {
@@ -811,20 +858,6 @@ impl Dashboard {
             .iter()
             .filter(|status| token_usage::config::listed_on_dashboard(&self.config, status))
             .collect()
-    }
-    fn resize_window(&mut self, window: &mut Window, size: Size<Pixels>, cx: &mut Context<Self>) {
-        if window::restore_before_resize(window) {
-            // Windows restores asynchronously. Resize after its placement has settled.
-            cx.spawn_in(window, async move |_, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(120))
-                    .await;
-                let _ = cx.update(|window, _| window.resize(size));
-            })
-            .detach();
-        } else {
-            window.resize(size);
-        }
     }
     fn spend(&self, totals: &analytics::Totals) -> String {
         totals
@@ -877,10 +910,6 @@ impl Dashboard {
             UiAction::Page(page) => {
                 self.page = page;
                 self.detail = None;
-                if self.compact {
-                    self.compact = false;
-                    self.resize_window(window, size(px(1280.), px(860.)), cx);
-                }
                 window.focus(&self.focus);
             }
             UiAction::Period(period) => {
@@ -993,16 +1022,7 @@ impl Dashboard {
                 sync_components(self.config.dark, window, cx);
                 self.save(cx);
             }
-            UiAction::Compact => {
-                self.compact = !self.compact;
-                let size = if self.compact {
-                    size(px(pocket::POCKET_SIZE.0), px(pocket::POCKET_SIZE.1))
-                } else {
-                    size(px(1280.), px(860.))
-                };
-                self.resize_window(window, size, cx);
-                window.focus(&self.focus);
-            }
+            UiAction::Compact => self.toggle_pocket(window, cx),
             UiAction::Quit => cx.quit(),
             UiAction::CheckUpdate => self.check_update(true, cx),
             UiAction::UpdateNow => self.install_update(cx),
@@ -1128,9 +1148,7 @@ impl Render for Dashboard {
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
         let height = f32::from(viewport.height);
-        let content = if self.compact {
-            self.compact_view(cx).into_any_element()
-        } else {
+        let content = {
             let page = match self.page {
                 Page::Usage => self.usage_page(width, cx).into_any_element(),
                 Page::Activity => div()
@@ -1146,11 +1164,7 @@ impl Render for Dashboard {
             };
             self.shell(width, page, cx).into_any_element()
         };
-        let page = if self.compact {
-            "quick view"
-        } else {
-            self.page.title()
-        };
+        let page = self.page.title();
         let root = div()
             .id("root")
             .track_focus(&self.focus)

@@ -65,28 +65,6 @@ fn native_handle(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
     }
 }
 
-/// Clear Windows' maximized/minimized placement before GPUI changes content size.
-/// SetWindowPos alone retains that placement and restores the wrong size later.
-pub fn restore_before_resize(window: &Window) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            IsIconic, IsZoomed, SW_RESTORE, ShowWindowAsync,
-        };
-        if let Some(hwnd) = native_handle(window) {
-            // The handle belongs to this GPUI window and remains valid during this call.
-            unsafe {
-                if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
-                    return ShowWindowAsync(hwnd, SW_RESTORE).as_bool();
-                }
-            }
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    let _ = window;
-    false
-}
-
 /// `Some(true)` opens the window in this process. `Some(false)` means another
 /// window was restored and this process should exit. `None` means the other
 /// process still holds the lock and its window is not up yet.

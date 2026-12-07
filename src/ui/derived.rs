@@ -179,10 +179,9 @@ impl Dashboard {
 
     /// Requests whatever the visible page needs. Cheap when nothing changed.
     pub(super) fn ensure_derived(&mut self, cx: &mut Context<Self>) {
-        if self.compact {
+        if self.pocket.is_some() {
             let all = self.scope(self.period, None);
             self.schedule_analysis(|d| &mut d.overview, all, None, cx);
-            return;
         }
         match self.page {
             Page::Usage => {

@@ -121,3 +121,51 @@ impl Config {
             .context("Settings could not be saved")
     }
 }
+
+/// Where the main window was last placed, in logical pixels. Kept apart from
+/// settings so moving the window never counts as a settings change.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Placement {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+impl Placement {
+    pub fn load() -> Option<Self> {
+        let bytes = fs::read(data_dir().ok()?.join("window.json")).ok()?;
+        let placement: Self = serde_json::from_slice(&bytes).ok()?;
+        placement.sane().then_some(placement)
+    }
+    pub fn save(&self) -> Result<()> {
+        let path = private_data_dir()?.join("window.json");
+        crate::storage::atomic_write(&path, &serde_json::to_vec(self)?)
+            .context("Window position could not be saved")
+    }
+    fn sane(&self) -> bool {
+        [self.x, self.y, self.width, self.height]
+            .iter()
+            .all(|value| value.is_finite())
+            && self.width >= 420.
+            && self.height >= 400.
+            && self.width <= 10_000.
+            && self.height <= 10_000.
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::Placement;
+    #[test]
+    fn placements_outside_reason_are_ignored() {
+        let ok = Placement {
+            x: -1200.,
+            y: 40.,
+            width: 1280.,
+            height: 860.,
+        };
+        assert!(ok.sane());
+        assert!(!Placement { width: 10., ..ok }.sane());
+        assert!(!Placement { x: f32::NAN, ..ok }.sane());
+    }
+}
