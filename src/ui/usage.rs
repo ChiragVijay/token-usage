@@ -1405,12 +1405,6 @@ impl Dashboard {
                         / f32::from(bounds.size.width).max(1.);
                     ("area", nearest_slot(fraction, count))
                 });
-                if timing::enabled() {
-                    eprintln!(
-                        "chart hover: at {:?} plot {:?} -> {:?}",
-                        event.position, bounds, hovered
-                    );
-                }
                 if view.hovered != hovered
                     && (hovered.is_some() || view.hovered.is_some_and(|h| h.0 == "area"))
                 {
