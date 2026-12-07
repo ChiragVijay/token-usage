@@ -39,9 +39,15 @@ async function generate() {
   container.write('icns');
   container.writeUInt32BE(8 + chunks.reduce((sum, chunk) => sum + chunk.length, 0), 4);
   await fs.writeFile(path.join(assets, 'AppIcon.icns'), Buffer.concat([container, ...chunks]));
-  for (const [source, output] of [['AppIcon.svg', 'TrayIcon.rgba'], ['TrayIcon.svg', 'TrayIconTemplate.rgba']]) {
-    const pixels = await sharp(path.join(assets, source)).resize(32, 32).ensureAlpha().raw().toBuffer();
-    await fs.writeFile(path.join(assets, output), pixels);
+  // Tray glyphs: black for light bars (and the macOS template), white for dark ones.
+  // Windows takes 32px (16pt at 200%); macOS and Linux take 64px.
+  const tray = path.join(assets, 'tray');
+  for (const [variant, source] of [['', 'glyph.svg'], ['-alert', 'alert.svg']]) {
+    const svg = await fs.readFile(path.join(tray, source), 'utf8');
+    for (const [name, color, size] of [['mac', '#000', 64], ['black', '#000', 32], ['white', '#fff', 32], ['linux', '#fff', 64]]) {
+      const pixels = await sharp(Buffer.from(svg.replaceAll('#000', color))).resize(size, size).ensureAlpha().raw().toBuffer();
+      await fs.writeFile(path.join(tray, `${name}${variant}.rgba`), pixels);
+    }
   }
 }
 

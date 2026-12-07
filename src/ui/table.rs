@@ -1,26 +1,15 @@
 use std::cmp::Ordering;
-use token_usage::{
-    analytics::{self, ModelRow, ProjectRow, Totals},
-    model::UsageRecord,
-};
+use token_usage::{analytics, model::UsageRecord};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Table {
-    Models,
     Activity,
-    Projects,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {
     Model,
     Account,
     Tokens,
-    Input,
-    Output,
-    CacheRead,
-    CacheWrite,
-    Sessions,
-    Events,
     Cost,
     Time,
     Project,
@@ -31,12 +20,6 @@ impl Column {
             Self::Model => "Model",
             Self::Account => "Account",
             Self::Tokens => "Tokens",
-            Self::Input => "Input",
-            Self::Output => "Output",
-            Self::CacheRead => "Cache read",
-            Self::CacheWrite => "Cache write",
-            Self::Sessions => "Sessions",
-            Self::Events => "Events",
             Self::Cost => "Cost",
             Self::Time => "Time",
             Self::Project => "Project",
@@ -98,35 +81,6 @@ impl Sort {
             (None, None) => Ordering::Equal,
         }
     }
-    pub fn models(self, rows: &mut [ModelRow]) {
-        rows.sort_by(|a, b| {
-            let order = if self.column == Column::Cost {
-                self.cost(a.totals.spend(), b.totals.spend())
-            } else {
-                self.direction(match self.column {
-                    Column::Model => a.model.to_lowercase().cmp(&b.model.to_lowercase()),
-                    Column::Account => a.provider.name().cmp(b.provider.name()),
-                    Column::Tokens => a.totals.tokens.total().cmp(&b.totals.tokens.total()),
-                    Column::Input => a.totals.tokens.input.cmp(&b.totals.tokens.input),
-                    Column::Output => a.totals.tokens.output.cmp(&b.totals.tokens.output),
-                    Column::CacheRead => {
-                        a.totals.tokens.cache_read.cmp(&b.totals.tokens.cache_read)
-                    }
-                    Column::CacheWrite => a
-                        .totals
-                        .tokens
-                        .cache_write
-                        .cmp(&b.totals.tokens.cache_write),
-                    Column::Sessions => a.totals.sessions.cmp(&b.totals.sessions),
-                    _ => Ordering::Equal,
-                })
-            };
-            order
-                .then_with(|| a.model.cmp(&b.model))
-                .then_with(|| a.provider.cmp(&b.provider))
-        });
-    }
-
     #[cfg(test)]
     pub fn activity(self, rows: &mut [&UsageRecord]) {
         rows.sort_by(|a, b| self.compare_records(a, b));
@@ -157,22 +111,6 @@ impl Sort {
                 .then_with(|| a.id.cmp(&b.id))
         }
     }
-    pub fn projects(self, rows: &mut [ProjectRow]) {
-        rows.sort_by(|a, b| {
-            let order = if self.column == Column::Cost {
-                self.cost(a.totals.spend(), b.totals.spend())
-            } else {
-                self.direction(match self.column {
-                    Column::Project => a.project.to_lowercase().cmp(&b.project.to_lowercase()),
-                    Column::Tokens => a.totals.tokens.total().cmp(&b.totals.tokens.total()),
-                    Column::Sessions => a.totals.sessions.cmp(&b.totals.sessions),
-                    Column::Events => a.totals.events.cmp(&b.totals.events),
-                    _ => Ordering::Equal,
-                })
-            };
-            order.then_with(|| a.project.cmp(&b.project))
-        });
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -190,14 +128,6 @@ impl CostFilter {
             Self::Reported => "Reported",
             Self::Estimated => "Estimated",
             Self::Unpriced => "Unpriced",
-        }
-    }
-    pub fn totals(self, totals: &Totals) -> bool {
-        match self {
-            Self::All => true,
-            Self::Reported => totals.reported_rows > 0,
-            Self::Estimated => totals.estimated_rows > 0,
-            Self::Unpriced => totals.events > totals.reported_rows + totals.estimated_rows,
         }
     }
     pub fn record(self, record: &UsageRecord) -> bool {
@@ -223,40 +153,41 @@ mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
     use token_usage::model::{Provider, Tokens};
-    fn row(model: &str, tokens: u64, cost: Option<f64>) -> ModelRow {
-        ModelRow {
-            model: model.into(),
+    fn row(model: &str, tokens: u64, cost: Option<f64>) -> UsageRecord {
+        UsageRecord {
+            id: model.into(),
             provider: Provider::Claude,
-            totals: Totals {
-                tokens: Tokens {
-                    input: tokens,
-                    ..Default::default()
-                },
-                reported: cost.unwrap_or(0.),
-                reported_rows: usize::from(cost.is_some()),
-                events: 1,
+            timestamp: Utc.timestamp_opt(1_700_000_000, 0).unwrap(),
+            model: model.into(),
+            session: String::new(),
+            project: String::new(),
+            tokens: Tokens {
+                input: tokens,
                 ..Default::default()
             },
+            reported_cost: cost,
+            source: String::new(),
         }
     }
     #[test]
     fn numeric_sort_uses_raw_values_and_reverses() {
-        let mut rows = vec![
+        let records = [
             row("small", 900, None),
             row("large", 1200, None),
             row("middle", 1000, None),
         ];
+        let mut rows = records.iter().collect::<Vec<_>>();
         let mut sort = Sort::new(Column::Tokens);
-        sort.models(&mut rows);
+        sort.activity(&mut rows);
         assert_eq!(
             rows.iter().map(|r| r.model.as_str()).collect::<Vec<_>>(),
             ["large", "middle", "small"]
         );
         sort.select(Column::Tokens);
-        sort.models(&mut rows);
+        sort.activity(&mut rows);
         assert_eq!(rows[0].model, "small");
         sort.select(Column::Model);
-        sort.models(&mut rows);
+        sort.activity(&mut rows);
         assert_eq!(rows[0].model, "large");
         assert!(!sort.descending);
     }
@@ -282,18 +213,19 @@ mod tests {
     #[test]
     fn missing_cost_stays_last_and_zero_is_a_real_amount() {
         for descending in [true, false] {
-            let mut rows = vec![
-                row("missing", 1, None),
+            let records = [
+                row("missing-model", 1, None),
                 row("zero", 1, Some(0.)),
                 row("paid", 1, Some(2.)),
             ];
+            let mut rows = records.iter().collect::<Vec<_>>();
             Sort {
                 column: Column::Cost,
                 descending,
                 default: Column::Cost,
             }
-            .models(&mut rows);
-            assert_eq!(rows[2].model, "missing");
+            .activity(&mut rows);
+            assert_eq!(rows[2].model, "missing-model");
             assert_eq!(rows[0].model, if descending { "paid" } else { "zero" });
         }
     }
@@ -302,15 +234,8 @@ mod tests {
         assert!(matches_query("CLAUDE sonnet", &["claude", "Sonnet 4.6"]));
         assert!(!matches_query("claude opus", &["claude", "Sonnet 4.6"]));
         assert!(matches_query("  ", &[]));
-        let mixed = Totals {
-            reported_rows: 1,
-            estimated_rows: 1,
-            events: 3,
-            ..Default::default()
-        };
-        assert!(CostFilter::Reported.totals(&mixed));
-        assert!(CostFilter::Estimated.totals(&mixed));
-        assert!(CostFilter::Unpriced.totals(&mixed));
+        assert!(CostFilter::Reported.record(&row("paid", 1, Some(1.))));
+        assert!(CostFilter::Unpriced.record(&row("missing-model", 1, None)));
     }
     #[test]
     fn activity_sorts_entire_dataset_before_pagination() {

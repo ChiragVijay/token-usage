@@ -55,21 +55,55 @@ impl Period {
             Self::Quarter => "90 days",
         }
     }
+    /// Rolling hour ranges start exactly 2 or 24 hours ago. Day ranges start at
+    /// local midnight, so "7 days" is today plus the six days before it and each
+    /// chart bar is one calendar day.
     pub fn start(self, now: DateTime<Utc>) -> DateTime<Utc> {
-        if self != Self::Today {
-            return now
-                - match self {
-                    Self::TwoHours => Duration::hours(2),
-                    Self::Day => Duration::hours(24),
-                    _ => Duration::days(self.days()),
-                };
+        match self {
+            Self::TwoHours => now - Duration::hours(2),
+            Self::Day => now - Duration::hours(24),
+            _ => {
+                let today = now.with_timezone(&Local).date_naive();
+                local_midnight(today - Duration::days(self.days() - 1), now)
+            }
         }
-        let date = now.with_timezone(&Local).date_naive();
-        Local
-            .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
-            .earliest()
-            .unwrap_or_else(|| now.with_timezone(&Local))
-            .with_timezone(&Utc)
+    }
+    /// The chart buckets for this range, oldest first. The last one ends at `now`.
+    pub fn buckets(self, now: DateTime<Utc>) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
+        let first = self.start(now);
+        if self.bucket_seconds() < 86400 {
+            let interval = self.bucket_seconds();
+            let count = ((now - first).num_seconds().max(1) + interval - 1) / interval;
+            return (0..count)
+                .map(|d| {
+                    (
+                        first + Duration::seconds(d * interval),
+                        (first + Duration::seconds((d + 1) * interval)).min(now),
+                    )
+                })
+                .collect();
+        }
+        let today = now.with_timezone(&Local).date_naive();
+        let mut date = first.with_timezone(&Local).date_naive();
+        let mut out = vec![];
+        while date <= today {
+            let next = date + Duration::days(1);
+            out.push((
+                local_midnight(date, now),
+                local_midnight(next, now).min(now),
+            ));
+            date = next;
+        }
+        out
+    }
+    /// Which of [`Period::buckets`] holds `at`, given the first bucket's start.
+    fn bucket_index(self, first: DateTime<Utc>, at: DateTime<Utc>) -> i64 {
+        if self.bucket_seconds() < 86400 {
+            (at - first).num_seconds() / self.bucket_seconds()
+        } else {
+            (at.with_timezone(&Local).date_naive() - first.with_timezone(&Local).date_naive())
+                .num_days()
+        }
     }
     pub fn bucket_seconds(self) -> i64 {
         match self {
@@ -100,6 +134,12 @@ impl Period {
     }
 }
 
+fn local_midnight(date: chrono::NaiveDate, fallback: DateTime<Utc>) -> DateTime<Utc> {
+    Local
+        .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
+        .earliest()
+        .map_or(fallback, |at| at.with_timezone(&Utc))
+}
 #[derive(Debug, Clone, Default)]
 pub struct Totals {
     pub tokens: Tokens,
@@ -184,16 +224,17 @@ pub fn analyze(
     now: DateTime<Utc>,
 ) -> Analysis {
     let first = period.start(now);
-    let interval = period.bucket_seconds();
-    let bucket_count = ((now - first).num_seconds().max(1) + interval - 1) / interval;
+    let bounds = period.buckets(now);
+    let bucket_count = bounds.len() as i64;
     let mut analysis = Analysis {
         totals: Totals::default(),
         providers: Default::default(),
         models: vec![],
-        buckets: (0..bucket_count)
-            .map(|d| Bucket {
-                start: first + Duration::seconds(d * interval),
-                end: (first + Duration::seconds((d + 1) * interval)).min(now),
+        buckets: bounds
+            .into_iter()
+            .map(|(start, end)| Bucket {
+                start,
+                end,
                 cost: [0.0; Provider::COUNT],
                 cost_rows: [0; Provider::COUNT],
                 tokens: [0; Provider::COUNT],
@@ -227,7 +268,9 @@ pub fn analyze(
                 .or_default()
                 .insert(record.session.clone());
         }
-        let index = ((record.timestamp - first).num_seconds() / interval).min(bucket_count - 1);
+        let index = period
+            .bucket_index(first, record.timestamp)
+            .min(bucket_count - 1);
         if let Some(bucket) = usize::try_from(index)
             .ok()
             .and_then(|index| analysis.buckets.get_mut(index))
@@ -292,13 +335,14 @@ pub fn insights(
 ) -> Insights {
     use chrono::{Datelike, Timelike};
     let first = period.start(now);
-    let interval = period.bucket_seconds();
-    let bucket_count = ((now - first).num_seconds().max(1) + interval - 1) / interval;
+    let bounds = period.buckets(now);
+    let bucket_count = bounds.len() as i64;
     let mut result = Insights {
-        mix: (0..bucket_count)
-            .map(|d| MixBucket {
-                start: first + Duration::seconds(d * interval),
-                end: (first + Duration::seconds((d + 1) * interval)).min(now),
+        mix: bounds
+            .into_iter()
+            .map(|(start, end)| MixBucket {
+                start,
+                end,
                 tokens: Tokens::default(),
             })
             .collect(),
@@ -311,7 +355,9 @@ pub fn insights(
         if !config.enabled[record.provider.index()] || !matches(record, period, provider, now) {
             continue;
         }
-        let index = ((record.timestamp - first).num_seconds() / interval).min(bucket_count - 1);
+        let index = period
+            .bucket_index(first, record.timestamp)
+            .min(bucket_count - 1);
         if let Some(bucket) = usize::try_from(index)
             .ok()
             .and_then(|index| result.mix.get_mut(index))

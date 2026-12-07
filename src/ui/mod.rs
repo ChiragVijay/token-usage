@@ -1,11 +1,15 @@
+mod activity;
 mod charts;
 mod controls;
 mod derived;
-mod insights;
 mod layout;
+mod pocket;
+mod settings;
 mod table;
 mod theme;
+mod timing;
 mod tray;
+mod usage;
 mod views;
 mod window;
 
@@ -14,7 +18,6 @@ pub(crate) use window::WINDOW_TITLE;
 pub(crate) use window::claim_single_instance;
 
 use chrono::Utc;
-use controls::Segment;
 use gpui::{div, prelude::*, px, rgb, *};
 use gpui_component::input::{InputEvent, InputState};
 use std::{
@@ -34,46 +37,21 @@ use token_usage::{
     providers,
     store::Store,
 };
+use usage::{Group, Mode};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
-    Overview,
-    Insights,
+    Usage,
     Activity,
-    Models,
-    Limits,
-    Connections,
     Settings,
 }
 impl Page {
     fn title(self) -> &'static str {
         match self {
-            Self::Overview => "Accounts",
-            Self::Insights => "Insights",
+            Self::Usage => "Usage",
             Self::Activity => "Activity",
-            Self::Models => "Models",
-            Self::Limits => "Limits",
-            Self::Connections => "Connections",
             Self::Settings => "Settings",
         }
-    }
-    fn icon(self) -> &'static str {
-        match self {
-            Self::Overview => "overview",
-            Self::Insights => "insights",
-            Self::Activity => "activity",
-            Self::Models => "models",
-            Self::Limits => "limits",
-            Self::Connections => "connections",
-            Self::Settings => "settings",
-        }
-    }
-    /// Pages whose numbers follow the selected period.
-    fn uses_period(self) -> bool {
-        matches!(
-            self,
-            Self::Overview | Self::Insights | Self::Activity | Self::Models
-        )
     }
 }
 #[derive(Clone)]
@@ -82,7 +60,6 @@ enum UiAction {
     Page(Page),
     Period(Period),
     Provider(Option<Provider>),
-    AccountActivity(Provider),
     Sort(Table, Column),
     ResetSort(Table),
     CostFilter(Table, CostFilter),
@@ -92,9 +69,11 @@ enum UiAction {
     Privacy,
     Online,
     Dark,
+    SetDark(bool),
     Compact,
     Quit,
-    Metric(bool),
+    Mode(Mode),
+    Group(Group),
     /// The one control on an on row. Sets a folder, sets a Cursor CSV, or clears that hint.
     ConnectionHint(Provider),
     Interval(u64),
@@ -105,6 +84,21 @@ enum UiAction {
     CheckUpdate,
     UpdateNow,
     UpdateDelay,
+}
+
+/// Background work and tray events reach the window through here. Each message
+/// wakes the window at once; nothing polls.
+#[derive(Clone)]
+struct Inbox {
+    messages: Sender<RefreshMsg>,
+    wake: futures::channel::mpsc::UnboundedSender<()>,
+}
+impl Inbox {
+    fn send(&self, message: RefreshMsg) {
+        if self.messages.send(message).is_ok() {
+            let _ = self.wake.unbounded_send(());
+        }
+    }
 }
 
 enum RefreshMsg {
@@ -118,6 +112,8 @@ enum RefreshMsg {
         result: Result<token_usage::update::Check, String>,
     },
     UpdateInstalled(Result<token_usage::update::Install, String>),
+    Menu(tray_icon::menu::MenuEvent),
+    Tray(tray_icon::TrayIconEvent),
 }
 
 pub struct Dashboard {
@@ -137,29 +133,39 @@ pub struct Dashboard {
     page: Page,
     period: Period,
     provider: Option<Provider>,
-    token_chart: bool,
+    mode: Mode,
+    group: Group,
     /// Hovered chart and bar index, for dimming the other bars.
     hovered: Option<(&'static str, usize)>,
+    /// Where the area chart was last painted, so a mouse position maps to a day.
+    plot_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// The main window's last saved position.
+    placement: Option<token_usage::config::Placement>,
+    /// The account under the pointer in a list; charts dim the others.
+    spotlight: Option<Provider>,
     refreshing: bool,
     pending_refresh: bool,
     tray_attempted: bool,
     tray_error: Option<String>,
     last_minute: Instant,
     receiver: Receiver<RefreshMsg>,
-    sender: Sender<RefreshMsg>,
+    sender: Inbox,
     last_refresh: Instant,
     focus: FocusHandle,
     toast: Option<(String, Instant)>,
     tray: Option<tray::Tray>,
-    compact: bool,
-    pending_size: Option<Size<Pixels>>,
+    /// The quick view popover, while it is open.
+    pocket: Option<AnyWindowHandle>,
+    /// When the popover last closed itself, so the tray click that caused it
+    /// does not open it again straight away.
+    pocket_closed: Option<Instant>,
+    /// The main window, for the popover's "Open Token Usage".
+    main_window: AnyWindowHandle,
+    /// The tray icon's last reported screen rectangle, in physical pixels.
+    tray_rect: Option<tray_icon::Rect>,
     activity_page: usize,
-    model_query: Entity<InputState>,
     activity_query: Entity<InputState>,
-    model_sort: Sort,
     activity_sort: Sort,
-    project_sort: Sort,
-    model_cost: CostFilter,
     activity_cost: CostFilter,
     _input_subscriptions: Vec<Subscription>,
     /// `None` shows as many rows as fit in the window.
@@ -184,7 +190,19 @@ pub struct Dashboard {
 
 impl Dashboard {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (sender, receiver) = mpsc::channel();
+        let (messages, receiver) = mpsc::channel();
+        let (wake, mut woken) = futures::channel::mpsc::unbounded::<()>();
+        let sender = Inbox { messages, wake };
+        {
+            let inbox = sender.clone();
+            tray_icon::menu::MenuEvent::set_event_handler(Some(move |event| {
+                inbox.send(RefreshMsg::Menu(event));
+            }));
+            let inbox = sender.clone();
+            tray_icon::TrayIconEvent::set_event_handler(Some(move |event| {
+                inbox.send(RefreshMsg::Tray(event));
+            }));
+        }
         let (config, error) = match Config::load() {
             Ok(config) => (config, None),
             Err(error) => (Config::default(), Some(error.to_string())),
@@ -194,7 +212,7 @@ impl Dashboard {
             let sender = sender.clone();
             std::thread::spawn(move || {
                 let snapshot = Store::open().and_then(|store| store.load()).ok().flatten();
-                let _ = sender.send(RefreshMsg::Loaded(snapshot));
+                sender.send(RefreshMsg::Loaded(snapshot));
             });
         }
         // Settings are written by one thread in order, keeping only the latest.
@@ -207,7 +225,7 @@ impl Dashboard {
                         config = newer;
                     }
                     if let Err(error) = config.save() {
-                        let _ = sender.send(RefreshMsg::Message(error.to_string()));
+                        sender.send(RefreshMsg::Message(error.to_string()));
                     }
                 }
             });
@@ -229,11 +247,6 @@ impl Dashboard {
                 true
             }
         });
-        let model_query = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Search models or accounts")
-                .clean_on_escape()
-        });
         let activity_query = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Search models, accounts or projects")
@@ -242,11 +255,6 @@ impl Dashboard {
         let input_subscriptions = vec![
             // The input paints the keystroke itself. Filtering starts in the
             // background at once and replaces any search still running.
-            cx.subscribe(&model_query, |view, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.ensure_derived(cx);
-                }
-            }),
             cx.subscribe(&activity_query, |view, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     view.activity_page = 0;
@@ -265,11 +273,15 @@ impl Dashboard {
             has_records: [false; Provider::COUNT],
             loading: true,
             saver,
-            page: Page::Overview,
+            page: Page::Usage,
             period: Period::Month,
             provider: None,
-            token_chart: true,
+            mode: Mode::Limits,
+            group: Group::Model,
             hovered: None,
+            plot_bounds: Default::default(),
+            placement: None,
+            spotlight: None,
             refreshing: false,
             pending_refresh: false,
             tray_attempted: false,
@@ -281,15 +293,13 @@ impl Dashboard {
             focus,
             toast: error.map(|error| (error, Instant::now())),
             tray: None,
-            compact: false,
-            pending_size: None,
+            pocket: None,
+            pocket_closed: None,
+            main_window: window.window_handle(),
+            tray_rect: None,
             activity_page: 0,
-            model_query,
             activity_query,
-            model_sort: Sort::new(Column::Tokens),
             activity_sort: Sort::new(Column::Time),
-            project_sort: Sort::new(Column::Tokens),
-            model_cost: CostFilter::All,
             activity_cost: CostFilter::All,
             _input_subscriptions: input_subscriptions,
             activity_rows: None,
@@ -312,17 +322,32 @@ impl Dashboard {
                 });
             }),
         };
+        // Messages are handled the moment they arrive. Wakes that pile up while
+        // the window is busy fold into one pass.
         cx.spawn_in(window, async move |view, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
+            use futures::StreamExt;
+            while woken.next().await.is_some() {
+                while woken.try_recv().is_ok() {}
                 if cx
-                    .update(|window, cx| view.update(cx, |view, cx| view.tick(window, cx)))
+                    .update(|window, cx| view.update(cx, |view, cx| view.drain(window, cx)))
                     .is_err()
                 {
                     break;
                 }
+            }
+        })
+        .detach();
+        // Clocks: scheduled refresh, the minute rollover and toast expiry. Each
+        // pass is a few comparisons and repaints only when something changed.
+        cx.spawn_in(window, async move |view, cx| {
+            loop {
+                if cx
+                    .update(|window, cx| view.update(cx, |view, cx| view.housekeep(window, cx)))
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
             }
         })
         .detach();
@@ -394,7 +419,7 @@ impl Dashboard {
                         .is_none_or(|at| at.elapsed() >= Duration::from_millis(300))
                     {
                         last.set(Some(Instant::now()));
-                        let _ = sender.send(RefreshMsg::Update(Arc::new(snapshot.clone())));
+                        sender.send(RefreshMsg::Update(Arc::new(snapshot.clone())));
                     }
                 })
             }));
@@ -402,7 +427,7 @@ impl Dashboard {
                 Ok(result) => result.map(Arc::new).map_err(|error| error.to_string()),
                 Err(_) => Err("Usage scan stopped unexpectedly. Refresh to retry.".into()),
             };
-            let _ = sender_done.send(RefreshMsg::Done(result));
+            sender_done.send(RefreshMsg::Done(result));
         });
         cx.notify();
     }
@@ -550,7 +575,7 @@ impl Dashboard {
         let sender = self.sender.clone();
         std::thread::spawn(move || {
             let result = token_usage::update::check();
-            let _ = sender.send(RefreshMsg::UpdateChecked { manual, result });
+            sender.send(RefreshMsg::UpdateChecked { manual, result });
         });
         cx.notify();
     }
@@ -565,15 +590,12 @@ impl Dashboard {
         let sender = self.sender.clone();
         std::thread::spawn(move || {
             let result = token_usage::update::install(&offer);
-            let _ = sender.send(RefreshMsg::UpdateInstalled(result));
+            sender.send(RefreshMsg::UpdateInstalled(result));
         });
         cx.notify();
     }
-    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(size) = self.pending_size.take() {
-            window.resize(size);
-            cx.notify();
-        }
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    fn housekeep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tray_attempted {
             self.tray_attempted = true;
             match tray::create() {
@@ -597,7 +619,65 @@ impl Dashboard {
             self.update_auto = true;
             self.check_update(false, cx);
         }
-        // Apply only the newest history among this tick's messages.
+        if token_usage::pricing::take_updated() {
+            self.invalidate();
+            cx.notify();
+        }
+        self.remember_placement(window, cx);
+        if self.last_minute.elapsed() >= Duration::from_secs(60) {
+            self.last_minute = Instant::now();
+            self.invalidate();
+            self.update_tray();
+            cx.notify();
+        }
+        if !self.refreshing
+            && !self.loading
+            && self.last_refresh.elapsed() >= Duration::from_secs(self.config.refresh_seconds)
+        {
+            self.refresh(cx);
+        }
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|(_, time)| time.elapsed() > Duration::from_secs(12))
+        {
+            self.toast = None;
+            cx.notify();
+        }
+    }
+    /// Saves where the main window sits, once it has stopped moving, so the
+    /// next launch opens it in the same place.
+    fn remember_placement(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let bounds = match window.window_bounds() {
+            WindowBounds::Windowed(bounds)
+            | WindowBounds::Maximized(bounds)
+            | WindowBounds::Fullscreen(bounds) => bounds,
+        };
+        let placement = token_usage::config::Placement {
+            x: f32::from(bounds.origin.x),
+            y: f32::from(bounds.origin.y),
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+        };
+        // Windows parks minimized windows far off screen.
+        if placement.x < -20_000. || placement.y < -20_000. || placement.width < 420. {
+            return;
+        }
+        if self.placement == Some(placement) {
+            return;
+        }
+        let first = self.placement.is_none();
+        self.placement = Some(placement);
+        if !first {
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = placement.save();
+                })
+                .detach();
+        }
+    }
+    fn drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Apply only the newest history among the waiting messages.
         let mut latest = None;
         let mut restart_for_update = false;
         while let Ok(message) = self.receiver.try_recv() {
@@ -668,6 +748,12 @@ impl Dashboard {
                         }
                     }
                 }
+                RefreshMsg::Menu(event) => {
+                    if self.menu_event(event, window, cx) {
+                        return;
+                    }
+                }
+                RefreshMsg::Tray(event) => self.tray_event(event, window, cx),
                 RefreshMsg::UpdateInstalled(result) => {
                     self.update_busy = false;
                     match result {
@@ -691,41 +777,24 @@ impl Dashboard {
         }
         if let Some(snapshot) = latest {
             self.set_live(snapshot);
+            self.update_tray();
         }
         if self.pending_refresh && !self.refreshing && !self.loading {
             self.pending_refresh = false;
             self.refresh(cx);
         }
-        if token_usage::pricing::take_updated() {
-            self.invalidate();
-            cx.notify();
-        }
-        if self.last_minute.elapsed() >= Duration::from_secs(60) {
-            self.last_minute = Instant::now();
-            self.invalidate();
-            cx.notify();
-        }
-        if self.tray.is_some() {
-            self.ensure_today(cx);
-        }
-        if !self.refreshing
-            && !self.loading
-            && self.last_refresh.elapsed() >= Duration::from_secs(self.config.refresh_seconds)
+    }
+    /// Returns true when the app is quitting.
+    fn menu_event(
+        &mut self,
+        event: tray_icon::menu::MenuEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         {
-            self.refresh(cx);
-        }
-        if self
-            .toast
-            .as_ref()
-            .is_some_and(|(_, time)| time.elapsed() > Duration::from_secs(12))
-        {
-            self.toast = None;
-            cx.notify();
-        }
-        while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
             if let Some(tray) = &self.tray {
                 let action = if event.id == tray.overview {
-                    Some(UiAction::Page(Page::Overview))
+                    Some(UiAction::Page(Page::Usage))
                 } else if event.id == tray.compact {
                     Some(UiAction::Compact)
                 } else if event.id == tray.refresh {
@@ -736,14 +805,11 @@ impl Dashboard {
                     None
                 };
                 if let Some(action) = action {
-                    if matches!(action, UiAction::Compact) {
-                        self.compact = false;
-                    }
-                    let show_window = matches!(action, UiAction::Page(_) | UiAction::Compact);
+                    let show_window = matches!(action, UiAction::Page(_));
                     let quit = matches!(action, UiAction::Quit);
                     self.perform(action, window, cx);
                     if quit {
-                        return;
+                        return true;
                     }
                     if show_window {
                         window::show(window, cx);
@@ -751,23 +817,39 @@ impl Dashboard {
                 }
             }
         }
-        while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
-            if !cfg!(target_os = "macos")
-                && matches!(
-                    event,
-                    tray_icon::TrayIconEvent::Click {
-                        button: tray_icon::MouseButton::Left,
-                        button_state: tray_icon::MouseButtonState::Up,
-                        ..
-                    }
-                )
-            {
-                self.compact = true;
-                self.resize_window(window, size(px(440.), px(700.)));
-                window.focus(&self.focus);
-                window::show(window, cx);
-                cx.notify();
-            }
+        false
+    }
+    fn tray_event(
+        &mut self,
+        event: tray_icon::TrayIconEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use tray_icon::TrayIconEvent;
+        let rect = match &event {
+            TrayIconEvent::Click { rect, .. }
+            | TrayIconEvent::DoubleClick { rect, .. }
+            | TrayIconEvent::Enter { rect, .. }
+            | TrayIconEvent::Move { rect, .. }
+            | TrayIconEvent::Leave { rect, .. } => Some(*rect),
+            _ => None,
+        };
+        if let Some(rect) = rect.filter(|rect| rect.size.width > 0) {
+            self.tray_rect = Some(rect);
+        }
+        // A left click opens the quick view beside the icon. On macOS a click
+        // opens the menu, which holds the same item.
+        if !cfg!(target_os = "macos")
+            && matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: tray_icon::MouseButton::Left,
+                    button_state: tray_icon::MouseButtonState::Up,
+                    ..
+                }
+            )
+        {
+            self.toggle_pocket(window, cx);
         }
     }
     fn visible_accounts(&self) -> Vec<&token_usage::model::ProviderStatus> {
@@ -777,47 +859,11 @@ impl Dashboard {
             .filter(|status| token_usage::config::listed_on_dashboard(&self.config, status))
             .collect()
     }
-    fn resize_window(&mut self, window: &mut Window, size: Size<Pixels>) {
-        self.pending_size = None;
-        if window::restore_before_resize(window) {
-            // Windows restores asynchronously. Resize after its placement has settled.
-            self.pending_size = Some(size);
-        } else {
-            window.resize(size);
-        }
-    }
     fn spend(&self, totals: &analytics::Totals) -> String {
         totals
             .spend()
             .map(|cost| self.money(cost))
             .unwrap_or_else(|| analytics::empty_value().into())
-    }
-    fn cost_caption(&self, totals: &analytics::Totals) -> String {
-        if totals.events == 0 {
-            return "No usage".into();
-        }
-        if totals.reported_rows + totals.estimated_rows > 0 {
-            let sep = analytics::separator();
-            let caption = match (totals.reported_rows, totals.estimated_rows) {
-                (_, 0) => "Reported".to_string(),
-                (0, _) => format!("Estimated{sep}API rates"),
-                _ => "Reported + estimated".to_string(),
-            };
-            return if totals.events > totals.reported_rows + totals.estimated_rows {
-                match (totals.reported_rows, totals.estimated_rows) {
-                    (_, 0) => format!("Partial{sep}reported"),
-                    (0, _) => format!("Partial{sep}estimated"),
-                    _ => format!("Partial{sep}reported + estimated"),
-                }
-            } else {
-                caption
-            };
-        }
-        match token_usage::pricing::state() {
-            token_usage::pricing::RateState::Loading => "Loading model rates".into(),
-            token_usage::pricing::RateState::Unavailable => "Model rates unavailable".into(),
-            token_usage::pricing::RateState::Ready => "No public rate".into(),
-        }
     }
     fn event_cost(&self, record: &token_usage::model::UsageRecord) -> (String, String) {
         match analytics::record_cost(record) {
@@ -830,10 +876,32 @@ impl Dashboard {
         }
     }
     /// The menu bar and system tray stay icon-only. No limit or usage text.
+    /// The icon gains a dot when an allowance will run out before it resets,
+    /// and the hover text names the first one.
     fn update_tray(&mut self) {
-        if let Some(tray) = &self.tray {
-            tray.icon.set_title(tray::menu_bar_title());
-            let _ = tray.icon.set_tooltip(Some(tray::TOOLTIP));
+        if self.tray.is_none() {
+            return;
+        }
+        let first = self
+            .limit_rows()
+            .into_iter()
+            .filter_map(|row| row.out_at.map(|at| (at, row.provider)))
+            .min();
+        let tooltip = match first {
+            Some((at, provider)) if !self.config.privacy => format!(
+                "{}\n{} runs out {}",
+                tray::TOOLTIP,
+                provider.account_name(),
+                usage::when(at)
+            ),
+            _ => tray::TOOLTIP.to_string(),
+        };
+        if let Some(tray) = &mut self.tray {
+            tray.show(first.is_some());
+            if let Some(icon) = &tray.icon {
+                icon.set_title(tray::menu_bar_title());
+                let _ = icon.set_tooltip(Some(tooltip));
+            }
         }
     }
     fn perform(&mut self, action: UiAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -841,14 +909,7 @@ impl Dashboard {
             UiAction::Noop => {}
             UiAction::Page(page) => {
                 self.page = page;
-                if page == Page::Overview {
-                    self.provider = None;
-                }
                 self.detail = None;
-                if self.compact {
-                    self.compact = false;
-                    self.resize_window(window, size(px(1280.), px(860.)));
-                }
                 window.focus(&self.focus);
             }
             UiAction::Period(period) => {
@@ -862,35 +923,20 @@ impl Dashboard {
                 self.hovered = None;
             }
             UiAction::Refresh => self.refresh(cx),
-            UiAction::AccountActivity(provider) => {
-                self.provider = Some(provider);
-                self.page = Page::Activity;
-                self.activity_page = 0;
-                self.activity_cost = CostFilter::All;
-                self.activity_query
-                    .update(cx, |input, cx| input.set_value("", window, cx));
-                self.detail = None;
-                window.focus(&self.focus);
-            }
             UiAction::Sort(table, column) => match table {
-                Table::Models => self.model_sort.select(column),
                 Table::Activity => {
                     self.activity_sort.select(column);
                     self.activity_page = 0;
                 }
-                Table::Projects => self.project_sort.select(column),
             },
             UiAction::ResetSort(table) => match table {
-                Table::Models => self.model_sort.reset(),
                 Table::Activity => {
                     self.activity_sort.reset();
                     self.activity_page = 0;
                 }
-                Table::Projects => self.project_sort.reset(),
             },
             UiAction::CostFilter(table, filter) => match table {
-                Table::Models => self.model_cost = filter,
-                Table::Activity | Table::Projects => {
+                Table::Activity => {
                     self.activity_cost = filter;
                     self.activity_page = 0;
                 }
@@ -898,12 +944,7 @@ impl Dashboard {
             UiAction::ClearFilters(table) => {
                 self.provider = None;
                 match table {
-                    Table::Models => {
-                        self.model_cost = CostFilter::All;
-                        self.model_query
-                            .update(cx, |input, cx| input.set_value("", window, cx));
-                    }
-                    Table::Activity | Table::Projects => {
+                    Table::Activity => {
                         self.activity_cost = CostFilter::All;
                         self.activity_page = 0;
                         self.activity_query
@@ -971,21 +1012,17 @@ impl Dashboard {
                 self.save(cx);
                 self.update_tray();
             }
+            UiAction::SetDark(dark) => {
+                if self.config.dark != dark {
+                    self.perform(UiAction::Dark, window, cx);
+                }
+            }
             UiAction::Dark => {
                 self.config.dark = !self.config.dark;
                 sync_components(self.config.dark, window, cx);
                 self.save(cx);
             }
-            UiAction::Compact => {
-                self.compact = !self.compact;
-                let size = if self.compact {
-                    size(px(440.), px(700.))
-                } else {
-                    size(px(1280.), px(860.))
-                };
-                self.resize_window(window, size);
-                window.focus(&self.focus);
-            }
+            UiAction::Compact => self.toggle_pocket(window, cx),
             UiAction::Quit => cx.quit(),
             UiAction::CheckUpdate => self.check_update(true, cx),
             UiAction::UpdateNow => self.install_update(cx),
@@ -996,10 +1033,12 @@ impl Dashboard {
                     self.message("Update delayed. The next launch asks again.", cx);
                 }
             }
-            UiAction::Metric(tokens) => {
-                self.token_chart = tokens;
+            UiAction::Mode(mode) => {
+                self.mode = mode;
+                self.page = Page::Usage;
                 self.hovered = None;
             }
+            UiAction::Group(group) => self.group = group,
             UiAction::ConnectionHint(provider) => {
                 let hint = self.connection_choices().get(provider).hint.clone();
                 if hint.is_some() {
@@ -1049,25 +1088,19 @@ impl Dashboard {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let typing = self
-            .model_query
+            .activity_query
             .read(cx)
             .focus_handle(cx)
-            .is_focused(window)
-            || self
-                .activity_query
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window);
+            .is_focused(window);
         if typing && !mods.control && !mods.platform {
             return;
         }
         let action = if (mods.control || mods.platform) && mods.shift {
             match key {
-                "1" => Some(UiAction::Period(Period::TwoHours)),
-                "2" => Some(UiAction::Period(Period::Day)),
-                "3" => Some(UiAction::Period(Period::Week)),
-                "4" => Some(UiAction::Period(Period::Month)),
-                "5" => Some(UiAction::Period(Period::Quarter)),
+                "1" => Some(UiAction::Period(Period::Today)),
+                "2" => Some(UiAction::Period(Period::Week)),
+                "3" => Some(UiAction::Period(Period::Month)),
+                "4" => Some(UiAction::Period(Period::Quarter)),
                 _ => None,
             }
         } else if mods.control || mods.platform {
@@ -1075,20 +1108,18 @@ impl Dashboard {
                 "r" => Some(UiAction::Refresh),
                 "p" => Some(UiAction::Privacy),
                 "q" => Some(UiAction::Quit),
-                "1" => Some(UiAction::Page(Page::Overview)),
-                "2" => Some(UiAction::Page(Page::Insights)),
-                "3" => Some(UiAction::Page(Page::Models)),
+                "1" => Some(UiAction::Mode(Mode::Limits)),
+                "2" => Some(UiAction::Mode(Mode::Cost)),
+                "3" => Some(UiAction::Mode(Mode::Tokens)),
                 "4" => Some(UiAction::Page(Page::Activity)),
-                "5" => Some(UiAction::Page(Page::Limits)),
-                "6" => Some(UiAction::Page(Page::Connections)),
-                "7" => Some(UiAction::Page(Page::Settings)),
+                "," => Some(UiAction::Page(Page::Settings)),
                 _ => None,
             }
         } else {
             match key {
-                "c" => Some(UiAction::Metric(false)),
-                "t" => Some(UiAction::Metric(true)),
-                "l" => Some(UiAction::Page(Page::Limits)),
+                "l" => Some(UiAction::Mode(Mode::Limits)),
+                "c" => Some(UiAction::Mode(Mode::Cost)),
+                "t" => Some(UiAction::Mode(Mode::Tokens)),
                 "escape" => Some(UiAction::CloseDetail),
                 "tab" => {
                     if mods.shift {
@@ -1110,55 +1141,31 @@ impl Dashboard {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let started = timing::start();
         // Starts background work for anything out of date; renders what is ready.
         self.ensure_derived(cx);
         let theme = self.theme();
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
         let height = f32::from(viewport.height);
-        let rail = width < 1000.;
-        let content = if self.compact {
-            self.compact_view(cx).into_any_element()
-        } else {
+        let content = {
             let page = match self.page {
-                Page::Overview => self.overview(width, height, cx),
-                Page::Insights => self.insights_view(width, height, cx),
-                Page::Activity => self.activity(width, height, cx),
-                Page::Models => self.models_view(width, height, cx),
-                Page::Limits => self.limits_view(width, height, cx),
-                Page::Connections => self.connections(cx),
-                Page::Settings => self.settings(width, cx),
+                Page::Usage => self.usage_page(width, cx).into_any_element(),
+                Page::Activity => div()
+                    .p(px(layout::page_padding(width, height)))
+                    .child(self.activity(width, height, cx))
+                    .into_any_element(),
+                Page::Settings => div()
+                    .p(px(layout::page_padding(width, height)))
+                    .flex()
+                    .justify_center()
+                    .child(self.settings(width, height, cx))
+                    .into_any_element(),
             };
-            div()
-                .flex()
-                .size_full()
-                .child(self.sidebar(rail, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(self.header(width, height, cx))
-                        .child({
-                            let pinned =
-                                matches!(self.page, Page::Overview | Page::Activity | Page::Models);
-                            div()
-                                .id(SharedString::from(format!(
-                                    "main-scroll-{}",
-                                    self.page.title()
-                                )))
-                                .flex_1()
-                                .min_h_0()
-                                .p(px(layout::page_padding(width, height)))
-                                .when(pinned, |region| region.flex().flex_col().overflow_hidden())
-                                .when(!pinned, |region| region.overflow_y_scroll())
-                                .child(page)
-                        }),
-                )
-                .into_any_element()
+            self.shell(width, page, cx).into_any_element()
         };
-        div()
+        let page = self.page.title();
+        let root = div()
             .id("root")
             .track_focus(&self.focus)
             .size_full()
@@ -1197,7 +1204,9 @@ impl Render for Dashboard {
                         .shadow_lg()
                         .child(message.clone()),
                 )
-            })
+            });
+        timing::finish(started, &format!("render {page}"), 2.);
+        root
     }
 }
 pub fn assets() -> Assets {

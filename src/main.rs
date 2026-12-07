@@ -1,7 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod ui;
 use gpui::{
-    App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+    App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px,
+    size,
 };
 gpui::actions!(token_usage, [Quit]);
 
@@ -25,7 +26,19 @@ fn main() {
                 name: "Token Usage".into(),
                 items: vec![gpui::MenuItem::action("Quit Token Usage", Quit)],
             }]);
-            let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
+            // Reopen where the window was last left, if that spot is still on a
+            // screen; otherwise centered on the main display.
+            let bounds = token_usage::config::Placement::load()
+                .map(|p| Bounds::new(point(px(p.x), px(p.y)), size(px(p.width), px(p.height))))
+                .filter(|bounds| {
+                    cx.displays().iter().any(|display| {
+                        display.bounds().intersects(&Bounds::new(
+                            bounds.origin + point(px(40.), px(10.)),
+                            size(px(120.), px(40.)),
+                        ))
+                    })
+                })
+                .unwrap_or_else(|| Bounds::centered(None, size(px(1280.), px(860.)), cx));
             let result = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),

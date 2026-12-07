@@ -8,7 +8,7 @@
 //! older one, so results for outdated keystrokes are discarded.
 use super::*;
 use std::sync::Arc;
-use token_usage::analytics::{Analysis, Insights, ModelRow, ProjectRow};
+use token_usage::analytics::{Analysis, Insights};
 
 /// The inputs every history-derived value shares.
 #[derive(Clone, PartialEq)]
@@ -18,19 +18,6 @@ pub struct Scope {
     pub period: Period,
     pub provider: Option<Provider>,
     pub enabled: [bool; Provider::COUNT],
-}
-
-#[derive(Clone, PartialEq)]
-pub struct ModelsKey {
-    pub scope: Scope,
-    pub query: String,
-    pub cost: CostFilter,
-    pub sort: Sort,
-}
-pub struct ModelsResult {
-    pub rows: Vec<ModelRow>,
-    pub total: usize,
-    pub estimates: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -54,12 +41,6 @@ impl ActivityResult {
             .iter()
             .map(|&index| &self.snapshot.records[index])
     }
-}
-
-#[derive(Clone, PartialEq)]
-pub struct ProjectsKey {
-    pub scope: Scope,
-    pub sort: Sort,
 }
 
 pub struct Slot<K, V> {
@@ -88,10 +69,7 @@ impl<K: PartialEq, V> Slot<K, V> {
 pub struct Derived {
     pub overview: Slot<Scope, Analysis>,
     pub scoped: Slot<Scope, Analysis>,
-    pub today: Slot<Scope, Analysis>,
     pub insights: Slot<Scope, Insights>,
-    pub projects: Slot<ProjectsKey, Vec<ProjectRow>>,
-    pub models: Slot<ModelsKey, ModelsResult>,
     pub activity: Slot<ActivityKey, ActivityResult>,
 }
 
@@ -155,7 +133,15 @@ impl Dashboard {
         current.wanted = Some(key.clone());
         // Replacing the task drops the previous one, which cancels it.
         current.task = Some(cx.spawn(async move |view, cx| {
-            let value = cx.background_executor().spawn(async move { work() }).await;
+            let value = cx
+                .background_executor()
+                .spawn(async move {
+                    let started = super::timing::start();
+                    let value = work();
+                    super::timing::finish(started, std::any::type_name::<V>(), 0.5);
+                    value
+                })
+                .await;
             let _ = view.update(cx, |view, cx| {
                 let current = slot(&mut view.derived);
                 if current.wanted.as_ref() != Some(&key) {
@@ -191,101 +177,35 @@ impl Dashboard {
         );
     }
 
-    /// Tray figures are needed even while the window is hidden.
-    pub(super) fn ensure_today(&mut self, cx: &mut Context<Self>) {
-        let scope = self.scope(Period::Today, None);
-        self.schedule_analysis(|d| &mut d.today, scope, Some(Self::update_tray), cx);
-    }
-
     /// Requests whatever the visible page needs. Cheap when nothing changed.
     pub(super) fn ensure_derived(&mut self, cx: &mut Context<Self>) {
-        if self.compact {
-            self.ensure_today(cx);
-            return;
+        if self.pocket.is_some() {
+            let all = self.scope(self.period, None);
+            self.schedule_analysis(|d| &mut d.overview, all, None, cx);
         }
         match self.page {
-            Page::Overview => {
-                let scope = self.scope(self.period, None);
-                self.schedule_analysis(|d| &mut d.overview, scope, None, cx);
-            }
-            Page::Insights => {
+            Page::Usage => {
+                // The tabs and the account list always need every account.
+                let all = self.scope(self.period, None);
+                self.schedule_analysis(|d| &mut d.overview, all, None, cx);
                 let scope = self.scope(self.period, self.provider);
-                self.schedule_analysis(|d| &mut d.scoped, scope.clone(), None, cx);
-                let (data, config, now) = (self.live.clone(), self.listed_config(), self.now);
-                let (period, provider) = (scope.period, scope.provider);
-                self.schedule(
-                    |d| &mut d.insights,
-                    scope.clone(),
-                    move || analytics::insights(&data, &config, period, provider, now),
-                    None,
-                    cx,
-                );
-                // Projects sort independently of the rest of the insights.
-                if let Some(insights) = self
-                    .derived
-                    .insights
-                    .value()
-                    .filter(|_| self.derived.insights.key.as_ref() == Some(&scope))
-                {
-                    let sort = self.project_sort;
+                if self.provider.is_some() {
+                    self.schedule_analysis(|d| &mut d.scoped, scope.clone(), None, cx);
+                }
+                if self.mode != usage::Mode::Limits && self.group == usage::Group::Project {
+                    let (data, config, now) = (self.live.clone(), self.listed_config(), self.now);
+                    let (period, provider) = (scope.period, scope.provider);
                     self.schedule(
-                        |d| &mut d.projects,
-                        ProjectsKey { scope, sort },
-                        move || {
-                            let mut rows = insights.projects.clone();
-                            sort.projects(&mut rows);
-                            rows
-                        },
+                        |d| &mut d.insights,
+                        scope,
+                        move || analytics::insights(&data, &config, period, provider, now),
                         None,
                         cx,
                     );
                 }
             }
-            Page::Models => {
-                let key = ModelsKey {
-                    scope: self.scope(self.period, self.provider),
-                    query: self.model_query.read(cx).value().to_string(),
-                    cost: self.model_cost,
-                    sort: self.model_sort,
-                };
-                let (data, config, now) = (self.live.clone(), self.listed_config(), self.now);
-                let job = key.clone();
-                self.schedule(
-                    |d| &mut d.models,
-                    key,
-                    move || {
-                        let mut analysis = analytics::analyze(
-                            &data,
-                            &config,
-                            job.scope.period,
-                            job.scope.provider,
-                            now,
-                        );
-                        let total = analysis.models.len();
-                        analysis.models.retain(|row| {
-                            job.cost.totals(&row.totals)
-                                && table::matches_query(
-                                    &job.query,
-                                    &[&row.model, row.provider.name(), row.provider.key()],
-                                )
-                        });
-                        job.sort.models(&mut analysis.models);
-                        let estimates = analysis.models.iter().any(|row| {
-                            row.totals.reported_rows == 0 && row.totals.estimated_rows > 0
-                        });
-                        ModelsResult {
-                            rows: analysis.models,
-                            total,
-                            estimates,
-                        }
-                    },
-                    None,
-                    cx,
-                );
-            }
             Page::Activity => self.ensure_activity(cx),
-            Page::Connections => self.schedule_connections_open(cx),
-            Page::Limits | Page::Settings => {}
+            Page::Settings => self.schedule_connections_open(cx),
         }
     }
 

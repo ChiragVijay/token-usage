@@ -23,7 +23,7 @@ Packaging creates a release build in `dist/` for the current platform. The macOS
 
 ## App icons
 
-The green gauge artwork lives in `assets/AppIcon.svg`; `assets/TrayIcon.svg` is the monochrome macOS tray mark. Run `node scripts/generate-icons.cjs` with the `sharp` package available to regenerate the PNG, multi-size Windows ICO, macOS ICNS, and tray RGBA assets. Commit the generated assets with artwork changes. Builds do not require Node.js.
+The green gauge artwork lives in `assets/AppIcon.svg`; `assets/tray/glyph.svg` and `assets/tray/alert.svg` are the monochrome tray marks (the alert one adds a dot when an allowance will run out before it resets). Run `node scripts/generate-icons.cjs` with the `sharp` package available to regenerate the PNG, multi-size Windows ICO, macOS ICNS, and tray RGBA assets. Commit the generated assets with artwork changes. Builds do not require Node.js.
 
 ## Publishing a release
 

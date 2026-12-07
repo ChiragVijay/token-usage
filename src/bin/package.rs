@@ -111,7 +111,54 @@ fn run() -> Result<()> {
                 bundle.display()
             );
         }
-        platform => bail!("Packaging is supported on Windows and macOS, not {platform}"),
+        "linux" => {
+            let folder = output.join("token-usage-linux");
+            fs::create_dir_all(&folder)?;
+            for license in ["OpenUsage-MIT.txt", "OpenUsage-Windows-MIT.txt"] {
+                fs::copy(
+                    root.join("docs/licenses").join(license),
+                    folder.join(license),
+                )?;
+            }
+            fs::copy(
+                root.join("target/release/token-usage"),
+                folder.join("token-usage"),
+            )?;
+            fs::copy(root.join("target/release/usage"), folder.join("usage"))?;
+            fs::copy(
+                root.join("assets/AppIcon.svg"),
+                folder.join("token-usage.svg"),
+            )?;
+            fs::write(folder.join("token-usage.desktop"), DESKTOP_ENTRY)?;
+            fs::write(folder.join("install.sh"), LINUX_INSTALL)?;
+            #[cfg(unix)]
+            {
+                make_executable(&folder.join("token-usage"))?;
+                make_executable(&folder.join("usage"))?;
+                make_executable(&folder.join("install.sh"))?;
+            }
+            let archive = output.join(format!(
+                "token-usage-{}-linux-x64.tar.gz",
+                env!("CARGO_PKG_VERSION")
+            ));
+            let status = Command::new("tar")
+                .arg("-czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&output)
+                .arg("token-usage-linux")
+                .status()
+                .context("tar could not be started")?;
+            if !status.success() {
+                bail!("The Linux archive could not be written");
+            }
+            println!(
+                "Linux folder: {}\nArchive: {}\nRun ./install.sh inside it to add Token Usage to your app menu.",
+                folder.display(),
+                archive.display()
+            );
+        }
+        platform => bail!("Packaging is supported on Windows, macOS and Linux, not {platform}"),
     }
     Ok(())
 }
@@ -148,3 +195,31 @@ fn sign_app(bundle: &std::path::Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// The app menu entry. `install.sh` points Exec at the installed binary.
+const DESKTOP_ENTRY: &str = "[Desktop Entry]
+Type=Application
+Name=Token Usage
+Comment=AI usage, cost and limits
+Exec=token-usage
+Icon=token-usage
+Terminal=false
+Categories=Utility;Development;
+StartupWMClass=token-usage
+";
+
+/// Installs for the current user only: no root, nothing outside ~/.local.
+const LINUX_INSTALL: &str = r#"#!/bin/sh
+set -eu
+here="$(cd "$(dirname "$0")" && pwd)"
+bin="${XDG_BIN_HOME:-$HOME/.local/bin}"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
+install -m 755 "$here/token-usage" "$bin/token-usage"
+install -m 755 "$here/usage" "$bin/token-usage-cli"
+install -m 644 "$here/token-usage.svg" "$data/icons/hicolor/scalable/apps/token-usage.svg"
+sed "s|^Exec=.*|Exec=$bin/token-usage|" "$here/token-usage.desktop" > "$data/applications/token-usage.desktop"
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$data/applications" || true
+echo "Installed. Open Token Usage from your app menu, or run $bin/token-usage."
+echo "The tray icon needs an AppIndicator host (GNOME: the AppIndicator extension)."
+"#;
