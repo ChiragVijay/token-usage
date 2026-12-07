@@ -680,3 +680,20 @@ fn legacy_cached_status_does_not_claim_an_installation() {
     assert!(!status.detected);
     assert!(status.installations.is_empty());
 }
+
+#[test]
+fn day_ranges_use_whole_local_days_ending_today() {
+    let now = history::date("2026-12-06T15:40:00Z").unwrap();
+    for period in [Period::Week, Period::Month, Period::Quarter] {
+        let buckets = period.buckets(now);
+        assert_eq!(buckets.len() as i64, period.days());
+        let local = |at: chrono::DateTime<chrono::Utc>| at.with_timezone(&chrono::Local);
+        assert_eq!(
+            local(buckets.last().unwrap().0).date_naive(),
+            local(now).date_naive()
+        );
+        for (start, _) in &buckets {
+            assert_eq!(local(*start).time(), chrono::NaiveTime::MIN);
+        }
+    }
+}

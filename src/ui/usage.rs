@@ -1143,38 +1143,84 @@ impl Dashboard {
                 (color(*provider, dark), running.clone(), dim)
             })
             .collect::<Vec<_>>();
+        // A dot on each account's line at the hovered day.
+        let dots = hovered
+            .map(|index| {
+                let x = slot_x(index, count);
+                let mut below = 0f64;
+                layers
+                    .iter()
+                    .filter_map(|(shade, line, _)| {
+                        let own = line[index] - below;
+                        below = line[index];
+                        (own > 0. && top > 0.).then(|| {
+                            div()
+                                .absolute()
+                                .left(relative(x))
+                                .top(relative(1. - (line[index] / top) as f32))
+                                .ml(px(-4.5))
+                                .mt(px(-4.5))
+                                .size(px(9.))
+                                .rounded_full()
+                                .border_2()
+                                .border_color(rgb(theme.panel))
+                                .bg(rgb(*shade))
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let painted = self.plot_bounds.clone();
         let plot = canvas(
             move |_, _, _| {},
             move |bounds, _, window, _| {
+                painted.set(Some(bounds));
                 if count == 0 || top <= 0. {
                     return;
                 }
                 let w = f32::from(bounds.size.width);
                 let h = f32::from(bounds.size.height);
-                let x = |i: usize| {
-                    bounds.origin.x
-                        + px(if count == 1 {
-                            w / 2.
-                        } else {
-                            (i as f32 + 0.5) / count as f32 * w
-                        })
-                };
+                let x = |i: usize| bounds.origin.x + px(slot_x(i, count) * w);
                 let y = |v: f64| bounds.origin.y + px(h - (v / top) as f32 * h);
-                let trace = |builder: &mut PathBuilder, line: &[f64], forward: bool| {
-                    let order: Vec<usize> = if forward {
-                        (0..count).collect()
-                    } else {
-                        (0..count).rev().collect()
-                    };
-                    for pair in order.windows(2) {
-                        let (a, b) = (pair[0], pair[1]);
-                        let (xa, xb) = (x(a), x(b));
-                        let mid = (xb - xa) / 2.;
+                // Monotone curves (Fritsch-Carlson): smooth, but never above or
+                // below the values on either side, so no false peaks.
+                let tangents = |line: &[f64]| -> Vec<f64> {
+                    let d = (0..count.saturating_sub(1))
+                        .map(|i| line[i + 1] - line[i])
+                        .collect::<Vec<_>>();
+                    (0..count)
+                        .map(|i| {
+                            if i == 0 {
+                                d.first().copied().unwrap_or(0.)
+                            } else if i == count - 1 {
+                                d[i - 1]
+                            } else if d[i - 1] * d[i] <= 0. {
+                                0.
+                            } else {
+                                2. / (1. / d[i - 1] + 1. / d[i])
+                            }
+                        })
+                        .collect()
+                };
+                let segment =
+                    |builder: &mut PathBuilder, line: &[f64], m: &[f64], a: usize, b: usize| {
+                        let third = (b as f64 - a as f64) / 3.;
                         builder.cubic_bezier_to(
-                            point(xb, y(line[b])),
-                            point(xa + mid, y(line[a])),
-                            point(xb - mid, y(line[b])),
+                            point(x(b), y(line[b])),
+                            point(x(a) + (x(b) - x(a)) / 3., y(line[a] + m[a] * third)),
+                            point(x(b) - (x(b) - x(a)) / 3., y(line[b] - m[b] * third)),
                         );
+                    };
+                let trace = |builder: &mut PathBuilder, line: &[f64], forward: bool| {
+                    let m = tangents(line);
+                    if forward {
+                        for i in 1..count {
+                            segment(builder, line, &m, i - 1, i);
+                        }
+                    } else {
+                        for i in (0..count - 1).rev() {
+                            segment(builder, line, &m, i + 1, i);
+                        }
                     }
                 };
                 let zero = vec![0f64; count];
@@ -1190,9 +1236,27 @@ impl Dashboard {
                     if let Ok(path) = fill.build() {
                         window.paint_path(path, alpha(*shade, if *dim { 0.07 } else { 0.28 }));
                     }
+                    // Outline only where this account used something, so an idle
+                    // account does not draw a line over the one below it.
+                    let m = tangents(line);
+                    let own = |i: usize| line[i] - below[i] > 0.;
                     let mut stroke = PathBuilder::stroke(px(if *dim { 1. } else { 1.75 }));
-                    stroke.move_to(point(x(0), y(line[0])));
-                    trace(&mut stroke, line, true);
+                    let mut open = false;
+                    for i in 1..count {
+                        if own(i - 1) || own(i) {
+                            if !open {
+                                stroke.move_to(point(x(i - 1), y(line[i - 1])));
+                                open = true;
+                            }
+                            segment(&mut stroke, line, &m, i - 1, i);
+                        } else {
+                            open = false;
+                        }
+                    }
+                    if count == 1 && own(0) {
+                        stroke.move_to(point(x(0) - px(4.), y(line[0])));
+                        stroke.line_to(point(x(0) + px(4.), y(line[0])));
+                    }
                     if let Ok(path) = stroke.build() {
                         window.paint_path(path, alpha(*shade, if *dim { 0.25 } else { 1. }));
                     }
@@ -1221,7 +1285,7 @@ impl Dashboard {
         // Hover card: the bucket, each account in it, and the total.
         let card = hovered.map(|index| {
             let bucket = &analysis.buckets[index];
-            let x = (index as f32 + 0.5) / count.max(1) as f32;
+            let x = slot_x(index, count);
             let rows = series
                 .iter()
                 .map(|(provider, _)| (*provider, value(bucket, *provider)))
@@ -1354,20 +1418,24 @@ impl Dashboard {
                                         .bg(alpha(theme.ink, 0.3)),
                                 )
                             })
-                            .child(div().absolute().inset_0().flex().children((0..count).map(
-                                |index| {
-                                    div()
-                                        .id(("area-slot", index))
-                                        .flex_1()
-                                        .h_full()
-                                        .on_mouse_move(cx.listener(move |view, _, _, cx| {
-                                            if view.hovered != Some(("area", index)) {
-                                                view.hovered = Some(("area", index));
-                                                cx.notify();
-                                            }
-                                        }))
+                            .children(dots)
+                            .on_mouse_move(cx.listener(
+                                move |view, event: &MouseMoveEvent, _, cx| {
+                                    let Some(bounds) = view.plot_bounds.get() else {
+                                        return;
+                                    };
+                                    if count == 0 || !bounds.contains(&event.position) {
+                                        return;
+                                    }
+                                    let fraction = f32::from(event.position.x - bounds.origin.x)
+                                        / f32::from(bounds.size.width).max(1.);
+                                    let index = nearest_slot(fraction, count);
+                                    if view.hovered != Some(("area", index)) {
+                                        view.hovered = Some(("area", index));
+                                        cx.notify();
+                                    }
                                 },
-                            )))
+                            ))
                             .when_some(card.map(|(_, card)| card), |plot, card| plot.child(card)),
                     ),
             )
@@ -1388,7 +1456,12 @@ impl Dashboard {
         if self.period.bucket_seconds() < 86400 {
             format!("{:02}:00", local.hour())
         } else if long {
-            local.format("%a, %b %-d").to_string()
+            let today = Local::now().date_naive();
+            match (today - local.date_naive()).num_days() {
+                0 => local.format("Today, %b %-d").to_string(),
+                1 => local.format("Yesterday, %b %-d").to_string(),
+                _ => local.format("%a, %b %-d").to_string(),
+            }
         } else {
             local.format("%b %-d").to_string()
         }
@@ -1584,12 +1657,7 @@ impl Dashboard {
                 .iter()
                 .rev()
                 .map(|bucket| {
-                    let local = bucket.start.with_timezone(&Local);
-                    let name = if self.period.bucket_seconds() < 86400 {
-                        format!("{:02}:00", local.hour())
-                    } else {
-                        local.format("%a %-d %b").to_string()
-                    };
+                    let name = self.bucket_name(bucket.start, true);
                     let rows: usize = bucket.cost_rows.iter().sum();
                     (
                         name,
@@ -1846,8 +1914,37 @@ pub(super) fn meter(fraction: f32, fill: u32, track: u32, height: f32) -> Div {
         )
 }
 
+/// Where point `i` of `count` sits across the chart, 0 at the left edge and 1
+/// at the right, so the first and last points line up with the axis labels.
+fn slot_x(i: usize, count: usize) -> f32 {
+    if count <= 1 {
+        0.5
+    } else {
+        i as f32 / (count - 1) as f32
+    }
+}
+
+/// The point nearest a position across the chart, the inverse of [`slot_x`].
+fn nearest_slot(fraction: f32, count: usize) -> usize {
+    if count <= 1 {
+        return 0;
+    }
+    ((fraction.clamp(0., 1.) * (count - 1) as f32).round() as usize).min(count - 1)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chart_points_span_the_axis_and_map_back() {
+        use super::{nearest_slot, slot_x};
+        assert_eq!(slot_x(0, 7), 0.);
+        assert_eq!(slot_x(6, 7), 1.);
+        for i in 0..7 {
+            assert_eq!(nearest_slot(slot_x(i, 7), 7), i);
+        }
+        assert_eq!(nearest_slot(0.999, 7), 6);
+        assert_eq!(nearest_slot(1.5, 7), 6);
+    }
     // Not a glob: the UI prelude brings in gpui's own `test` attribute.
     use super::{RANGES, Span, range_label, scope_of, span};
     use chrono::Utc;

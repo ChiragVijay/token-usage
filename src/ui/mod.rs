@@ -137,6 +137,8 @@ pub struct Dashboard {
     group: Group,
     /// Hovered chart and bar index, for dimming the other bars.
     hovered: Option<(&'static str, usize)>,
+    /// Where the area chart was last painted, so a mouse position maps to a day.
+    plot_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The account under the pointer in a list; charts dim the others.
     spotlight: Option<Provider>,
     refreshing: bool,
@@ -267,6 +269,7 @@ impl Dashboard {
             mode: Mode::Limits,
             group: Group::Model,
             hovered: None,
+            plot_bounds: Default::default(),
             spotlight: None,
             refreshing: false,
             pending_refresh: false,
