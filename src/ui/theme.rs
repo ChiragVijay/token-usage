@@ -107,7 +107,7 @@ pub fn color(provider: Provider, dark: bool) -> u32 {
         (Provider::Antigravity, false) => 0x139e73,
         (Provider::OpenCode, false) => 0x6a7485,
         (Provider::Codex, true) => 0x6b9cff,
-        (Provider::Claude, true) => 0xf0965f,
+        (Provider::Claude, true) => 0xff8f45,
         (Provider::Cursor, true) => 0xa585f2,
         (Provider::Kiro, true) => 0x45c3d8,
         (Provider::Antigravity, true) => 0x3cc79b,

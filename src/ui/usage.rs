@@ -694,7 +694,10 @@ impl Dashboard {
                 });
             let session = match &row.session {
                 Some(limit) if !privacy => {
-                    let left = limit.remaining();
+                    // A session past its reset time is full again; the next
+                    // refresh confirms it.
+                    let reset = limit.expired(now);
+                    let left = if reset { 100. } else { limit.remaining() };
                     div()
                         .flex()
                         .flex_col()
@@ -713,9 +716,11 @@ impl Dashboard {
                                         }))
                                         .child(format!("{left:.0}% left")),
                                 )
-                                .child(div().text_color(rgb(theme.faint)).child(
-                                    limit.resets_at.map(|at| span(now, at)).unwrap_or_default(),
-                                )),
+                                .child(div().text_color(rgb(theme.faint)).child(if reset {
+                                    "Just reset".to_string()
+                                } else {
+                                    limit.resets_at.map(|at| span(now, at)).unwrap_or_default()
+                                })),
                         )
                         .child(meter(
                             left as f32 / 100.,
@@ -1179,7 +1184,7 @@ impl Dashboard {
             })
             .unwrap_or_default();
         // Dark backgrounds need a stronger fill, or warm colors turn brown.
-        let fill_alpha = if dark { (0.62, 0.16) } else { (0.4, 0.1) };
+        let fill_alpha = if dark { (0.78, 0.22) } else { (0.4, 0.1) };
         let painted = self.plot_bounds.clone();
         let plot = canvas(
             move |_, _, _| {},
