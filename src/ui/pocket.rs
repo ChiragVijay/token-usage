@@ -77,7 +77,7 @@ impl Dashboard {
                         if out.is_some() {
                             theme.danger
                         } else {
-                            theme.bar
+                            color(row.provider, dark)
                         },
                         note,
                         if out.is_some() {
@@ -129,7 +129,7 @@ impl Dashboard {
                             self.number(totals.tokens.total())
                         },
                         (value(totals) / top) as f32,
-                        theme.bar,
+                        color(provider, dark),
                         if unpriced {
                             "No price reported".into()
                         } else if total > 0. {

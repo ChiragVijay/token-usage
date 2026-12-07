@@ -20,6 +20,7 @@ pub struct Theme {
     pub track: u32,
     pub bar: u32,
     pub focus: u32,
+    pub warn: u32,
     pub danger: u32,
     pub good: u32,
 }
@@ -40,6 +41,7 @@ impl Theme {
                 track: 0x38393e,
                 bar: 0x7a7b80,
                 focus: 0x0a84ff,
+                warn: 0xe0a940,
                 danger: 0xff6b5e,
                 good: 0x4cc38a,
             }
@@ -58,6 +60,7 @@ impl Theme {
                 track: 0xededef,
                 bar: 0xb3b4b7,
                 focus: 0x007aff,
+                warn: 0xe5a00d,
                 danger: 0xd1352a,
                 good: 0x0f8a5f,
             }
@@ -279,6 +282,16 @@ impl gpui::AssetSource for Assets {
                 "<path d='M12 2v20M17 6.5c-1-1.5-2.8-2.3-5-2.3-2.8 0-4.7 1.4-4.7 3.4 0 4.9 10.2 2.6 10.2 7.8 0 2.1-2.1 3.6-5.2 3.6-2.4 0-4.4-1-5.3-2.6'/>"
             }
             "tokens" => "<path d='M4 7h16M4 12h16M4 17h10'/>",
+            "privacy" => {
+                "<path d='M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z'/><circle cx='12' cy='12' r='3'/><path d='M4 20 20 4'/>"
+            }
+            "network" => {
+                "<circle cx='12' cy='12' r='9'/><path d='M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18'/>"
+            }
+            "tray" => {
+                "<rect x='3' y='4' width='18' height='12' rx='2'/><path d='M8 20h8M12 16v4'/>"
+            }
+            "update" => "<path d='M12 3v12m-5-5 5 5 5-5M5 21h14'/>",
             "connections" => "<path d='M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4'/>",
             "settings" => {
                 "<path d='M4 7h16M4 17h16'/><circle cx='9' cy='7' r='3' fill='white'/><circle cx='15' cy='17' r='3' fill='white'/>"

@@ -714,7 +714,16 @@ impl Dashboard {
                                     limit.resets_at.map(|at| span(now, at)).unwrap_or_default(),
                                 )),
                         )
-                        .child(meter(left as f32 / 100., theme.bar, theme.track, 4.))
+                        .child(meter(
+                            left as f32 / 100.,
+                            if left <= 10. {
+                                theme.danger
+                            } else {
+                                color(row.provider, dark)
+                            },
+                            theme.track,
+                            4.,
+                        ))
                 }
                 Some(_) => caption("Hidden", theme),
                 None => div()
@@ -801,7 +810,7 @@ impl Dashboard {
                 .pt(px(SPACE_S))
                 .text_size(px(TYPE_CAPTION))
                 .text_color(rgb(theme.muted))
-                .child(swatch(rgb(theme.bar), "Lasts at the current pace"))
+                .child(swatch(rgb(theme.focus), "Lasts at the current pace"))
                 .child(swatch(alpha(theme.danger, 0.3), "Out until reset"))
                 .child(
                     div()
@@ -838,9 +847,12 @@ impl Dashboard {
         let reset = limit.resets_at.filter(|at| *at > now);
         let (end, color) = match (row.out_at, reset) {
             (Some(out), _) => (at(out), theme.danger),
-            (None, Some(reset)) => (at(reset), theme.bar),
+            (None, Some(reset)) => (at(reset), color(row.provider, self.config.dark)),
             // No reset to measure against: show what is left.
-            (None, None) => ((limit.remaining() / 100.) as f32, theme.bar),
+            (None, None) => (
+                (limit.remaining() / 100.) as f32,
+                color(row.provider, self.config.dark),
+            ),
         };
         bar.child(
             div()
@@ -946,6 +958,11 @@ impl Dashboard {
             .filter(|(_, totals)| totals.events > 0)
             .collect::<Vec<_>>();
         rows.sort_by(|a, b| value(b.1).total_cmp(&value(a.1)));
+        let top = rows
+            .first()
+            .map(|row| value(row.1))
+            .unwrap_or(0.)
+            .max(f64::MIN_POSITIVE);
         let selected = self.provider;
         div()
             .flex()
@@ -987,7 +1004,7 @@ impl Dashboard {
                 let detail = if cost && totals.spend().is_none() {
                     "No price reported".to_string()
                 } else {
-                    format!("{share:.1}% of {}", if cost { "spend" } else { "tokens" })
+                    format!("{share:.1}%")
                 };
                 div()
                     .id(SharedString::from(format!("account-{}", provider.key())))
@@ -999,6 +1016,14 @@ impl Dashboard {
                     .when(on, |row| row.bg(rgb(theme.wash)))
                     .hover(|s| s.bg(rgb(theme.wash)))
                     .when(selected.is_some() && !on, |row| row.opacity(0.5))
+                    .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
+                        let next = hovered.then_some(provider);
+                        if (*hovered || view.spotlight == Some(provider)) && view.spotlight != next
+                        {
+                            view.spotlight = next;
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         let next = if view.provider == Some(provider) {
                             None
@@ -1041,30 +1066,55 @@ impl Dashboard {
                             ),
                     )
                     .child(
-                        tabular(div())
+                        div()
                             .pl(px(LOGO + SPACE_XS))
-                            .pt(px(2.))
-                            .text_size(px(TYPE_CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(detail),
+                            .pt(px(6.))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(div().flex_1().child(meter(
+                                (value(totals) / top) as f32,
+                                color(provider, dark),
+                                theme.track,
+                                3.,
+                            )))
+                            .child(
+                                tabular(div())
+                                    .text_size(px(TYPE_CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .child(detail),
+                            ),
                     )
             }))
     }
 
     fn area_chart(&self, analysis: &Analysis, cost: bool, cx: &Context<Self>) -> Div {
         let theme = self.theme();
-        let values = analysis
+        let dark = self.config.dark;
+        let value = |bucket: &token_usage::analytics::Bucket, provider: Provider| {
+            if cost {
+                bucket.cost[provider.index()]
+            } else {
+                bucket.tokens[provider.index()] as f64
+            }
+        };
+        // Largest account at the bottom, so the biggest band sits on the axis.
+        let mut series = Provider::ALL
+            .into_iter()
+            .map(|provider| {
+                let total: f64 = analysis.buckets.iter().map(|b| value(b, provider)).sum();
+                (provider, total)
+            })
+            .filter(|(_, total)| *total > 0.)
+            .collect::<Vec<_>>();
+        series.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let count = analysis.buckets.len();
+        let totals = analysis
             .buckets
             .iter()
-            .map(|bucket| {
-                if cost {
-                    bucket.cost.iter().sum::<f64>()
-                } else {
-                    bucket.tokens.iter().sum::<u64>() as f64
-                }
-            })
+            .map(|bucket| series.iter().map(|(p, _)| value(bucket, *p)).sum::<f64>())
             .collect::<Vec<_>>();
-        let max = values.iter().copied().fold(0., f64::max);
+        let max = totals.iter().copied().fold(0., f64::max);
         let (step, ticks) = charts::nice_scale(max);
         let top = step * ticks as f64;
         let axis = |value: f64| {
@@ -1076,58 +1126,77 @@ impl Dashboard {
                 charts::short_number(value)
             }
         };
-        let count = values.len();
         let hovered = self
             .hovered
             .filter(|(chart, index)| *chart == "area" && *index < count)
             .map(|(_, index)| index);
-        let line_color = alpha(theme.ink, 0.75);
-        let fill_color = alpha(theme.ink, if self.config.dark { 0.10 } else { 0.06 });
-        let points = values.clone();
+        let spotlight = self.spotlight;
+        // Cumulative tops per layer: layers[k][i] is the top of layer k at bucket i.
+        let mut running = vec![0f64; count];
+        let layers = series
+            .iter()
+            .map(|(provider, _)| {
+                for (i, bucket) in analysis.buckets.iter().enumerate() {
+                    running[i] += value(bucket, *provider);
+                }
+                let dim = spotlight.is_some_and(|p| p != *provider);
+                (color(*provider, dark), running.clone(), dim)
+            })
+            .collect::<Vec<_>>();
         let plot = canvas(
             move |_, _, _| {},
             move |bounds, _, window, _| {
-                if points.is_empty() || top <= 0. {
+                if count == 0 || top <= 0. {
                     return;
                 }
-                let n = points.len();
                 let w = f32::from(bounds.size.width);
                 let h = f32::from(bounds.size.height);
                 let x = |i: usize| {
                     bounds.origin.x
-                        + px(if n == 1 {
+                        + px(if count == 1 {
                             w / 2.
                         } else {
-                            (i as f32 + 0.5) / n as f32 * w
+                            (i as f32 + 0.5) / count as f32 * w
                         })
                 };
                 let y = |v: f64| bounds.origin.y + px(h - (v / top) as f32 * h);
-                let curve = |builder: &mut PathBuilder| {
-                    for i in 1..n {
-                        let (x0, x1) = (x(i - 1), x(i));
-                        let mid = (x1 - x0) / 2.;
+                let trace = |builder: &mut PathBuilder, line: &[f64], forward: bool| {
+                    let order: Vec<usize> = if forward {
+                        (0..count).collect()
+                    } else {
+                        (0..count).rev().collect()
+                    };
+                    for pair in order.windows(2) {
+                        let (a, b) = (pair[0], pair[1]);
+                        let (xa, xb) = (x(a), x(b));
+                        let mid = (xb - xa) / 2.;
                         builder.cubic_bezier_to(
-                            point(x1, y(points[i])),
-                            point(x0 + mid, y(points[i - 1])),
-                            point(x1 - mid, y(points[i])),
+                            point(xb, y(line[b])),
+                            point(xa + mid, y(line[a])),
+                            point(xb - mid, y(line[b])),
                         );
                     }
                 };
-                let base = bounds.origin.y + px(h);
-                let mut fill = PathBuilder::fill();
-                fill.move_to(point(x(0), base));
-                fill.line_to(point(x(0), y(points[0])));
-                curve(&mut fill);
-                fill.line_to(point(x(n - 1), base));
-                fill.close();
-                if let Ok(path) = fill.build() {
-                    window.paint_path(path, fill_color);
-                }
-                let mut line = PathBuilder::stroke(px(1.5));
-                line.move_to(point(x(0), y(points[0])));
-                curve(&mut line);
-                if let Ok(path) = line.build() {
-                    window.paint_path(path, line_color);
+                let zero = vec![0f64; count];
+                let mut below: &[f64] = &zero;
+                for (shade, line, dim) in &layers {
+                    let mut fill = PathBuilder::fill();
+                    fill.move_to(point(x(0), y(below[0])));
+                    fill.line_to(point(x(0), y(line[0])));
+                    trace(&mut fill, line, true);
+                    fill.line_to(point(x(count - 1), y(below[count - 1])));
+                    trace(&mut fill, below, false);
+                    fill.close();
+                    if let Ok(path) = fill.build() {
+                        window.paint_path(path, alpha(*shade, if *dim { 0.07 } else { 0.28 }));
+                    }
+                    let mut stroke = PathBuilder::stroke(px(if *dim { 1. } else { 1.75 }));
+                    stroke.move_to(point(x(0), y(line[0])));
+                    trace(&mut stroke, line, true);
+                    if let Ok(path) = stroke.build() {
+                        window.paint_path(path, alpha(*shade, if *dim { 0.25 } else { 1. }));
+                    }
+                    below = line;
                 }
             },
         )
@@ -1142,17 +1211,76 @@ impl Dashboard {
                 .map(|index| self.bucket_name(analysis.buckets[index].start, false))
                 .collect::<Vec<_>>()
         };
-        let readout = hovered.map(|index| {
-            let value = values[index];
-            format!(
-                "{}: {}",
-                self.bucket_name(analysis.buckets[index].start, true),
-                if cost {
-                    self.money(value)
-                } else {
-                    self.number(value as u64)
-                }
-            )
+        let shown = |v: f64| {
+            if cost {
+                self.money(v)
+            } else {
+                self.number(v as u64)
+            }
+        };
+        // Hover card: the bucket, each account in it, and the total.
+        let card = hovered.map(|index| {
+            let bucket = &analysis.buckets[index];
+            let x = (index as f32 + 0.5) / count.max(1) as f32;
+            let rows = series
+                .iter()
+                .map(|(provider, _)| (*provider, value(bucket, *provider)))
+                .filter(|(_, v)| *v > 0.)
+                .collect::<Vec<_>>();
+            let body = div()
+                .w(px(210.))
+                .p(px(10.))
+                .rounded(px(10.))
+                .bg(rgb(theme.panel))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .shadow(vec![BoxShadow {
+                    color: hsla(0., 0., 0., if dark { 0.4 } else { 0.12 }),
+                    offset: point(px(0.), px(6.)),
+                    blur_radius: px(18.),
+                    spread_radius: px(0.),
+                }])
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .text_size(px(TYPE_CAPTION))
+                .child(
+                    div()
+                        .text_color(rgb(theme.muted))
+                        .child(self.bucket_name(bucket.start, true)),
+                )
+                .children(rows.into_iter().map(|(provider, v)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .size(px(8.))
+                                .rounded(px(2.))
+                                .bg(rgb(color(provider, dark))),
+                        )
+                        .child(div().flex_1().truncate().child(provider.account_name()))
+                        .child(tabular(div()).child(shown(v)))
+                }))
+                .child(
+                    div()
+                        .pt(px(6.))
+                        .border_t_1()
+                        .border_color(rgb(theme.line))
+                        .flex()
+                        .justify_between()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Total")
+                        .child(tabular(div()).child(shown(totals[index]))),
+                );
+            let anchored = div().absolute().top(px(SPACE_XS));
+            let anchored = if x < 0.55 {
+                anchored.left(relative(x)).ml(px(12.))
+            } else {
+                anchored.right(relative(1. - x)).mr(px(12.))
+            };
+            (x, anchored.child(body))
         });
         let gridline = |fraction: f32| {
             div()
@@ -1215,8 +1343,7 @@ impl Dashboard {
                                         .child(caption("No usage in this range", theme)),
                                 )
                             })
-                            .when_some(hovered, |plot, index| {
-                                let x = (index as f32 + 0.5) / count as f32;
+                            .when_some(card.as_ref().map(|(x, _)| *x), |plot, x| {
                                 plot.child(
                                     div()
                                         .absolute()
@@ -1224,7 +1351,7 @@ impl Dashboard {
                                         .bottom_0()
                                         .left(relative(x))
                                         .w(px(1.))
-                                        .bg(alpha(theme.ink, 0.25)),
+                                        .bg(alpha(theme.ink, 0.3)),
                                 )
                             })
                             .child(div().absolute().inset_0().flex().children((0..count).map(
@@ -1241,21 +1368,7 @@ impl Dashboard {
                                         }))
                                 },
                             )))
-                            .when_some(readout, |plot, text| {
-                                plot.child(
-                                    tabular(div())
-                                        .absolute()
-                                        .top(px(SPACE_XS))
-                                        .right(px(SPACE_XS))
-                                        .px(px(SPACE_XS))
-                                        .py(px(SPACE_2XS))
-                                        .rounded(px(RADIUS))
-                                        .bg(rgb(theme.ink))
-                                        .text_color(rgb(theme.bg))
-                                        .text_size(px(TYPE_CAPTION))
-                                        .child(text),
-                                )
-                            }),
+                            .when_some(card.map(|(_, card)| card), |plot, card| plot.child(card)),
                     ),
             )
             .child(
@@ -1369,11 +1482,7 @@ impl Dashboard {
         let theme = self.theme();
         let t = &totals.tokens;
         let dark = self.config.dark;
-        let shades = if dark {
-            [0x5c5e64, 0x45474d, 0x8a8c92, theme.ink]
-        } else {
-            [0xc9cacd, 0xe2e3e5, 0x8f9196, theme.ink]
-        };
+        let shades = token_shades(dark);
         let parts = [
             ("Input", t.input, shades[0]),
             ("Cache read", t.cache_read, shades[1]),
@@ -1659,7 +1768,7 @@ impl Dashboard {
                             .w(relative(fraction * 0.6))
                             .h(px(2.))
                             .rounded(px(1.))
-                            .bg(rgb(theme.bar)),
+                            .bg(rgb(row.1.map(|p| color(p, dark)).unwrap_or(theme.focus))),
                     );
                 row_of(
                     Some(index),
@@ -1692,6 +1801,15 @@ impl Dashboard {
                     theme,
                 )))
             })
+    }
+}
+
+/// Input, cache read, cache write, output: blues for what goes in, warm for what comes out.
+pub(super) fn token_shades(dark: bool) -> [u32; 4] {
+    if dark {
+        [0x5b8def, 0x3a5a8c, 0x9b7bea, 0xf0965f]
+    } else {
+        [0x3b78f2, 0xa9c4fa, 0x8758e8, 0xe07a3f]
     }
 }
 

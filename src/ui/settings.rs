@@ -4,8 +4,9 @@ use token_usage::model::Provider;
 impl Dashboard {
     // ----- Connections ----------------------------------------------------
 
+    /// One row per account: who it is, whether it is working, where its data
+    /// comes from, and one switch.
     pub(super) fn connections(&self, cx: &Context<Self>) -> Div {
-        let theme = self.theme();
         let recalled = self.connections_view.is_none().then(|| {
             token_usage::connections::Reading::new(self.config.clone()).recall(self.data())
         });
@@ -13,16 +14,12 @@ impl Dashboard {
             .connections_view
             .as_ref()
             .unwrap_or_else(|| recalled.as_ref().unwrap());
-        div().w_full().max_w(px(760.)).mx_auto().child(
-            panel(theme).p(px(0.)).overflow_hidden().children(
-                Provider::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, provider)| {
-                        self.connection_account(view, provider, index > 0, cx)
-                    }),
-            ),
-        )
+        Provider::ALL
+            .into_iter()
+            .enumerate()
+            .fold(self.card(), |card, (index, provider)| {
+                card.child(self.connection_account(view, provider, index > 0, cx))
+            })
     }
     pub(super) fn connection_account(
         &self,
@@ -32,6 +29,7 @@ impl Dashboard {
         cx: &Context<Self>,
     ) -> Div {
         let theme = self.theme();
+        let dark = self.config.dark;
         let row = view.row(provider);
         let on = row.on;
         let hint = row.hint.clone();
@@ -41,97 +39,166 @@ impl Dashboard {
             .cloned()
             .chain(row.found.iter().cloned())
             .collect::<Vec<_>>();
+        let status = self.data().providers.get(provider.index());
+        let detected = status.is_some_and(|status| status.detected);
+        let (dot, state) = match status {
+            _ if !on => (theme.faint, "Off".to_string()),
+            Some(status) if status.connected && status.checked_at.is_some() => {
+                let plan = status.plan.as_deref().map(views::plan_name);
+                let checked = status
+                    .checked_at
+                    .map(|at| {
+                        let minutes = (self.now - at).num_minutes();
+                        if minutes < 1 {
+                            "checked just now".to_string()
+                        } else if minutes < 60 {
+                            format!("checked {minutes} min ago")
+                        } else {
+                            format!(
+                                "checked {}",
+                                at.with_timezone(&chrono::Local).format("%b %-d, %H:%M")
+                            )
+                        }
+                    })
+                    .unwrap_or_default();
+                (
+                    theme.good,
+                    match plan {
+                        Some(plan) if !plan.is_empty() => format!("Connected, {plan}, {checked}"),
+                        _ => format!("Connected, {checked}"),
+                    },
+                )
+            }
+            Some(status) if status.detected => (
+                theme.warn,
+                "Found on this computer. Sign in to see limits.".to_string(),
+            ),
+            _ => (theme.faint, "Not found on this computer".to_string()),
+        };
+        let action = if hint.is_some() {
+            "Remove"
+        } else if provider == Provider::Cursor {
+            "Import CSV"
+        } else {
+            "Add folder"
+        };
         div()
             .when(divider, |row| {
                 row.border_t_1().border_color(rgb(theme.line))
             })
             .px(px(SPACE_M))
-            .py(px(SPACE_M))
+            .py(px(SPACE_S))
             .flex()
             .items_start()
             .gap(px(SPACE_S))
-            .child(provider_mark(provider, self.config.dark))
+            .child(
+                div()
+                    .size(px(30.))
+                    .flex_shrink_0()
+                    .rounded(px(8.))
+                    .bg(rgb(tint(provider, dark)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(usage::logo(provider, dark).size(px(17.))),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(SPACE_XS))
+                    .gap(px(SPACE_2XS))
                     .child(
                         div()
-                            .min_h(px(CONTROL_HEIGHT))
+                            .text_size(px(TYPE_BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(row.title),
+                    )
+                    .child(
+                        div()
                             .flex()
-                            .flex_col()
-                            .justify_center()
-                            .gap(px(SPACE_2XS))
-                            .child(title(row.title.to_owned(), theme))
-                            .when_some(row.caption.clone(), |column, summary| {
-                                column.child(caption(summary, theme).truncate())
-                            }),
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(TYPE_CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(
+                                div()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(rgb(dot)),
+                            )
+                            .child(div().truncate().child(state)),
                     )
                     .when(on, |column| {
-                        let action = if hint.is_some() {
-                            "Clear"
-                        } else if provider == Provider::Cursor {
-                            "Import CSV"
-                        } else {
-                            "Add folder"
-                        };
                         column
-                            .children(labels.iter().map(|text| {
+                            .when_some(row.caption.clone(), |column, summary| {
+                                column.child(caption(summary, theme).truncate())
+                            })
+                            .child(
                                 div()
-                                    .h(px(CONTROL_HEIGHT))
-                                    .pl(px(SPACE_S))
-                                    .rounded(px(RADIUS))
-                                    .bg(rgb(theme.bg))
+                                    .pt(px(SPACE_2XS))
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
+                                    .gap(px(6.))
+                                    .children(labels.iter().map(|text| {
+                                        div()
+                                            .max_w(px(360.))
+                                            .h(px(24.))
+                                            .px(px(SPACE_XS))
+                                            .rounded(px(6.))
+                                            .bg(rgb(theme.wash))
+                                            .flex()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .font_family(mono_font())
+                                                    .text_size(px(TYPE_CAPTION - 1.))
+                                                    .text_color(rgb(theme.muted))
+                                                    .child(text.clone()),
+                                            )
+                                    }))
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .font_family(mono_font())
+                                            .id(SharedString::from(format!(
+                                                "hint-{}",
+                                                provider.key()
+                                            )))
+                                            .h(px(24.))
+                                            .px(px(SPACE_XS))
+                                            .rounded(px(6.))
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
                                             .text_size(px(TYPE_CAPTION))
-                                            .text_color(rgb(theme.muted))
-                                            .child(text.clone()),
-                                    )
-                            }))
-                            .child(self.button(
-                                format!("hint-{}", provider.key()),
-                                action,
-                                None,
-                                false,
-                                UiAction::ConnectionHint(provider),
-                                cx,
-                            ))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(theme.focus))
+                                            .hover(|s| s.bg(rgb(theme.wash)))
+                                            .on_click(cx.listener(move |view, _, window, cx| {
+                                                view.perform(
+                                                    UiAction::ConnectionHint(provider),
+                                                    window,
+                                                    cx,
+                                                )
+                                            }))
+                                            .child(action),
+                                    ),
+                            )
                     }),
             )
-            .child(
-                div()
-                    .h(px(CONTROL_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .child(self.toggle(
-                        &format!("include-{}", provider.key()),
-                        on,
-                        move |view, on, _, cx| view.set_connection(provider, on, cx),
-                        cx,
-                    )),
-            )
-    }
-    pub(super) fn set_listed(&mut self, provider: Provider, on: bool, cx: &mut Context<Self>) {
-        let index = provider.index();
-        let detected = self
-            .data()
-            .providers
-            .get(index)
-            .is_some_and(|status| status.detected);
-        self.config.enabled[index] = on;
-        self.config.show_hidden[index] = on && !detected;
-        self.save(cx);
-        self.refresh(cx);
+            .child(div().h(px(30.)).flex().items_center().child(self.toggle(
+                &format!("include-{}", provider.key()),
+                on,
+                move |view, on, _, cx| {
+                    // Turning on an account this computer did not find keeps it listed.
+                    view.config.show_hidden[provider.index()] = on && !detected;
+                    view.set_connection(provider, on, cx)
+                },
+                cx,
+            )))
     }
     pub(super) fn toggle(
         &self,
@@ -144,9 +211,9 @@ impl Dashboard {
         let change = std::rc::Rc::new(change);
         let change_key = change.clone();
         let (track, knob) = if on {
-            (theme.ink, theme.panel)
+            (theme.focus, 0xffffff)
         } else {
-            (theme.line, theme.panel)
+            (theme.track, 0xffffff)
         };
         div()
             .id(SharedString::from(id.to_owned()))
@@ -180,218 +247,267 @@ impl Dashboard {
 
     // ----- Settings -------------------------------------------------------
 
+    /// Settings: accounts first, then how the app looks, refreshes, sits in
+    /// the tray and updates. Each group is one card of rows.
     pub(super) fn settings(&self, width: f32, cx: &Context<Self>) -> Div {
         let theme = self.theme();
         let narrow = width < 700.;
+        let tray_name = if cfg!(target_os = "macos") {
+            "Menu bar"
+        } else {
+            "System tray"
+        };
+        let (tray_dot, tray_state) = if self.tray.is_some() {
+            (theme.good, "On")
+        } else if self.tray_attempted {
+            (theme.danger, "Unavailable")
+        } else {
+            (theme.faint, "Starting")
+        };
         let intervals = token_usage::config::REFRESH_INTERVALS
             .into_iter()
             .map(|seconds| {
-                Segment::new(
-                    if seconds >= 3600 {
-                        format!("{}h", seconds / 3600)
-                    } else {
-                        format!("{}m", seconds / 60)
+                (
+                    seconds,
+                    match seconds {
+                        300 => "5 min",
+                        600 => "10 min",
+                        1800 => "30 min",
+                        3600 => "1 hour",
+                        _ => "Custom",
                     },
-                    self.config.refresh_seconds == seconds,
-                    UiAction::Interval(seconds),
                 )
             })
-            .collect();
-        let tray = if self.tray.is_some() {
-            "Active"
-        } else if self.tray_attempted {
-            "Unavailable"
-        } else {
-            "Starting"
-        };
-        let section = |name: &str| {
-            panel(theme).p(px(0.)).child(
-                div()
-                    .px(px(SPACE_M))
-                    .pt(px(SPACE_M))
-                    .pb(px(SPACE_XS))
-                    .child(title(name.to_owned(), theme)),
-            )
+            .collect::<Vec<_>>();
+        let section = |heading: &'static str, note: Option<&'static str>, card: Div| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(SPACE_XS))
+                .child(
+                    div()
+                        .px(px(SPACE_2XS))
+                        .text_size(px(TYPE_BODY - 1.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.ink))
+                        .child(heading),
+                )
+                .child(card)
+                .when_some(note, |section, note| {
+                    section.child(div().px(px(SPACE_2XS)).child(caption(note, theme)))
+                })
         };
         div()
             .w_full()
-            .max_w(px(760.))
+            .max_w(px(720.))
             .mx_auto()
+            .pt(px(SPACE_XS))
+            .pb(px(SPACE_XL))
             .flex()
             .flex_col()
-            .gap(px(SPACE_S))
-            .child(
-                section("Display")
-                    .child(
-                        self.preference_row(
-                            "Appearance",
-                            "",
-                            self.segmented(
-                                "appearance",
-                                vec![
-                                    Segment::new(
-                                        "Light",
-                                        !self.config.dark,
-                                        if self.config.dark {
-                                            UiAction::Dark
-                                        } else {
-                                            UiAction::Noop
-                                        },
-                                    ),
-                                    Segment::new(
-                                        "Dark",
-                                        self.config.dark,
-                                        if self.config.dark {
-                                            UiAction::Noop
-                                        } else {
-                                            UiAction::Dark
-                                        },
-                                    ),
-                                ],
-                                64.,
-                                cx,
-                            )
-                            .into_any_element(),
-                        ),
-                    )
-                    .child(
-                        self.preference_row(
-                            "Privacy mode",
-                            "Hide amounts, tokens, projects and paths",
-                            self.toggle(
-                                "privacy-toggle",
-                                self.config.privacy,
-                                |view, _, window, cx| view.perform(UiAction::Privacy, window, cx),
-                                cx,
-                            )
-                            .into_any_element(),
-                        ),
-                    ),
-            )
-            .child(Provider::ALL.into_iter().fold(
-                section("Agents"),
-                |panel, provider| {
-                    let found = self
-                        .data()
-                        .providers
-                        .get(provider.index())
-                        .is_some_and(|status| status.detected);
-                    let listed = self.data().providers.get(provider.index()).is_some_and(
-                        |status| token_usage::config::listed_on_dashboard(&self.config, status),
-                    );
-                    panel.child(self.preference_row(
-                        provider.account_name(),
-                        if found {
-                            "Found on this machine"
-                        } else {
-                            "Not found"
-                        },
-                        self.toggle(
-                            &format!("show-agent-{}", provider.key()),
-                            listed,
-                            move |view, on, _, cx| view.set_listed(provider, on, cx),
+            .gap(px(SPACE_L + 4.))
+            .child(section(
+                "Accounts",
+                Some("Turn an account off to leave it out of every total. Folders and imports add history the app did not find on its own."),
+                self.connections(cx),
+            ))
+            .child(section(
+                "Appearance",
+                None,
+                self.card()
+                    .child(self.setting_row(
+                        ("theme", 0x5e5ce6),
+                        "Theme",
+                        "",
+                        false,
+                        self.pills(
+                            "appearance",
+                            vec![(false, "Light"), (true, "Dark")],
+                            self.config.dark,
+                            |dark| if dark { UiAction::SetDark(true) } else { UiAction::SetDark(false) },
+                            true,
                             cx,
                         )
                         .into_any_element(),
                     ))
-                },
+                    .child(self.setting_row(
+                        ("privacy", 0x8e8e93),
+                        "Privacy mode",
+                        "Hide amounts, tokens, project names and paths on screen. Exports keep real values.",
+                        true,
+                        self.toggle(
+                            "privacy-toggle",
+                            self.config.privacy,
+                            |view, _, window, cx| view.perform(UiAction::Privacy, window, cx),
+                            cx,
+                        )
+                        .into_any_element(),
+                    )),
             ))
-            .child(
-                section("Data").child(
-                    self.preference_row(
-                        "Network access",
-                        "Allow provider account checks and model price downloads",
+            .child(section(
+                "Refresh and data",
+                Some("Costs are what providers report, or estimates at public API rates. They are not your subscription bill."),
+                self.card()
+                    .child(self.setting_row(
+                        ("refresh", 0x30b0c7),
+                        "Refresh every",
+                        if narrow { "" } else { "Checks limits and reads new history in the background" },
+                        false,
+                        self.pills(
+                            "interval",
+                            intervals,
+                            self.config.refresh_seconds,
+                            UiAction::Interval,
+                            true,
+                            cx,
+                        )
+                        .into_any_element(),
+                    ))
+                    .child(self.setting_row(
+                        ("network", 0x34c759),
+                        "Online checks",
+                        "Ask providers for live limits and download model prices. Off keeps everything local.",
+                        true,
                         self.toggle(
                             "online-toggle",
                             self.config.online,
                             |view, _, window, cx| view.perform(UiAction::Online, window, cx),
                             cx,
-                        ).into_any_element(),
-                    ),
-                ).child(
-                    self.preference_row(
-                        "Automatic refresh",
-                        if narrow {
-                            ""
+                        )
+                        .into_any_element(),
+                    )),
+            ))
+            .child(section(
+                tray_name,
+                None,
+                self.card().child(
+                    self.setting_row(
+                        ("tray", 0xff9500),
+                        tray_name,
+                        self.tray_error.as_deref().unwrap_or(if self.tray.is_some() {
+                            "Closing the window keeps Token Usage running here"
                         } else {
-                            "Costs are reported or estimated at API rates and exclude subscriptions"
-                        },
-                        self.segmented("interval", intervals, 44., cx)
-                            .into_any_element(),
-                    ),
-                ),
-            )
-            .child(
-                section(if cfg!(target_os = "macos") {
-                    "Menu bar"
-                } else {
-                    "System tray"
-                })
-                .child(
-                    self.preference_row(
-                        tray,
-                        self.tray_error
-                            .as_deref()
-                            .unwrap_or(if self.tray.is_some() {
-                                if cfg!(target_os = "macos") {
-                                    "Closing hides to the menu bar"
-                                } else {
-                                    "Closing hides to the system tray"
-                                }
-                            } else {
-                                "Closing the window quits the app"
-                            }),
+                            "Closing the window quits the app"
+                        }),
+                        false,
                         div()
                             .flex()
-                            .gap(px(SPACE_XS))
-                            .child(self.button(
-                                "settings-quick",
-                                "Quick view",
-                                Some("overview"),
-                                false,
-                                UiAction::Compact,
-                                cx,
-                            ))
-                            .child(self.button(
-                                "settings-quit",
-                                "Quit",
-                                None,
-                                false,
-                                UiAction::Quit,
-                                cx,
-                            ))
+                            .items_center()
+                            .gap(px(SPACE_S))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .text_size(px(TYPE_CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .child(div().size(px(7.)).rounded_full().bg(rgb(tray_dot)))
+                                    .child(tray_state),
+                            )
+                            .child(self.button("settings-quick", "Quick view", None, false, UiAction::Compact, cx))
+                            .child(self.button("settings-quit", "Quit", None, false, UiAction::Quit, cx))
                             .into_any_element(),
                     ),
                 ),
-            )
-            .child(section("Updates").child({
-                let note = if let Some(version) = &self.config.update_delayed {
-                    format!("{version} delayed. The next launch asks again.")
-                } else {
-                    "Checks the latest stable GitHub release".into()
-                };
-                self.preference_row(
-                    &format!("Version {}", token_usage::update::current_version()),
-                    &note,
-                    self.button(
-                        "settings-update",
-                        if self.update_checking {
-                            "Checking"
-                        } else {
-                            "Check for updates"
-                        },
-                        None,
+            ))
+            .child(section(
+                "About",
+                None,
+                self.card().child({
+                    let note = if let Some(version) = &self.config.update_delayed {
+                        format!("{version} delayed. The next launch asks again.")
+                    } else {
+                        "Checks the latest stable release on GitHub".into()
+                    };
+                    self.setting_row(
+                        ("update", 0x007aff),
+                        &format!("Token Usage {}", token_usage::update::current_version()),
+                        &note,
                         false,
-                        if self.update_checking {
-                            UiAction::Noop
-                        } else {
-                            UiAction::CheckUpdate
-                        },
-                        cx,
+                        self.button(
+                            "settings-update",
+                            if self.update_checking { "Checking" } else { "Check for updates" },
+                            None,
+                            false,
+                            if self.update_checking { UiAction::Noop } else { UiAction::CheckUpdate },
+                            cx,
+                        )
+                        .into_any_element(),
                     )
-                    .into_any_element(),
-                )
-            }))
+                }),
+            ))
+    }
+    /// A rounded group of rows.
+    pub(super) fn card(&self) -> Div {
+        let theme = self.theme();
+        div()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.panel))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+    }
+    /// A settings row: a colored glyph tile, a name with a line of help, and its control.
+    pub(super) fn setting_row(
+        &self,
+        tile: (&'static str, u32),
+        name: &str,
+        description: &str,
+        divider: bool,
+        control: AnyElement,
+    ) -> Div {
+        let theme = self.theme();
+        div()
+            .min_h(px(56.))
+            .px(px(SPACE_M))
+            .py(px(SPACE_S))
+            .when(divider, |row| {
+                row.border_t_1().border_color(rgb(theme.line))
+            })
+            .flex()
+            .items_center()
+            .gap(px(SPACE_S))
+            .child(
+                div()
+                    .size(px(30.))
+                    .flex_shrink_0()
+                    .rounded(px(8.))
+                    .bg(rgb(tile.1))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        gpui::svg()
+                            .path(tile.0)
+                            .size(px(17.))
+                            .text_color(rgb(0xffffff)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(TYPE_BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name.to_owned()),
+                    )
+                    .when(!description.is_empty(), |text| {
+                        text.child(
+                            div()
+                                .text_size(px(TYPE_CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(description.to_owned()),
+                        )
+                    }),
+            )
+            .child(control)
     }
     pub(super) fn update_banner(&self, cx: &Context<Self>) -> Div {
         let theme = self.theme();
@@ -439,30 +555,5 @@ impl Dashboard {
                     cx,
                 ))
             })
-    }
-    pub(super) fn preference_row(&self, name: &str, description: &str, control: AnyElement) -> Div {
-        let theme = self.theme();
-        div()
-            .min_h(px(56.))
-            .px(px(SPACE_M))
-            .py(px(SPACE_S))
-            .border_t_1()
-            .border_color(rgb(theme.grid))
-            .flex()
-            .items_center()
-            .gap(px(SPACE_L))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(SPACE_2XS))
-                    .child(div().text_size(px(TYPE_BODY)).child(name.to_owned()))
-                    .when(!description.is_empty(), |text| {
-                        text.child(caption(description.to_owned(), theme))
-                    }),
-            )
-            .child(control)
     }
 }

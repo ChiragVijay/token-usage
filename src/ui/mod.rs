@@ -18,7 +18,6 @@ pub(crate) use window::WINDOW_TITLE;
 pub(crate) use window::claim_single_instance;
 
 use chrono::Utc;
-use controls::Segment;
 use gpui::{div, prelude::*, px, rgb, *};
 use gpui_component::input::{InputEvent, InputState};
 use std::{
@@ -70,6 +69,7 @@ enum UiAction {
     Privacy,
     Online,
     Dark,
+    SetDark(bool),
     Compact,
     Quit,
     Mode(Mode),
@@ -137,6 +137,8 @@ pub struct Dashboard {
     group: Group,
     /// Hovered chart and bar index, for dimming the other bars.
     hovered: Option<(&'static str, usize)>,
+    /// The account under the pointer in a list; charts dim the others.
+    spotlight: Option<Provider>,
     refreshing: bool,
     pending_refresh: bool,
     tray_attempted: bool,
@@ -265,6 +267,7 @@ impl Dashboard {
             mode: Mode::Limits,
             group: Group::Model,
             hovered: None,
+            spotlight: None,
             refreshing: false,
             pending_refresh: false,
             tray_attempted: false,
@@ -977,6 +980,11 @@ impl Dashboard {
                 self.save(cx);
                 self.update_tray();
             }
+            UiAction::SetDark(dark) => {
+                if self.config.dark != dark {
+                    self.perform(UiAction::Dark, window, cx);
+                }
+            }
             UiAction::Dark => {
                 self.config.dark = !self.config.dark;
                 sync_components(self.config.dark, window, cx);
@@ -1128,19 +1136,6 @@ impl Render for Dashboard {
                     .into_any_element(),
                 Page::Settings => div()
                     .p(px(layout::page_padding(width, height)))
-                    .flex()
-                    .flex_col()
-                    .gap(px(SPACE_S))
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(760.))
-                            .mx_auto()
-                            .pt(px(SPACE_XS))
-                            .child(title("Connections", self.theme())),
-                    )
-                    .child(self.connections(cx))
-                    .child(div().h(px(SPACE_M)))
                     .child(self.settings(width, cx))
                     .into_any_element(),
             };
