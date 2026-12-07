@@ -1139,7 +1139,9 @@ impl Render for Dashboard {
                     .into_any_element(),
                 Page::Settings => div()
                     .p(px(layout::page_padding(width, height)))
-                    .child(self.settings(width, cx))
+                    .flex()
+                    .justify_center()
+                    .child(self.settings(width, height, cx))
                     .into_any_element(),
             };
             self.shell(width, page, cx).into_any_element()

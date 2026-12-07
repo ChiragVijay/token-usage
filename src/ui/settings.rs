@@ -41,10 +41,17 @@ impl Dashboard {
             .collect::<Vec<_>>();
         let status = self.data().providers.get(provider.index());
         let detected = status.is_some_and(|status| status.detected);
+        // The status line already says when sign-in is missing.
+        let summary = row.caption.clone().and_then(|caption| {
+            let kept = caption
+                .split(token_usage::analytics::separator())
+                .filter(|part| *part != "No sign-in")
+                .collect::<Vec<_>>();
+            (!kept.is_empty()).then(|| kept.join(token_usage::analytics::separator()))
+        });
         let (dot, state) = match status {
             _ if !on => (theme.faint, "Off".to_string()),
             Some(status) if status.connected && status.checked_at.is_some() => {
-                let plan = status.plan.as_deref().map(views::plan_name);
                 let checked = status
                     .checked_at
                     .map(|at| {
@@ -61,13 +68,8 @@ impl Dashboard {
                         }
                     })
                     .unwrap_or_default();
-                (
-                    theme.good,
-                    match plan {
-                        Some(plan) if !plan.is_empty() => format!("Connected, {plan}, {checked}"),
-                        _ => format!("Connected, {checked}"),
-                    },
-                )
+                // The plan is in the caption below, so it is not repeated here.
+                (theme.good, format!("Connected, {checked}"))
             }
             Some(status) if status.detected => (
                 theme.warn,
@@ -133,7 +135,7 @@ impl Dashboard {
                     )
                     .when(on, |column| {
                         column
-                            .when_some(row.caption.clone(), |column, summary| {
+                            .when_some(summary, |column, summary| {
                                 column.child(caption(summary, theme).truncate())
                             })
                             .child(
@@ -145,7 +147,8 @@ impl Dashboard {
                                     .gap(px(6.))
                                     .children(labels.iter().map(|text| {
                                         div()
-                                            .max_w(px(360.))
+                                            .max_w_full()
+                                            .min_w_0()
                                             .h(px(24.))
                                             .px(px(SPACE_XS))
                                             .rounded(px(6.))
@@ -249,7 +252,7 @@ impl Dashboard {
 
     /// Settings: accounts first, then how the app looks, refreshes, sits in
     /// the tray and updates. Each group is one card of rows.
-    pub(super) fn settings(&self, width: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn settings(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
         let theme = self.theme();
         let narrow = width < 700.;
         let tray_name = if cfg!(target_os = "macos") {
@@ -297,10 +300,10 @@ impl Dashboard {
                     section.child(div().px(px(SPACE_2XS)).child(caption(note, theme)))
                 })
         };
+        let content = layout::content_width(width, height);
         div()
-            .w_full()
-            .max_w(px(720.))
-            .mx_auto()
+            .w(px(content.min(760.)))
+            .flex_shrink_0()
             .pt(px(SPACE_XS))
             .pb(px(SPACE_XL))
             .flex()

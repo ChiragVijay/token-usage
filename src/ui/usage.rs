@@ -492,7 +492,10 @@ impl Dashboard {
                     )
             }))
             .child(div().flex_1())
-            .child(div().pb(px(SPACE_M)).child(self.range_control(narrow, cx)))
+            // Limits always look at the live allowance, so a range does nothing there.
+            .when(self.mode != Mode::Limits, |row| {
+                row.child(div().pb(px(SPACE_M)).child(self.range_control(narrow, cx)))
+            })
     }
 
     /// A pill segmented control: a quiet well with the chosen item raised.
@@ -750,10 +753,15 @@ impl Dashboard {
                         Some(scope) => format!("{scope}: {}", note.to_lowercase()),
                         None => note,
                     };
-                    let value = match &limit.credits {
-                        Some(credits) => format!("{:.2}", (credits.limit - credits.used).max(0.)),
-                        None => format!("{:.0}%", limit.remaining()),
+                    // Credit allowances read like the rest, in percent, with the
+                    // balance beside the reset.
+                    let note = match &limit.credits {
+                        Some(credits) => {
+                            format!("{}, {}", credits_left(credits), note.to_lowercase())
+                        }
+                        None => note,
                     };
+                    let value = format!("{:.0}%", limit.remaining());
                     div()
                         .flex()
                         .flex_col()
@@ -810,7 +818,7 @@ impl Dashboard {
                 .pt(px(SPACE_S))
                 .text_size(px(TYPE_CAPTION))
                 .text_color(rgb(theme.muted))
-                .child(swatch(rgb(theme.focus), "Lasts at the current pace"))
+                .child(swatch(rgb(theme.muted), "Lasts at the current pace"))
                 .child(swatch(alpha(theme.danger, 0.3), "Out until reset"))
                 .child(
                     div()
@@ -1170,6 +1178,8 @@ impl Dashboard {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        // Dark backgrounds need a stronger fill, or warm colors turn brown.
+        let fill_alpha = if dark { 0.4 } else { 0.28 };
         let painted = self.plot_bounds.clone();
         let plot = canvas(
             move |_, _, _| {},
@@ -1234,7 +1244,8 @@ impl Dashboard {
                     trace(&mut fill, below, false);
                     fill.close();
                     if let Ok(path) = fill.build() {
-                        window.paint_path(path, alpha(*shade, if *dim { 0.07 } else { 0.28 }));
+                        window
+                            .paint_path(path, alpha(*shade, if *dim { 0.07 } else { fill_alpha }));
                     }
                     // Outline only where this account used something, so an idle
                     // account does not draw a line over the one below it.
@@ -1473,9 +1484,14 @@ impl Dashboard {
         let per = |value: f64, count: usize| (count > 0).then(|| value / count as f64);
         let stats: Vec<(&str, String, Option<u32>)> = if cost {
             let spend = totals.spend().unwrap_or(0.);
-            vec![
-                ("Reported by providers", self.money(totals.reported), None),
-                ("Estimated at API rates", self.money(totals.estimated), None),
+            // Only split reported from estimated when both are there.
+            let split = totals.reported_rows > 0 && totals.estimated_rows > 0;
+            let mut stats = vec![];
+            if split {
+                stats.push(("Reported by providers", self.money(totals.reported), None));
+                stats.push(("Estimated at API rates", self.money(totals.estimated), None));
+            }
+            stats.extend([
                 ("Sessions", self.count(totals.sessions), None),
                 (
                     "Per session",
@@ -1493,7 +1509,8 @@ impl Dashboard {
                     },
                     None,
                 ),
-            ]
+            ]);
+            stats
         } else {
             let input_side =
                 totals.tokens.input + totals.tokens.cache_read + totals.tokens.cache_write;
@@ -1930,6 +1947,16 @@ fn nearest_slot(fraction: f32, count: usize) -> usize {
         return 0;
     }
     ((fraction.clamp(0., 1.) * (count - 1) as f32).round() as usize).min(count - 1)
+}
+
+/// "987 credits" for an allowance counted in credits rather than percent.
+pub(super) fn credits_left(credits: &token_usage::model::CreditBalance) -> String {
+    let left = (credits.limit - credits.used).max(0.);
+    if left >= 10. {
+        format!("{left:.0} credits")
+    } else {
+        format!("{left:.1} credits")
+    }
 }
 
 #[cfg(test)]
