@@ -1,14 +1,22 @@
 name: Mac disk image
 
+# Release runs the same script on the real app. This catches a broken script
+# before a release does, so it only needs to run when the script changes.
 on:
   pull_request:
+    paths: &paths
+      - tests/macos-dmg.sh
+      - .github/workflows/macos-image.yml
+  push:
+    branches: [main]
+    paths: *paths
 
 jobs:
   verify:
     name: Verify disk image
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build and mount a disk image
         run: |
           set -euo pipefail

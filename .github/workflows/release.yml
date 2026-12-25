@@ -26,12 +26,12 @@ concurrency:
 jobs:
   bump:
     name: Bump version
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.bump.outputs.version }}
       sha: ${{ steps.bump.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Bump Cargo version and commit
         id: bump
         env:
@@ -123,7 +123,7 @@ jobs:
     needs: bump
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.bump.outputs.sha }}
       - name: Check version
@@ -160,7 +160,7 @@ jobs:
     needs: bump
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.bump.outputs.sha }}
       - name: Check version
@@ -205,7 +205,7 @@ jobs:
   publish:
     name: Publish
     needs: [bump, windows, macos]
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - name: Publish release
         env:
