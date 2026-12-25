@@ -43,7 +43,7 @@ Encrypted Cursor desktop credentials are supported on Windows under the same Win
 
 History and settings stay local. No telemetry; prompts and conversations are never uploaded. Existing credentials are used to check accounts, and provider stores are read-only.
 
-Costs use provider-reported amounts when available, otherwise public API-rate estimates. Estimates exclude subscription fees and are **not your subscription bill**. Unknown prices display **-**.
+Costs use provider-reported amounts when available, otherwise public API-rate estimates. Estimates price each request the way the API would, including one-hour cache writes, long prompts and faster processing. They exclude subscription fees and are **not your subscription bill**. Unknown prices display **-**.
 
 Network requests check provider usage, fetch model prices, and check releases. Update checks run even when provider online refresh is off; app downloads start only after you choose **Update now**. Display privacy hides on-screen figures; CSV exports retain actual values.
 
@@ -76,6 +76,6 @@ Use `--offline --refresh` for local history and cached allowances. See `--help` 
 
 ## Credits
 
-Built with [GPUI](https://gpui.rs/) and [gpui-component](https://github.com/longbridge/gpui-component). Integrations and design draw on [OpenUsage](https://github.com/robinebers/openusage), its [Windows fork](https://github.com/mesomya/openusage-windows), [ai-usagebar](https://github.com/akitaonrails/ai-usagebar), and [t3code](https://github.com/pingdotgg/t3code).
+Built with [GPUI](https://gpui.rs/) and [gpui-component](https://github.com/longbridge/gpui-component). Integrations and design draw on [OpenUsage](https://github.com/robinebers/openusage), its [Windows fork](https://github.com/mesomya/openusage-windows), [ai-usagebar](https://github.com/akitaonrails/ai-usagebar), and [t3code](https://github.com/pingdotgg/t3code). History formats were checked against [ccusage](https://github.com/ryoppippi/ccusage) and [CodexBar](https://github.com/steipete/CodexBar).
 
 Provider icons come from OpenUsage and its Windows fork. Their [MIT notice](docs/licenses/OpenUsage-MIT.txt) and [Windows-fork notice](docs/licenses/OpenUsage-Windows-MIT.txt) ship with packaged builds.

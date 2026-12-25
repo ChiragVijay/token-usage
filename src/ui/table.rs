@@ -165,6 +165,7 @@ mod tests {
                 input: tokens,
                 ..Default::default()
             },
+            speed: None,
             reported_cost: cost,
             source: String::new(),
         }
@@ -250,6 +251,7 @@ mod tests {
                 input: tokens,
                 ..Default::default()
             },
+            speed: None,
             reported_cost: Some(tokens as f64 / 10.),
             source: String::new(),
         });

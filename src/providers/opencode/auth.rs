@@ -4,6 +4,7 @@ use crate::providers::{
     local,
 };
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,64 @@ pub fn go_key(homes: &[PathBuf]) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// How to ask for the Go allowance: a Go API key, or an OpenCode Console sign-in
+/// together with the workspace it chose.
+pub struct GoLogin {
+    pub token: String,
+    pub workspace: Option<String>,
+    pub expired: bool,
+}
+pub fn go_login(homes: &[PathBuf], now: DateTime<Utc>) -> Result<Option<GoLogin>> {
+    if let Some(token) = go_key(homes)? {
+        return Ok(Some(GoLogin {
+            token,
+            workspace: None,
+            expired: false,
+        }));
+    }
+    for path in databases(homes)? {
+        let connection = local::database(&path)
+            .map_err(|_| anyhow::anyhow!("OpenCode credentials could not be read"))?;
+        if !local::table(&connection, "credential")? {
+            continue;
+        }
+        let raw: Option<String> = connection.query_row("SELECT value FROM credential WHERE integration_id='opencode' AND (active IS NULL OR active=1) AND json_valid(value) ORDER BY active DESC,time_updated DESC,id DESC LIMIT 1", [], |row| row.get(0)).optional()?;
+        let Some(login) = raw.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
+            continue;
+        };
+        // The sign-in belongs to the server that issued it. Never send it elsewhere.
+        let hosted = login["metadata"]["server"].as_str().is_none_or(|server| {
+            ["https://opencode.ai", "https://console.opencode.ai"]
+                .iter()
+                .any(|host| {
+                    server
+                        .strip_prefix(host)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                })
+        });
+        let Some(workspace) = token(&login, "/metadata/orgID").filter(|_| hosted) else {
+            continue;
+        };
+        let field = if login["type"] == "oauth" {
+            "/access"
+        } else {
+            "/key"
+        };
+        let access = token(&login, field);
+        // `expires` 0 means the issuer gave no lifetime.
+        let expired = access.is_none()
+            || login["expires"]
+                .as_i64()
+                .is_some_and(|at| at != 0 && at <= now.timestamp_millis());
+        return Ok(Some(GoLogin {
+            token: access.unwrap_or_default(),
+            workspace: Some(workspace),
+            expired,
+        }));
+    }
+    Ok(None)
+}
+
 pub(super) fn openai_credential(
     connection: &rusqlite::Connection,
     path: &Path,
@@ -61,6 +120,8 @@ pub fn codex_auth(homes: &[PathBuf]) -> Result<Option<Value>> {
     for path in databases(homes)? {
         if let Some((auth, _)) = openai_credential(&local::database(&path)?, &path)?
             && auth["type"] == "oauth"
+            // A "Sign in with ChatGPT" token only opens the API, not the account's limits.
+            && auth["methodID"] != "chatgpt-token-sharing"
             && token(&auth, "/access").is_some()
         {
             return Ok(Some(auth));

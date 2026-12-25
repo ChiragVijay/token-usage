@@ -15,6 +15,10 @@ pub fn summary(body: &Value) -> Option<Vec<LimitWindow>> {
         .filter_map(|group| group["buckets"].as_array())
         .flatten()
     {
+        // A switched-off allowance still reports a full balance.
+        if bucket["disabled"] == true {
+            continue;
+        }
         let Some(id) = bucket["bucketId"].as_str() else {
             continue;
         };
@@ -33,6 +37,11 @@ pub fn summary(body: &Value) -> Option<Vec<LimitWindow>> {
         [
             ("gemini-5h", format!("Gemini{sep}5-hour"), 300),
             ("gemini-weekly", format!("Gemini{sep}weekly"), 10080),
+            (
+                "gemini-argon-wtu-weekly",
+                format!("Gemini Argon{sep}weekly"),
+                10080,
+            ),
             ("3p-5h", format!("Claude / GPT{sep}5-hour"), 300),
             ("3p-weekly", format!("Claude / GPT{sep}weekly"), 10080),
         ]

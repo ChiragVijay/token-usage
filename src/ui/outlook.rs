@@ -32,6 +32,8 @@ pub enum Gap {
     /// Online checks are off in Settings.
     Offline,
     SignIn,
+    /// The login is there but its own app has to renew it.
+    Expired,
     /// The check failed for another reason; it is tried again on refresh.
     Failed,
     /// The tool answered and has no limit.
@@ -86,6 +88,8 @@ impl LimitRow {
                 Gap::NoLimit
             } else if checking {
                 Gap::Checking
+            } else if detail.contains("login has expired") {
+                Gap::Expired
             } else if detail.contains("could not") || detail.contains("returned") {
                 Gap::Failed
             } else {
@@ -177,6 +181,13 @@ impl LimitRow {
                 (Gap::SignIn, false) => {
                     format!("Signed out. Sign in with {}.", sign_in(self.provider))
                 }
+                (Gap::Expired, true) => "Login expired".into(),
+                (Gap::Expired, false) => {
+                    format!(
+                        "Login expired. Open {} to renew it, then refresh.",
+                        self.name()
+                    )
+                }
                 (Gap::Failed, true) => "Not checked".into(),
                 (Gap::Failed, false) => "The check failed. Refresh to try again.".into(),
                 (Gap::NoLimit, true) => "No limit".into(),
@@ -196,7 +207,7 @@ impl LimitRow {
     pub fn group(&self, now: DateTime<Utc>) -> Group {
         match self.state(now) {
             State::Spent { .. } | State::Runs { .. } => Group::Early,
-            State::Gap(Gap::SignIn | Gap::Failed | Gap::Offline) => Group::Needs,
+            State::Gap(Gap::SignIn | Gap::Expired | Gap::Failed | Gap::Offline) => Group::Needs,
             State::Gap(Gap::NoLimit) => Group::Free,
             _ => Group::Room,
         }
@@ -205,7 +216,9 @@ impl LimitRow {
     pub fn alarm(&self, now: DateTime<Utc>) -> bool {
         matches!(
             self.state(now),
-            State::Spent { .. } | State::Runs { .. } | State::Gap(Gap::SignIn | Gap::Failed)
+            State::Spent { .. }
+                | State::Runs { .. }
+                | State::Gap(Gap::SignIn | Gap::Expired | Gap::Failed)
         )
     }
     /// The numbers inside an open band.
@@ -675,6 +688,11 @@ mod tests {
         assert_eq!(signed_out.group(noon()), Group::Needs);
         let failed = state(|status, _| status.detail = "Cursor could not be reached.".into());
         assert_eq!(failed.state(noon()), State::Gap(Gap::Failed));
+        let expired = state(|status, _| {
+            status.detail =
+                "Claude Code login has expired. Open Claude Code to renew it, then refresh.".into()
+        });
+        assert_eq!(expired.state(noon()), State::Gap(Gap::Expired));
         let offline = state(|_, config| config.online = false);
         assert_eq!(offline.state(noon()), State::Gap(Gap::Offline));
         let none = state(|status, _| {

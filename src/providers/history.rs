@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     fs::File,
     io::{BufRead, BufReader, Read},
     path::Path,
@@ -14,10 +14,23 @@ pub fn hash(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 
+/// Token counts inside a record ID. The format is fixed: IDs outlive app updates,
+/// and a changed one would count saved account history twice.
+pub fn token_key(tokens: &Tokens) -> String {
+    format!(
+        "Tokens {{ input: {}, output: {}, cache_read: {}, cache_write: {} }}",
+        tokens.input, tokens.output, tokens.cache_read, tokens.cache_write
+    )
+}
+
 pub fn date(value: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(value)
         .ok()
         .map(|date| date.with_timezone(&Utc))
+        .or_else(|| {
+            let day = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
+            Some(day.and_hms_opt(0, 0, 0)?.and_utc())
+        })
         .or_else(|| {
             value.parse::<i64>().ok().and_then(|v| {
                 DateTime::from_timestamp_millis(if v < 10_000_000_000 {
@@ -51,13 +64,57 @@ fn project(value: &str) -> String {
         .unwrap_or("")
         .into()
 }
+/// Codex counts cache reads and writes inside `input_tokens`, and reasoning
+/// inside `output_tokens`.
 fn codex_tokens(value: &Value) -> Tokens {
     let read = uint(&value["cached_input_tokens"]);
+    let write = uint(&value["cache_write_input_tokens"]);
     Tokens {
-        input: uint(&value["input_tokens"]).saturating_sub(read),
+        input: uint(&value["input_tokens"])
+            .saturating_sub(read)
+            .saturating_sub(write),
         output: uint(&value["output_tokens"]),
         cache_read: read,
-        cache_write: 0,
+        cache_write: write,
+        cache_write_1h: 0,
+    }
+}
+/// Claude lists cache reads and writes beside `input_tokens`, not inside it.
+fn claude_tokens(usage: &Value) -> Tokens {
+    let hour = uint(&usage["cache_creation"]["ephemeral_1h_input_tokens"]);
+    let split = hour.saturating_add(uint(&usage["cache_creation"]["ephemeral_5m_input_tokens"]));
+    let cache_write = if usage["cache_creation_input_tokens"].is_null() {
+        split
+    } else {
+        uint(&usage["cache_creation_input_tokens"])
+    };
+    Tokens {
+        input: uint(&usage["input_tokens"]),
+        output: uint(&usage["output_tokens"]),
+        cache_read: uint(&usage["cache_read_input_tokens"]),
+        cache_write,
+        cache_write_1h: hour.min(cache_write),
+    }
+}
+/// Keeps one record per ID in the order the IDs first appear, with the fullest usage.
+#[derive(Default)]
+struct Unique {
+    records: Vec<UsageRecord>,
+    positions: HashMap<String, usize>,
+}
+impl Unique {
+    fn add(&mut self, record: UsageRecord) {
+        match self.positions.get(&record.id) {
+            Some(&at) => {
+                if self.records[at].tokens.total() <= record.tokens.total() {
+                    self.records[at] = record;
+                }
+            }
+            None => {
+                self.positions.insert(record.id.clone(), self.records.len());
+                self.records.push(record);
+            }
+        }
     }
 }
 fn delta(value: &Tokens, old: &Tokens) -> Tokens {
@@ -66,11 +123,21 @@ fn delta(value: &Tokens, old: &Tokens) -> Tokens {
         output: value.output.saturating_sub(old.output),
         cache_read: value.cache_read.saturating_sub(old.cache_read),
         cache_write: value.cache_write.saturating_sub(old.cache_write),
+        cache_write_1h: 0,
     }
 }
 pub struct Parsed {
     pub records: Vec<UsageRecord>,
     pub skipped: usize,
+    /// Set when this ChatGPT session started as a copy of another one.
+    pub fork: Option<Fork>,
+}
+/// The session a file was copied from, and when. The copy repeats the parent's
+/// usage lines, which must not count again.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Fork {
+    pub parent: String,
+    pub at: DateTime<Utc>,
 }
 
 const MAX_HISTORY_LINE_BYTES: u64 = 8 * 1024 * 1024;
@@ -79,6 +146,7 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
     let mut parsed = Parsed {
         records: vec![],
         skipped: 0,
+        fork: None,
     };
     let mut model = "unknown".to_owned();
     let mut session = path
@@ -89,11 +157,13 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
     let mut cwd = String::new();
     let mut previous = Tokens::default();
     let mut previous_total: Option<u64> = None;
-    let mut claude: BTreeMap<String, UsageRecord> = BTreeMap::new();
+    let mut identified = false;
+    let mut speed: Option<String> = None;
+    let mut claude = Unique::default();
     // Paginated rollouts report each response in token_usage_record. Older
     // rollouts only emit cumulative token_count snapshots. A file can carry
     // both for the same responses, so the two sets are never added together.
-    let mut codex_usage: BTreeMap<String, UsageRecord> = BTreeMap::new();
+    let mut codex_usage = Unique::default();
     let mut codex_counts: Vec<UsageRecord> = Vec::new();
     let mut reader = BufReader::new(File::open(path)?);
     loop {
@@ -132,17 +202,42 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
         };
         if provider == Provider::Codex {
             let payload = &value["payload"];
-            if text(&value, "type") == "session_meta" {
+            // A forked session repeats its parent's header after its own.
+            if text(&value, "type") == "session_meta" && !identified {
+                identified = true;
                 if !text(payload, "id").is_empty() {
                     session = text(payload, "id").into();
                 }
                 cwd = project(text(payload, "cwd"));
+                let parent = payload["forked_from_id"].as_str().or_else(|| {
+                    payload
+                        .pointer("/source/subagent/thread_spawn/parent_thread_id")
+                        .and_then(Value::as_str)
+                });
+                // With `history_base` the parent's lines stay in the parent's file.
+                if payload["history_base"].is_null()
+                    && let Some(parent) = parent.filter(|parent| !parent.is_empty())
+                    && let Some(at) = date(text(&value, "timestamp"))
+                {
+                    parsed.fork = Some(Fork {
+                        parent: parent.into(),
+                        at,
+                    });
+                }
                 if !text(payload, "model").is_empty() {
                     model = text(payload, "model").into();
                 }
             }
             if text(&value, "type") == "turn_context" && !text(payload, "model").is_empty() {
                 model = text(payload, "model").into();
+            }
+            if text(payload, "type") == "thread_settings_applied"
+                && let Some(tier) = payload["thread_settings"].get("service_tier")
+            {
+                speed = tier
+                    .as_str()
+                    .filter(|tier| matches!(*tier, "priority" | "fast" | "flex" | "ultrafast"))
+                    .map(Into::into);
             }
             if text(&value, "type") == "token_usage_record" {
                 let Some(timestamp) = date(text(&value, "timestamp")) else {
@@ -159,31 +254,30 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
                 }
                 let response_id = text(payload, "response_id");
                 let id = if response_id.is_empty() {
-                    hash(&format!("codex-usage:{session}:{timestamp}:{tokens:?}"))
+                    hash(&format!(
+                        "codex-usage:{session}:{timestamp}:{}",
+                        token_key(&tokens)
+                    ))
                 } else {
                     // Replayed responses keep this id, including across rollout files.
                     hash(&format!("codex-usage:{response_id}"))
                 };
-                if codex_usage
-                    .get(&id)
-                    .is_some_and(|old| old.tokens.total() >= tokens.total())
-                {
-                    continue;
-                }
-                codex_usage.insert(
-                    id.clone(),
-                    UsageRecord {
-                        id,
-                        provider,
-                        timestamp,
-                        model: model.clone(),
-                        session: session.clone(),
-                        project: cwd.clone(),
-                        tokens,
-                        reported_cost: None,
-                        source: path.to_string_lossy().into_owned(),
+                codex_usage.add(UsageRecord {
+                    id,
+                    provider,
+                    timestamp,
+                    model: if text(payload, "model").is_empty() {
+                        model.clone()
+                    } else {
+                        text(payload, "model").into()
                     },
-                );
+                    session: session.clone(),
+                    project: cwd.clone(),
+                    tokens,
+                    speed: speed.clone(),
+                    reported_cost: None,
+                    source: path.to_string_lossy().into_owned(),
+                });
                 continue;
             }
             if text(payload, "type") != "token_count" {
@@ -205,7 +299,8 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
                 if previous_total == Some(total_count) {
                     continue;
                 }
-                let tokens = if previous_total.is_some_and(|old| total_count < old) {
+                // The first total can include usage that an earlier file recorded.
+                let tokens = if previous_total.is_none_or(|old| total_count < old) {
                     if last.is_object() {
                         codex_tokens(last)
                     } else {
@@ -226,7 +321,8 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
                 continue;
             }
             let id = hash(&format!(
-                "codex:{session}:{timestamp}:{previous_total:?}:{tokens:?}"
+                "codex:{session}:{timestamp}:{previous_total:?}:{}",
+                token_key(&tokens)
             ));
             codex_counts.push(UsageRecord {
                 id,
@@ -236,11 +332,19 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
                 session: session.clone(),
                 project: cwd.clone(),
                 tokens,
+                speed: speed.clone(),
                 reported_cost: None,
                 source: path.to_string_lossy().into_owned(),
             });
         } else if provider == Provider::Claude {
-            if text(&value, "type") != "assistant" {
+            let outer = &value;
+            // Older versions copied subagent replies into the parent as progress lines.
+            let value = if text(outer, "type") == "progress" {
+                &outer["data"]["message"]
+            } else {
+                outer
+            };
+            if text(value, "type") != "assistant" {
                 continue;
             }
             let message = &value["message"];
@@ -248,69 +352,80 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
             if !usage.is_object() {
                 continue;
             }
-            let Some(timestamp) = date(text(&value, "timestamp")) else {
+            let field = |name| [text(value, name), text(outer, name)];
+            let either = |name| field(name).into_iter().find(|v| !v.is_empty());
+            let Some(timestamp) = either("timestamp").and_then(date) else {
                 parsed.skipped += 1;
                 continue;
             };
             let message_id = text(message, "id");
-            let session_id = if text(&value, "sessionId").is_empty() {
-                session.as_str()
-            } else {
-                text(&value, "sessionId")
-            };
-            let request = text(&value, "requestId");
+            let session_id = either("sessionId").unwrap_or(&session);
             let identity = if message_id.is_empty() {
-                text(&value, "uuid")
+                text(value, "uuid")
             } else {
                 message_id
             };
             let id = if identity.is_empty() {
                 hash(&format!("claude:{session_id}:{timestamp}:{usage}"))
+            } else if message_id.starts_with("msg_") && message_id.len() >= 20 {
+                // Forks and side conversations repeat a reply under a new request ID.
+                hash(&format!("claude:{message_id}"))
             } else {
-                hash(&format!("claude:{identity}:{request}"))
+                hash(&format!("claude:{identity}:{}", text(value, "requestId")))
             };
-            let tokens = Tokens {
-                input: uint(&usage["input_tokens"]),
-                output: uint(&usage["output_tokens"]),
-                cache_read: uint(&usage["cache_read_input_tokens"]),
-                cache_write: uint(&usage["cache_creation_input_tokens"]),
-            };
+            let tokens = claude_tokens(usage);
             let reported_cost = value["costUSD"]
                 .as_f64()
                 .filter(|cost| cost.is_finite() && *cost >= 0.0);
             if tokens.total() == 0 && reported_cost.is_none() {
                 continue;
             }
-            // Streaming content blocks repeat the same message. Keep the fullest usage.
-            if claude
-                .get(&id)
-                .is_some_and(|old| old.tokens.total() > tokens.total())
+            let record = UsageRecord {
+                id,
+                provider,
+                timestamp,
+                model: if text(message, "model").is_empty() {
+                    "unknown"
+                } else {
+                    text(message, "model")
+                }
+                .into(),
+                session: session_id.into(),
+                project: project(either("cwd").unwrap_or("")),
+                tokens,
+                speed: (usage["speed"] == "fast").then(|| "fast".into()),
+                reported_cost,
+                source: path.to_string_lossy().into_owned(),
+            };
+            // An advisor's tokens bill at its own model's rate and are not part
+            // of the reply's totals.
+            let advisors = usage["iterations"].as_array().into_iter().flatten();
+            for (index, advisor) in advisors
+                .filter(|_| record.tokens.total() > 0)
+                .enumerate()
+                .filter(|(_, iteration)| iteration["type"] == "advisor_message")
             {
-                continue;
-            }
-            claude.insert(
-                id.clone(),
-                UsageRecord {
-                    id,
-                    provider,
-                    timestamp,
-                    model: if text(message, "model").is_empty() {
-                        "unknown"
-                    } else {
-                        text(message, "model")
-                    }
-                    .into(),
-                    session: session_id.into(),
-                    project: project(text(&value, "cwd")),
+                let tokens = claude_tokens(advisor);
+                let model = text(advisor, "model");
+                if tokens.total() == 0 || model.is_empty() {
+                    continue;
+                }
+                claude.add(UsageRecord {
+                    id: hash(&format!("claude-advisor:{}:{index}", record.id)),
+                    model: model.into(),
                     tokens,
-                    reported_cost,
-                    source: path.to_string_lossy().into_owned(),
-                },
-            );
+                    speed: None,
+                    reported_cost: None,
+                    ..record.clone()
+                });
+            }
+            // Streaming content blocks repeat the same message. Keep the fullest usage.
+            claude.add(record);
         }
     }
     let usage_total: u64 = codex_usage
-        .values()
+        .records
+        .iter()
         .map(|record| record.tokens.total())
         .sum();
     let count_total: u64 = codex_counts
@@ -318,12 +433,12 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
         .map(|record| record.tokens.total())
         .sum();
     // Keep the fuller account. Summing them doubles a rollout that writes both.
-    if !codex_usage.is_empty() && usage_total >= count_total {
-        parsed.records.extend(codex_usage.into_values());
+    if !codex_usage.records.is_empty() && usage_total >= count_total {
+        parsed.records.extend(codex_usage.records);
     } else {
         parsed.records.extend(codex_counts);
     }
-    parsed.records.extend(claude.into_values());
+    parsed.records.extend(claude.records);
     Ok(parsed)
 }
 
@@ -347,14 +462,13 @@ pub fn read_cursor_csv(path: &Path) -> Result<Vec<UsageRecord>> {
         "inputtokens",
         "inputtokens(w/ocachewrite)",
         "uncachedinputtokens",
+        "input(w/ocachewrite)",
     ]);
     let output = index(&["outputtokens"]);
-    let read = index(&["cachereadtokens", "cache(d)readtokens"]);
-    let write = index(&[
-        "cachewritetokens",
-        "cachecreationtokens",
-        "inputtokens(w/cachewrite)",
-    ]);
+    let read = index(&["cachereadtokens", "cache(d)readtokens", "cacheread"]);
+    let write = index(&["cachewritetokens", "cachecreationtokens"]);
+    // Cursor's own export has no cache-write column, only the input with and without it.
+    let written = index(&["inputtokens(w/cachewrite)", "input(w/cachewrite)"]);
     let cost = index(&["cost", "cost($)", "totalcost", "costusd"]);
     if input.is_none() && output.is_none() && cost.is_none() {
         bail!("CSV needs token or cost columns from Cursor's usage export");
@@ -377,11 +491,17 @@ pub fn read_cursor_csv(path: &Path) -> Result<Vec<UsageRecord>> {
                     .context("CSV token counts must be nonnegative integers")?)
             }
         };
+        let uncached = number(input)?;
         let tokens = Tokens {
-            input: number(input)?,
+            input: uncached,
             output: number(output)?,
             cache_read: number(read)?,
-            cache_write: number(write)?,
+            cache_write: if write.is_some() {
+                number(write)?
+            } else {
+                number(written)?.saturating_sub(uncached)
+            },
+            cache_write_1h: 0,
         };
         let reported_cost =
             if field(cost).is_empty() || field(cost).eq_ignore_ascii_case("included") {
@@ -399,7 +519,8 @@ pub fn read_cursor_csv(path: &Path) -> Result<Vec<UsageRecord>> {
             };
         let model = row.get(model).unwrap_or("unknown").to_owned();
         let key = hash(&format!(
-            "cursor:{timestamp}:{model}:{tokens:?}:{reported_cost:?}"
+            "cursor:{timestamp}:{model}:{}:{reported_cost:?}",
+            token_key(&tokens)
         ));
         let occurrence = occurrences.entry(key.clone()).or_insert(0);
         let id = format!("{key}:{occurrence}");
@@ -412,6 +533,7 @@ pub fn read_cursor_csv(path: &Path) -> Result<Vec<UsageRecord>> {
             session: String::new(),
             project: "Cursor account".into(),
             tokens,
+            speed: None,
             reported_cost,
             source: path.to_string_lossy().into_owned(),
         });

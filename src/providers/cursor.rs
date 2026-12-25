@@ -1,5 +1,5 @@
 use super::{
-    history::{date, hash, uint},
+    history::{date, hash, token_key, uint},
     http::{keychain, read, response, token, window},
     live::LiveData,
 };
@@ -20,32 +20,41 @@ mod auth;
 pub fn cursor_limits(body: &Value) -> Vec<LimitWindow> {
     let duration = period_minutes(body);
     let weekly = duration.is_some_and(|minutes| (6 * 1440..=8 * 1440).contains(&minutes));
+    let usage = &body["planUsage"];
+    let spent = number(&usage["totalSpend"])
+        .or_else(|| number(&usage["used"]))
+        .or_else(|| Some(number(&usage["limit"])? - number(&usage["remaining"])?));
+    let share = |used: Option<f64>, limit: &Value| {
+        Some(used? / number(limit).filter(|limit| *limit > 0.)? * 100.)
+    };
+    let total = number(&usage["totalPercentUsed"]);
+    let auto = number(&usage["autoPercentUsed"])
+        .or_else(|| share(number(&usage["autoSpend"]), &usage["autoLimit"]));
+    let api = number(&usage["apiPercentUsed"])
+        .or_else(|| share(number(&usage["apiSpend"]), &usage["apiLimit"]));
+    let team = &body["spendLimitUsage"];
+    let team = team["limitType"] == "team" || number(&team["pooledLimit"]).is_some_and(|v| v > 0.);
+    // A team seat billed by the dollar reports both model pools, and often the
+    // total, as 0% while it spends. Its dollars are the only real reading.
+    let pools = auto.is_some_and(|v| v > 0.)
+        || api.is_some_and(|v| v > 0.)
+        || (auto.is_some() && api.is_some() && spent.unwrap_or(0.) == 0.);
+    let dollars = share(spent, &usage["limit"]);
+    let (total, auto, api) = match (team, pools) {
+        (true, false) => (dollars.or(total), None, None),
+        // The seat's old dollar allowance says nothing about its pools.
+        (true, true) => (total, auto, api),
+        (false, _) => (total.or(dollars), auto, api),
+    };
+    let label = if weekly { "Weekly" } else { "Monthly" };
     [
-        (
-            "totalPercentUsed",
-            if weekly { "Weekly" } else { "Monthly" },
-        ),
-        ("autoPercentUsed", "Cursor models"),
-        ("apiPercentUsed", "Other models"),
+        (total, label),
+        (auto.filter(|_| !weekly), "Cursor models"),
+        (api.filter(|_| !weekly), "Other models"),
     ]
     .into_iter()
-    .filter_map(|(key, label)| {
-        if weekly && key != "totalPercentUsed" {
-            return None;
-        }
-        let usage = &body["planUsage"];
-        let percent = number(&usage[key]).or_else(|| {
-            let (used, limit) = match key {
-                "totalPercentUsed" => (
-                    number(&usage["totalSpend"]).or_else(|| number(&usage["used"])),
-                    number(&usage["limit"]),
-                ),
-                "autoPercentUsed" => (number(&usage["autoSpend"]), number(&usage["autoLimit"])),
-                _ => (number(&usage["apiSpend"]), number(&usage["apiLimit"])),
-            };
-            Some(used? / limit.filter(|v| *v > 0.)? * 100.)
-        })?;
-        window(label, &json!(percent), &body["billingCycleEnd"], duration)
+    .filter_map(|(percent, label)| {
+        window(label, &json!(percent?), &body["billingCycleEnd"], duration)
     })
     .collect()
 }
@@ -77,7 +86,8 @@ fn account_limits(
     summary: &Value,
 ) -> Result<Vec<LimitWindow>> {
     let info = &plan["planInfo"];
-    let weekly = sand["isUnified"].as_bool() == Some(true)
+    let unified = sand["isUnified"] == true || info["isMerged"] == true;
+    let weekly = unified
         || info["includedUsagePeriod"] == "INCLUDED_USAGE_PERIOD_WEEKLY"
         || info["includedUsagePeriod"] == 2
         || period_minutes(current).is_some_and(|m| (6 * 1440..=8 * 1440).contains(&m));
@@ -88,7 +98,7 @@ fn account_limits(
             &sand["nextResetTimestampUtc"],
             Some(10080),
         )
-        .filter(|_| sand["isUnified"].as_bool() == Some(true));
+        .filter(|_| unified);
         let current_is_weekly =
             period_minutes(current).is_some_and(|m| (6 * 1440..=8 * 1440).contains(&m));
         // Never project a stale monthly percentage onto a weekly reset.
@@ -145,7 +155,12 @@ fn account_limits(
             }
         }
     }
-    if sand["isUnified"].as_bool() != Some(true)
+    // Accounts that share a company pool, or have no Grok Bot allowance, still
+    // get a percentage here that measures nothing.
+    let own_week = sand["usesPooledEnterpriseAllowance"] != true
+        && sand["hasNonZeroIncludedLimit"] != false
+        && sand["includedLimitZero"] != true;
+    if own_week
         && let Some(w) = window(
             "Grok Bot weekly",
             &sand["usagePercent"],
@@ -184,9 +199,12 @@ pub fn fetch(client: &Client, homes: &[PathBuf], history: bool) -> Result<LiveDa
                 read(&home.join("auth.json")).and_then(|auth| token(&auth, "/accessToken"))
             })
         });
-    let access = match access {
-        Some(access) => Some(access),
-        None => cursor_desktop_token(homes)?,
+    let Login { access, subject } = match access {
+        Some(access) => Some(Login {
+            subject: subject(&access),
+            access,
+        }),
+        None => cursor_desktop_login(homes)?,
     }
     .context("Sign in to Cursor CLI, or import a usage CSV")?;
     let rpc = |method: &str| {
@@ -215,41 +233,67 @@ pub fn fetch(client: &Client, homes: &[PathBuf], history: bool) -> Result<LiveDa
     let body = current.as_ref().ok().cloned().unwrap_or(Value::Null);
     let plan = plan.unwrap_or(Value::Null);
     let sand = sand.unwrap_or(Value::Null);
-    let summary = if cursor_limits(&body).is_empty() {
-        session_cookie(&access)
-            .ok()
-            .and_then(|(cookie, _)| {
-                response(
-                    client
-                        .get("https://cursor.com/api/usage-summary")
-                        .header("Cookie", cookie),
-                    provider,
-                )
+    let summary =
+        if cursor_limits(&body).is_empty() || body["spendLimitUsage"]["limitType"] == "team" {
+            session_cookie(&access, subject.as_deref())
                 .ok()
-            })
-            .unwrap_or(Value::Null)
-    } else {
-        Value::Null
-    };
+                .and_then(|(cookie, _)| {
+                    response(
+                        client
+                            .get("https://cursor.com/api/usage-summary")
+                            .header("Cookie", cookie),
+                        provider,
+                    )
+                    .ok()
+                })
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
     let limits = account_limits(&body, &plan, &sand, &summary)
         .map_err(|error| current.err().unwrap_or(error))?;
-    let records = if history {
-        cursor_history(client, &access)?
+    // The history is a separate service. When it fails, the limits still stand.
+    let (records, history_error) = if history {
+        match cursor_history(client, &access, subject.as_deref()) {
+            Ok(records) => (records, None),
+            Err(error) => (vec![], Some(format!("Cursor history: {error}"))),
+        }
     } else {
-        Vec::new()
+        Default::default()
     };
     Ok(LiveData {
         limits,
-        plan: token(&sand, "/cursorPlanName")
-            .filter(|_| sand["isUnified"] == true)
-            .or_else(|| token(&plan, "/planInfo/planName"))
-            .or_else(|| token(&body, "/membershipType"))
-            .or_else(|| token(&body, "/plan"))
-            .or_else(|| token(&summary, "/membershipType")),
+        plan: plan_name(&sand, &plan, &body, &summary),
         records,
+        history_error,
     })
 }
-fn cursor_desktop_token(homes: &[PathBuf]) -> Result<Option<String>> {
+fn plan_name(sand: &Value, plan: &Value, body: &Value, summary: &Value) -> Option<String> {
+    // Company seats can carry a personal plan name beside their real one.
+    let company = token(summary, "/membershipType")
+        .filter(|plan| matches!(plan.to_ascii_lowercase().as_str(), "enterprise" | "team"));
+    token(sand, "/cursorPlanName")
+        .filter(|_| sand["isUnified"] == true)
+        .or(company)
+        .or_else(|| token(plan, "/planInfo/planName"))
+        .or_else(|| token(body, "/membershipType"))
+        .or_else(|| token(body, "/plan"))
+        .or_else(|| token(summary, "/membershipType"))
+}
+/// `subject` is the account, as "issuer|user".
+struct Login {
+    access: String,
+    subject: Option<String>,
+}
+fn subject(access: &str) -> Option<String> {
+    let claims: Value = access
+        .split('.')
+        .nth(1)
+        .and_then(|data| URL_SAFE_NO_PAD.decode(data).ok())
+        .and_then(|data| serde_json::from_slice(&data).ok())?;
+    token(&claims, "/sub")
+}
+fn cursor_desktop_login(homes: &[PathBuf]) -> Result<Option<Login>> {
     let mut decode_error = None;
     for home in homes {
         let path = home.join("User/globalStorage/state.vscdb");
@@ -265,30 +309,38 @@ fn cursor_desktop_token(homes: &[PathBuf]) -> Result<Option<String>> {
             )
         {
             match auth::decode(&value, home) {
-                Ok(access) if !access.is_empty() => return Ok(Some(access)),
+                Ok(access) if !access.is_empty() => {
+                    // Cursor 3.27 logins no longer name their account themselves.
+                    let subject = subject(&access).or_else(|| {
+                        let profile: String = connection
+                            .query_row(
+                                "SELECT value FROM ItemTable WHERE key='cursorAuth/cachedScopedProfile'",
+                                [],
+                                |row| row.get(0),
+                            )
+                            .ok()?;
+                        token(&serde_json::from_str(&profile).ok()?, "/authId")
+                    });
+                    return Ok(Some(Login { access, subject }));
+                }
                 Ok(_) => {}
                 Err(error) => decode_error = Some(error),
             }
         }
     }
     if let Some(access) = keychain("cursor-access-token", Some("cursor-user")) {
-        return Ok(Some(access));
+        return Ok(Some(Login {
+            subject: subject(&access),
+            access,
+        }));
     }
     match decode_error {
         Some(error) => Err(error),
         None => Ok(None),
     }
 }
-fn session_cookie(access: &str) -> Result<(String, String)> {
-    let claims: Value = access
-        .split('.')
-        .nth(1)
-        .and_then(|data| URL_SAFE_NO_PAD.decode(data).ok())
-        .and_then(|data| serde_json::from_slice(&data).ok())
-        .context("Cursor login is unreadable. Sign in to Cursor again.")?;
-    let subject = claims["sub"]
-        .as_str()
-        .context("Cursor login did not identify an account")?;
+fn session_cookie(access: &str, subject: Option<&str>) -> Result<(String, String)> {
+    let subject = subject.context("Cursor login did not identify an account")?;
     let user = subject.rsplit('|').next().unwrap_or(subject);
     let cookie = format!(
         "WorkosCursorSessionToken={}",
@@ -296,8 +348,20 @@ fn session_cookie(access: &str) -> Result<(String, String)> {
     );
     Ok((cookie, hash(subject)))
 }
-fn cursor_history(client: &Client, access: &str) -> Result<Vec<UsageRecord>> {
-    let (cookie, account) = session_cookie(access)?;
+/// One page of history. An account or page with no events leaves the list out.
+fn events(body: &Value) -> Result<&[Value]> {
+    match &body["usageEventsDisplay"] {
+        Value::Array(events) => Ok(events),
+        Value::Null if body.is_object() => Ok(&[]),
+        _ => bail!("Cursor returned an unsupported history format"),
+    }
+}
+fn cursor_history(
+    client: &Client,
+    access: &str,
+    subject: Option<&str>,
+) -> Result<Vec<UsageRecord>> {
+    let (cookie, account) = session_cookie(access, subject)?;
     let now = Utc::now();
     let since = now - chrono::Duration::days(90);
     let mut events = vec![];
@@ -309,9 +373,7 @@ fn cursor_history(client: &Client, access: &str) -> Result<Vec<UsageRecord>> {
             bail!("Cursor history timed out. Previous results are retained.");
         }
         let body = response(client.post("https://cursor.com/api/dashboard/get-filtered-usage-events").header("Origin","https://cursor.com").header("Cookie",&cookie).json(&json!({"page":page,"pageSize":1000,"startDate":since.timestamp_millis().to_string(),"endDate":now.timestamp_millis().to_string()})),Provider::Cursor)?;
-        let batch = body["usageEventsDisplay"]
-            .as_array()
-            .context("Cursor returned an unsupported history format")?;
+        let batch = self::events(&body)?;
         if let Some(total) = body["totalUsageEventsCount"].as_u64() {
             if expected.is_some_and(|old| old != total) {
                 bail!("Cursor history changed during refresh. Refresh to retry.");
@@ -351,10 +413,12 @@ pub fn parse_cursor_events(events: &[Value], account: &str) -> Result<Vec<UsageR
             output: uint(&usage["outputTokens"]),
             cache_read: uint(&usage["cacheReadTokens"]),
             cache_write: uint(&usage["cacheWriteTokens"]),
+            cache_write_1h: 0,
         };
         let reported_cost = number(&usage["totalCents"]).map(|cost| cost / 100.0);
         let key = hash(&format!(
-            "{account}:{timestamp}:{model}:{tokens:?}:{reported_cost:?}"
+            "{account}:{timestamp}:{model}:{}:{reported_cost:?}",
+            token_key(&tokens)
         ));
         let occurrence = occurrences.entry(key.clone()).or_insert(0);
         let id = format!("{key}:{occurrence}");
@@ -367,6 +431,7 @@ pub fn parse_cursor_events(events: &[Value], account: &str) -> Result<Vec<UsageR
             session: event["conversationId"].as_str().unwrap_or("").into(),
             project: "Cursor account".into(),
             tokens,
+            speed: None,
             reported_cost,
             source: "Cursor account API".into(),
         });
@@ -481,8 +546,109 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(
-            cursor_desktop_token(&homes).unwrap().as_deref(),
-            Some("test-token")
+            cursor_desktop_login(&homes).unwrap().unwrap().access,
+            "test-token"
+        );
+    }
+
+    #[test]
+    fn a_login_that_hides_its_account_uses_the_saved_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dir.path().join("User/globalStorage");
+        std::fs::create_dir_all(&storage).unwrap();
+        let connection = rusqlite::Connection::open(storage.join("state.vscdb")).unwrap();
+        connection
+            .execute_batch(
+                r#"CREATE TABLE ItemTable (key TEXT, value TEXT);
+                INSERT INTO ItemTable VALUES ('cursorAuth/accessToken','curs_opaque');
+                INSERT INTO ItemTable VALUES ('cursorAuth/cachedScopedProfile','{"authId":"grok|user_1"}');"#,
+            )
+            .unwrap();
+        let login = cursor_desktop_login(&[dir.path().into()]).unwrap().unwrap();
+        let (cookie, account) = session_cookie(&login.access, login.subject.as_deref()).unwrap();
+        assert_eq!(cookie, "WorkosCursorSessionToken=user_1%3A%3Acurs_opaque");
+        // The same account keeps the same history whichever login names it.
+        let claims = URL_SAFE_NO_PAD.encode(json!({"sub":"grok|user_1"}).to_string());
+        let jwt = format!("header.{claims}.signature");
+        let named = session_cookie(&jwt, subject(&jwt).as_deref()).unwrap();
+        assert_eq!(account, named.1);
+        assert!(session_cookie("curs_opaque", None).is_err());
+    }
+
+    #[test]
+    fn an_account_without_events_has_an_empty_history_not_a_failed_one() {
+        assert!(events(&json!({})).unwrap().is_empty());
+        assert!(
+            events(&json!({"totalUsageEventsCount":0}))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            events(&json!({"usageEventsDisplay":[{}]})).unwrap().len(),
+            1
+        );
+        assert!(events(&json!({"usageEventsDisplay":"no"})).is_err());
+        assert!(events(&json!("maintenance")).is_err());
+    }
+
+    #[test]
+    fn dollar_billed_team_seats_do_not_read_as_unused() {
+        let seat = json!({"spendLimitUsage":{"limitType":"team"},
+            "planUsage":{"totalPercentUsed":0,"autoPercentUsed":0,"apiPercentUsed":0,"totalSpend":1500,"limit":2000}});
+        let limits = cursor_limits(&seat);
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0].used_percent, 75.);
+        // With real pools, the old $20 allowance must not become a total.
+        let pooled = json!({"spendLimitUsage":{"pooledLimit":50000},
+            "planUsage":{"autoPercentUsed":12,"apiPercentUsed":0,"totalSpend":1500,"limit":2000}});
+        assert_eq!(
+            cursor_limits(&pooled)
+                .iter()
+                .map(|w| w.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Cursor models", "Other models"]
+        );
+        let remaining = json!({"planUsage":{"limit":2000,"remaining":500}});
+        assert_eq!(cursor_limits(&remaining)[0].used_percent, 75.);
+    }
+
+    #[test]
+    fn grok_bot_week_shows_only_for_accounts_that_have_one() {
+        for flag in [
+            json!({"usesPooledEnterpriseAllowance":true}),
+            json!({"hasNonZeroIncludedLimit":false}),
+            json!({"includedLimitZero":true}),
+        ] {
+            let mut sand = json!({"usagePercent":0,"nextResetTimestampUtc":"1792664856178"});
+            sand.as_object_mut()
+                .unwrap()
+                .extend(flag.as_object().unwrap().clone());
+            let limits = account_limits(&monthly(), &Value::Null, &sand, &Value::Null).unwrap();
+            assert!(limits.iter().all(|w| w.label != "Grok Bot weekly"));
+        }
+    }
+
+    #[test]
+    fn merged_plans_use_the_shared_week() {
+        let plan = json!({"planInfo":{"isMerged":true}});
+        let sand = json!({"usagePercent":30,"nextResetTimestampUtc":"1792664856178"});
+        let limits = account_limits(&monthly(), &plan, &sand, &Value::Null).unwrap();
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0].label, "Weekly");
+        assert_eq!(limits[0].used_percent, 30.);
+    }
+
+    #[test]
+    fn company_seats_are_not_named_after_a_personal_plan() {
+        let plan = json!({"planInfo":{"planName":"Pro"}});
+        let name = |summary: Value| plan_name(&Value::Null, &plan, &Value::Null, &summary);
+        assert_eq!(
+            name(json!({"membershipType":"enterprise"})).as_deref(),
+            Some("enterprise")
+        );
+        assert_eq!(
+            name(json!({"membershipType":"free"})).as_deref(),
+            Some("Pro")
         );
     }
 

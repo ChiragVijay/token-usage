@@ -318,7 +318,7 @@ fn generation_blob(with_time: bool) -> Vec<u8> {
 }
 fn generation_blob_at(stamp: Option<u64>) -> Vec<u8> {
     let usage = [
-        integer(1, 10),
+        integer(1, 1298),
         integer(2, 100),
         integer(3, 30),
         integer(5, 40),
@@ -337,14 +337,14 @@ fn generation_blob_at(stamp: Option<u64>) -> Vec<u8> {
 }
 
 #[test]
-fn antigravity_generation_counts_system_input_once_and_requires_real_timestamp() {
+fn antigravity_generation_ignores_the_model_number_and_requires_real_timestamp() {
     let blob = generation_blob(true);
     let (stamp, model, tokens) = antigravity::generation(&blob, None).unwrap();
     assert_eq!(stamp.timestamp(), 1791028800);
     assert_eq!(model, "gemini-3.1-pro");
-    assert_eq!(tokens.input, 110);
+    assert_eq!(tokens.input, 100);
     assert_eq!(tokens.cache_read, 40);
-    assert_eq!(tokens.total(), 180);
+    assert_eq!(tokens.total(), 170);
     let blob = generation_blob(false);
     assert!(antigravity::generation(&blob, None).is_none());
     assert!(antigravity::generation(&blob, Some(&bytes(1, &integer(1, 1791028800)))).is_some());

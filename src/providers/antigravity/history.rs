@@ -23,18 +23,15 @@ pub fn generation(blob: &[u8], step: Option<&[u8]>) -> Option<(DateTime<Utc>, St
     let id = proto::text(wrapped, 19).map(|id| id.trim_end_matches("-tiered").to_owned());
     let label = proto::text(wrapped, 21);
     let usage = proto::bytes(wrapped, 4)?;
-    let system = proto::integer(usage, 1).unwrap_or(0);
-    let input = proto::integer(usage, 2).unwrap_or(0);
-    let output = proto::integer(usage, 3).unwrap_or(0);
-    let cache_read = proto::integer(usage, 5).unwrap_or(0);
-    if id.is_none() && label.is_none() && input == 0 && output == 0 && cache_read == 0 {
-        return None;
-    }
+    // Field 1 is the model's number, not a token count.
+    let count = |field| proto::integer(usage, field).unwrap_or(0);
     let tokens = Tokens {
-        input: system.checked_add(input)?,
-        output,
-        cache_read,
-        cache_write: 0,
+        input: count(2),
+        // The total, or its reasoning and visible parts when only those are written.
+        output: count(3).max(count(9).saturating_add(count(10))),
+        cache_read: count(5),
+        cache_write: count(4),
+        cache_write_1h: 0,
     };
     if tokens.total() == 0 {
         return None;
@@ -60,20 +57,28 @@ pub fn generation(blob: &[u8], step: Option<&[u8]>) -> Option<(DateTime<Utc>, St
 fn model_name(model: &str) -> String {
     let key = model.trim().to_ascii_lowercase();
     // Effort and subagent labels describe the same served model, not a new rate.
-    if key.starts_with("gemini ") {
-        let words = key
-            .split_whitespace()
-            .take_while(|word| !word.starts_with('('))
-            .collect::<Vec<_>>();
-        if words.len() >= 3 && words[1].chars().all(|c| c.is_ascii_digit() || c == '.') {
-            return words.join("-");
+    let words = key
+        .split_whitespace()
+        .take_while(|word| !word.starts_with('('))
+        .collect::<Vec<_>>();
+    let versioned = |word: &&str| word.chars().all(|c| c.is_ascii_digit() || c == '.');
+    let key = match words.as_slice() {
+        ["gemini", version, _, ..] if versioned(version) => words.join("-"),
+        // "Claude Opus 4.6 (Thinking)" is claude-opus-4-6.
+        ["claude", family, version] if versioned(version) => {
+            format!("claude-{family}-{}", version.replace('.', "-"))
         }
-    }
-    if key.starts_with("gemini-") {
-        return key
-            .trim_end_matches("-high")
-            .trim_end_matches("-low")
-            .to_owned();
+        _ => key,
+    };
+    if key.starts_with("gemini-") || key.starts_with("claude-") {
+        let mut name = key.as_str();
+        while let Some(shorter) = ["-thinking", "-xhigh", "-high", "-medium", "-low"]
+            .iter()
+            .find_map(|suffix| name.strip_suffix(suffix))
+        {
+            name = shorter;
+        }
+        return name.to_owned();
     }
     model.to_owned()
 }
@@ -128,6 +133,7 @@ pub fn history_with_warnings(path: &Path) -> Result<(Vec<UsageRecord>, usize)> {
                 session,
                 project: String::new(),
                 tokens,
+                speed: None,
                 reported_cost: None,
                 source: path.to_string_lossy().into_owned(),
             });

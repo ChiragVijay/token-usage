@@ -83,7 +83,7 @@ pub fn fetch(client: &Client, homes: &[PathBuf]) -> Result<LiveData> {
                     return Ok(LiveData {
                         limits,
                         plan: status.as_ref().and_then(plan),
-                        records: vec![],
+                        ..Default::default()
                     });
                 }
                 let limits = status
@@ -100,7 +100,7 @@ pub fn fetch(client: &Client, homes: &[PathBuf]) -> Result<LiveData> {
                     return Ok(LiveData {
                         limits,
                         plan: status.as_ref().and_then(plan),
-                        records: vec![],
+                        ..Default::default()
                     });
                 }
             }
@@ -114,7 +114,7 @@ pub fn fetch(client: &Client, homes: &[PathBuf]) -> Result<LiveData> {
         return Ok(LiveData {
             limits,
             plan: tier.as_ref().and_then(plan),
-            records: vec![],
+            ..Default::default()
         });
     }
     let models = remote(client, "fetchAvailableModels", &access, &json!({})).ok();
@@ -136,6 +136,6 @@ pub fn fetch(client: &Client, homes: &[PathBuf]) -> Result<LiveData> {
     Ok(LiveData {
         limits,
         plan: tier.as_ref().and_then(plan),
-        records: vec![],
+        ..Default::default()
     })
 }

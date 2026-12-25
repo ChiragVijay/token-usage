@@ -30,3 +30,13 @@ pub fn limits(body: &Value, captured_at: DateTime<Utc>) -> Result<Vec<LimitWindo
     }
     Ok(limits)
 }
+
+/// The plan by the names OpenCode's own pages give it.
+pub fn plan(status: &Value) -> Option<&'static str> {
+    match status["product"].as_str()? {
+        "go" => Some("Go"),
+        "go-plus" => Some("Go Plus"),
+        "go-teams" => Some("Go Teams"),
+        _ => None,
+    }
+}

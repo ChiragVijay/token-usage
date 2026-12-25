@@ -12,10 +12,9 @@ pub struct CachedLimits {
 }
 
 fn number(value: &Value, precise: &str, fallback: &str) -> Option<f64> {
-    value
-        .get(precise)
-        .or_else(|| value.get(fallback))?
-        .as_f64()
+    [precise, fallback]
+        .into_iter()
+        .find_map(|key| value[key].as_f64())
         .filter(|n| n.is_finite() && *n >= 0.)
 }
 fn credit_window(data: &Value, label: &str, reset: &Value) -> Option<LimitWindow> {
@@ -24,11 +23,17 @@ fn credit_window(data: &Value, label: &str, reset: &Value) -> Option<LimitWindow
     if limit <= 0. {
         return None;
     }
+    // Kiro's total includes paid overage, which is not part of the allowance.
+    let overage = number(data, "currentOveragesWithPrecision", "currentOverages").unwrap_or(0.);
+    let used = (used - overage).max(0.);
     let mut window = window(label, &json!(used / limit * 100.), reset, None)?;
     window.credits = Some(CreditBalance { used, limit });
     Some(window)
 }
 pub fn limits(body: &Value) -> Vec<LimitWindow> {
+    limits_at(body, Utc::now())
+}
+pub fn limits_at(body: &Value, now: DateTime<Utc>) -> Vec<LimitWindow> {
     let Some(buckets) = body
         .get("usageBreakdownList")
         .or_else(|| body.get("usageBreakdowns"))
@@ -45,7 +50,10 @@ pub fn limits(body: &Value) -> Vec<LimitWindow> {
         if kind != Some("CREDIT") && !(buckets.len() == 1 && kind.is_none()) {
             continue;
         }
-        let reset = data.get("resetDate").unwrap_or(&body["nextDateReset"]);
+        let reset = ["resetDate", "nextDateReset"]
+            .into_iter()
+            .find_map(|key| data.get(key).filter(|at| !at.is_null()))
+            .unwrap_or(&body["nextDateReset"]);
         if let Some(mut limit) = credit_window(data, "Monthly credits", reset) {
             // The plan's credits start over every calendar month, so their pace
             // can be read. Trial and bonus credits only expire.
@@ -65,10 +73,11 @@ pub fn limits(body: &Value) -> Vec<LimitWindow> {
         }
         if let Some(bonuses) = data["bonuses"].as_array() {
             for bonus in bonuses {
-                if bonus["status"]
-                    .as_str()
-                    .is_none_or(|status| status == "ACTIVE")
-                    && let Some(limit) = credit_window(bonus, "Bonus credits", &bonus["expiryDate"])
+                let status = bonus["status"].as_str();
+                let expiry = bonus.get("expiryDate").unwrap_or(&bonus["expiresAt"]);
+                if status.is_none_or(|status| status == "ACTIVE")
+                    && let Some(limit) = credit_window(bonus, "Bonus credits", expiry)
+                    && (status.is_some() || !limit.expired(now))
                 {
                     limits.push(limit);
                 }

@@ -63,6 +63,16 @@ pub(super) fn keychain(_service: &str, _account: Option<&str>) -> Option<String>
     None
 }
 
+/// These logins renew themselves when their own app runs. Renewing one here would
+/// replace the refresh token that app holds and sign it out.
+pub(super) fn expired(provider: Provider) -> String {
+    let app = match provider {
+        Provider::Codex => "Codex",
+        _ => provider.account_name(),
+    };
+    format!("{app} login has expired. Open {app} to renew it, then refresh.")
+}
+
 pub(super) fn response(request: RequestBuilder, provider: Provider) -> Result<Value> {
     let response = request.send().map_err(|_| {
         anyhow!(
@@ -70,6 +80,15 @@ pub(super) fn response(request: RequestBuilder, provider: Provider) -> Result<Va
             provider.name()
         )
     })?;
+    if response.status().as_u16() == 401 && matches!(provider, Provider::Codex | Provider::Claude) {
+        bail!("{}", expired(provider));
+    }
+    if response.status().as_u16() == 429 {
+        bail!(
+            "{} returned \"too many requests\". Cached values are retained; try again later.",
+            provider.name()
+        );
+    }
     if matches!(response.status().as_u16(), 401 | 403) {
         bail!("Sign in to {} again, then refresh", provider.name());
     }
@@ -90,23 +109,29 @@ pub(super) fn window(
     duration: Option<u64>,
 ) -> Option<LimitWindow> {
     let used = used.as_f64().filter(|v| v.is_finite())?;
-    let resets_at = reset.as_str().and_then(date).or_else(|| {
-        reset
-            .as_i64()
-            .or_else(|| {
-                reset
-                    .as_f64()
-                    .filter(|at| at.is_finite() && *at >= 0. && *at < i64::MAX as f64)
-                    .map(|at| at as i64)
-            })
-            .and_then(|at| {
-                if at > 10_000_000_000 {
-                    DateTime::from_timestamp_millis(at)
-                } else {
-                    DateTime::from_timestamp(at, 0)
-                }
-            })
-    });
+    let resets_at = reset
+        .as_str()
+        .and_then(date)
+        .filter(|at| at.timestamp() > 0)
+        .or_else(|| {
+            reset
+                .as_i64()
+                .or_else(|| {
+                    reset
+                        .as_f64()
+                        .filter(|at| at.is_finite() && *at >= 0. && *at < i64::MAX as f64)
+                        .map(|at| at as i64)
+                })
+                // Services send 0 for "no reset", not for 1970.
+                .filter(|at| *at > 0)
+                .and_then(|at| {
+                    if at > 10_000_000_000 {
+                        DateTime::from_timestamp_millis(at)
+                    } else {
+                        DateTime::from_timestamp(at, 0)
+                    }
+                })
+        });
     Some(LimitWindow {
         label: label.into(),
         used_percent: used.clamp(0.0, 100.0),

@@ -2,7 +2,7 @@
 use super::{antigravity, discovery, history, homes, kiro, local, opencode};
 use crate::{
     config::Config,
-    model::{Provider, UsageRecord},
+    model::{Provider, Tokens, UsageRecord},
     store::Store,
 };
 use anyhow::Result;
@@ -21,12 +21,31 @@ pub(super) struct LocalScan {
     pub notices: Vec<String>,
     pub cached_limits: Option<kiro::CachedLimits>,
     errors: usize,
+    /// Older usage kept for a failed source; any fresh record replaces it.
+    retained: BTreeSet<String>,
     complete_sources: BTreeSet<String>,
 }
 
 impl LocalScan {
     fn extend(&mut self, records: impl IntoIterator<Item = UsageRecord>) {
         for record in records {
+            // Copied sessions repeat a record in several files. Keep the fullest
+            // copy, and always the same one, whatever order the files arrive in.
+            let rank = |record: &UsageRecord| {
+                (
+                    std::cmp::Reverse(record.tokens.total()),
+                    record.timestamp,
+                    record.source.clone(),
+                )
+            };
+            if !self.retained.remove(&record.id)
+                && self
+                    .records
+                    .get(&record.id)
+                    .is_some_and(|held| rank(held) <= rank(&record))
+            {
+                continue;
+            }
             self.records.insert(record.id.clone(), record);
         }
     }
@@ -34,7 +53,10 @@ impl LocalScan {
     fn preserve(&mut self, records: impl IntoIterator<Item = UsageRecord>) {
         for record in records {
             if !self.complete_sources.contains(&record.source) {
-                self.records.entry(record.id.clone()).or_insert(record);
+                self.records.entry(record.id.clone()).or_insert_with(|| {
+                    self.retained.insert(record.id.clone());
+                    record
+                });
             }
         }
     }
@@ -75,6 +97,7 @@ fn complete(records: Vec<UsageRecord>) -> history::Parsed {
     history::Parsed {
         records,
         skipped: 0,
+        fork: None,
     }
 }
 
@@ -86,12 +109,16 @@ fn read_cached(
     parse: impl FnOnce() -> Result<history::Parsed>,
 ) -> Result<history::Parsed> {
     let (size, modified) = local::fingerprint(path)?;
-    if let Some(records) = store
+    if let Some((records, fork)) = store
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .cached(path, size, modified)?
     {
-        return Ok(complete(records));
+        return Ok(history::Parsed {
+            records,
+            skipped: 0,
+            fork,
+        });
     }
     let parsed = parse()?;
     if parsed.skipped == 0 && local::fingerprint(path).is_ok_and(|after| after == (size, modified))
@@ -99,9 +126,69 @@ fn read_cached(
         store
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .cache(path, size, modified, &parsed.records)?;
+            .cache(path, size, modified, &parsed.records, parsed.fork.as_ref())?;
     }
     Ok(parsed)
+}
+
+/// A forked ChatGPT session starts with a copy of its parent's usage lines under
+/// new times and IDs. Drop that leading run: the parent's file already counts it.
+fn remove_copied_usage(files: &mut [(PathBuf, Result<history::Parsed>)]) {
+    let mut sessions = BTreeMap::<String, Vec<(chrono::DateTime<chrono::Utc>, Tokens)>>::new();
+    if files
+        .iter()
+        .all(|(_, parsed)| parsed.as_ref().map_or(true, |parsed| parsed.fork.is_none()))
+    {
+        return;
+    }
+    for (_, parsed) in files.iter() {
+        let Ok(parsed) = parsed else { continue };
+        let Some(first) = parsed.records.first() else {
+            continue;
+        };
+        let usage = parsed
+            .records
+            .iter()
+            .map(|record| (record.timestamp, record.tokens.clone()))
+            .collect::<Vec<_>>();
+        let held = sessions.entry(first.session.clone()).or_default();
+        if held.len() < usage.len() {
+            *held = usage;
+        }
+    }
+    for (_, parsed) in files {
+        let Ok(parsed) = parsed else { continue };
+        let Some(parent) = parsed
+            .fork
+            .as_ref()
+            .and_then(|fork| Some((sessions.get(&fork.parent)?, fork.at)))
+            .map(|(usage, at)| {
+                usage
+                    .iter()
+                    .filter(|(time, _)| *time <= at)
+                    .map(|(_, tokens)| tokens)
+                    .collect::<Vec<_>>()
+            })
+        else {
+            continue;
+        };
+        let child = parsed
+            .records
+            .iter()
+            .map(|record| &record.tokens)
+            .collect::<Vec<_>>();
+        let start = child
+            .iter()
+            .zip(&parent)
+            .take_while(|(copy, original)| copy == original)
+            .count();
+        // After a compaction only the parent's latest lines are copied.
+        let end = (1..=child.len().min(parent.len()))
+            .rev()
+            .find(|len| child[..*len] == parent[parent.len() - len..])
+            .unwrap_or(0);
+        parsed.records.drain(..start.max(end));
+    }
 }
 
 pub(super) fn scan_local(
@@ -121,6 +208,7 @@ pub(super) fn scan_local(
         notices: vec![],
         cached_limits: None,
         errors: 0,
+        retained: BTreeSet::new(),
         complete_sources: BTreeSet::new(),
     };
     match provider {
@@ -142,8 +230,13 @@ pub(super) fn scan_local(
                             if provider == Provider::OpenCode {
                                 opencode::history(&path).map(complete)
                             } else {
-                                antigravity::history_with_warnings(&path)
-                                    .map(|(records, skipped)| history::Parsed { records, skipped })
+                                antigravity::history_with_warnings(&path).map(
+                                    |(records, skipped)| history::Parsed {
+                                        records,
+                                        skipped,
+                                        fork: None,
+                                    },
+                                )
                             }
                         });
                         scan.accept(&path, result, previous);
@@ -178,6 +271,7 @@ pub(super) fn scan_local(
             } else {
                 &["projects"]
             };
+            let mut files = vec![];
             for home in directories {
                 for subdir in subdirs {
                     let root = home.join(subdir);
@@ -201,9 +295,13 @@ pub(super) fn scan_local(
                         let result = read_cached(entry.path(), store, || {
                             history::read_jsonl(entry.path(), provider)
                         });
-                        scan.accept(entry.path(), result, previous);
+                        files.push((entry.into_path(), result));
                     }
                 }
+            }
+            remove_copied_usage(&mut files);
+            for (path, result) in files {
+                scan.accept(&path, result, previous);
             }
         }
         Provider::Cursor => {
@@ -235,7 +333,6 @@ pub(super) fn scan_local(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Tokens;
     use std::fs;
     use tempfile::TempDir;
 
@@ -251,6 +348,7 @@ mod tests {
                 input,
                 ..Tokens::default()
             },
+            speed: None,
             reported_cost: None,
             source: path.to_string_lossy().into_owned(),
         }
@@ -336,6 +434,7 @@ mod tests {
         let parsed = read_cached(&path, &store, || {
             Ok(history::Parsed {
                 records: vec![record(&path, "partial", Provider::Claude, 10)],
+                fork: None,
                 skipped: 1,
             })
         })

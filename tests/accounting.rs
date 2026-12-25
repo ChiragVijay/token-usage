@@ -29,7 +29,9 @@ fn record(model: &str) -> UsageRecord {
             output: 50,
             cache_read: 200,
             cache_write: 0,
+            cache_write_1h: 0,
         },
+        speed: None,
         reported_cost: None,
         source: "fixture".into(),
     }
@@ -148,7 +150,8 @@ fn codex_cumulative_counts_and_repeated_snapshots_do_not_double_count() {
             input: 90,
             cache_read: 60,
             output: 70,
-            cache_write: 0
+            cache_write: 0,
+            cache_write_1h: 0
         }
     );
     assert_eq!(tokens.total(), 220);
@@ -360,13 +363,14 @@ fn sqlite_roundtrip_and_file_cache_invalidate_on_change() {
     store.save(&snapshot).unwrap();
     assert_eq!(store.load().unwrap().unwrap().records.len(), 1);
     store
-        .cache(&dir.path().join("source"), 42, 100, &snapshot.records)
+        .cache(&dir.path().join("source"), 42, 100, &snapshot.records, None)
         .unwrap();
     assert_eq!(
         store
             .cached(&dir.path().join("source"), 42, 100)
             .unwrap()
             .unwrap()
+            .0
             .len(),
         1
     );
@@ -607,9 +611,13 @@ fn parser_upgrade_invalidates_normalized_files_and_preserves_account_history() {
     let database = dir.path().join("usage.db");
     let connection = rusqlite::Connection::open(&database).unwrap();
     connection.execute_batch("CREATE TABLE files(path TEXT PRIMARY KEY,size INTEGER,modified INTEGER,records TEXT); CREATE TABLE snapshot(id INTEGER PRIMARY KEY,json TEXT); INSERT INTO files VALUES('old',1,1,'[]');").unwrap();
-    connection.pragma_update(None, "user_version", 2).unwrap();
+    connection.pragma_update(None, "user_version", 3).unwrap();
+    let mut account = record("unknown");
+    account.provider = Provider::Cursor;
     let snapshot = Snapshot {
-        records: vec![record("unknown")],
+        // The local record's ID changed, so keeping it could count its usage twice.
+        records: vec![account, record("local")],
+        refreshed_at: Some(Utc::now()),
         ..Default::default()
     };
     connection
@@ -626,7 +634,14 @@ fn parser_upgrade_invalidates_normalized_files_and_preserves_account_history() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(store.load().unwrap().unwrap().records.len(), 1);
+    let migrated = store.load().unwrap().unwrap();
+    assert_eq!(migrated.records.len(), 1);
+    assert_eq!(migrated.records[0].provider, Provider::Cursor);
+    assert!(migrated.refreshed_at.is_none());
+    store.save(&snapshot).unwrap();
+    drop(store);
+    let reopened = Store::at(&database).unwrap();
+    assert_eq!(reopened.load().unwrap().unwrap().records.len(), 2);
 }
 
 #[test]

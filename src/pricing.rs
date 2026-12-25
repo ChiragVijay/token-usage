@@ -23,12 +23,76 @@ const RATES_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 const FRESH_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
-#[derive(Clone, Copy)]
-struct ModelRate {
+/// USD per token.
+#[derive(Clone, Copy, PartialEq)]
+struct Rates {
     input: f64,
     output: f64,
     cache_read: f64,
     cache_write: f64,
+    cache_write_1h: f64,
+}
+/// One processing tier, with the rates a whole request moves to once its prompt
+/// is longer than the threshold.
+#[derive(Clone, Copy, PartialEq)]
+struct TierRates {
+    base: Rates,
+    long: Option<(u64, Rates)>,
+}
+#[derive(Clone, Copy, PartialEq)]
+struct ModelRate {
+    standard: TierRates,
+    priority: Option<TierRates>,
+    flex: Option<TierRates>,
+    ultrafast: Option<TierRates>,
+    /// Claude fast mode multiplies every rate instead of listing its own.
+    fast: Option<f64>,
+}
+impl ModelRate {
+    fn flat(base: Rates) -> Self {
+        Self {
+            standard: TierRates { base, long: None },
+            priority: None,
+            flex: None,
+            ultrafast: None,
+            fast: None,
+        }
+    }
+    fn cost(&self, record: &UsageRecord) -> f64 {
+        let tokens = &record.tokens;
+        let speed = record.speed.as_deref();
+        let tier = match speed {
+            // Codex calls API priority processing "fast".
+            Some("priority" | "fast") => self.priority,
+            Some("flex") => self.flex,
+            Some("ultrafast") => self.ultrafast,
+            _ => None,
+        }
+        .unwrap_or(self.standard);
+        let prompt = tokens
+            .input
+            .saturating_add(tokens.cache_read)
+            .saturating_add(tokens.cache_write);
+        // A Cursor event can sum several requests, so its size says nothing
+        // about the length of any one prompt.
+        let rates = tier
+            .long
+            .or(self.standard.long)
+            .filter(|(above, _)| record.provider != Provider::Cursor && prompt > *above)
+            .map_or(tier.base, |(_, rates)| rates);
+        let multiplier = if speed == Some("fast") && self.priority.is_none() {
+            self.fast.unwrap_or(1.)
+        } else {
+            1.
+        };
+        let hour = tokens.cache_write_1h.min(tokens.cache_write);
+        multiplier
+            * (tokens.input as f64 * rates.input
+                + tokens.cache_read as f64 * rates.cache_read
+                + (tokens.cache_write - hour) as f64 * rates.cache_write
+                + hour as f64 * rates.cache_write_1h
+                + tokens.output as f64 * rates.output)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -101,12 +165,7 @@ pub fn estimate(record: &UsageRecord) -> Option<f64> {
         return None;
     }
     let rate = cursor.as_ref().or_else(|| lookup(&table, &key))?;
-    Some(
-        record.tokens.input as f64 * rate.input
-            + record.tokens.cache_read as f64 * rate.cache_read
-            + record.tokens.cache_write as f64 * rate.cache_write
-            + record.tokens.output as f64 * rate.output,
-    )
+    Some(rate.cost(record))
 }
 
 /// Cursor-specific API-equivalent rates, USD per million tokens, checked
@@ -152,12 +211,13 @@ fn cursor_rate(model: &str) -> Option<ModelRate> {
             }
         }
     };
-    Some(ModelRate {
+    Some(ModelRate::flat(Rates {
         input: input / 1e6,
         output: output / 1e6,
         cache_read: cache_read / 1e6,
         cache_write: 0.,
-    })
+        cache_write_1h: 0.,
+    }))
 }
 
 fn refresh_once(online: bool) -> Result<()> {
@@ -288,23 +348,29 @@ fn parse_rate_table(document: &Value) -> HashMap<String, ModelRate> {
         let Some(entry) = raw.as_object() else {
             continue;
         };
-        let (Some(input), Some(output)) = (
-            finite(entry.get("input_cost_per_token")),
-            finite(entry.get("output_cost_per_token")),
-        ) else {
+        let Some(standard) = tier_rates(name, entry, "") else {
             continue;
         };
         let key = normalize(name);
         if key.is_empty() {
             continue;
         }
+        let claude = key.contains("claude");
         table.insert(
             key,
             ModelRate {
-                input,
-                output,
-                cache_read: finite(entry.get("cache_read_input_token_cost")).unwrap_or(input),
-                cache_write: finite(entry.get("cache_creation_input_token_cost")).unwrap_or(input),
+                standard,
+                priority: tier_rates(name, entry, "_priority"),
+                flex: tier_rates(name, entry, "_flex"),
+                ultrafast: tier_rates(name, entry, "_ultrafast"),
+                // Anthropic lists fast mode at twice the standard rate; the
+                // table can lag behind a new model.
+                fast: finite(
+                    entry
+                        .get("provider_specific_entry")
+                        .and_then(|extra| extra.get("fast")),
+                )
+                .or(claude.then_some(2.)),
             },
         );
     }
@@ -318,7 +384,7 @@ fn parse_rate_table(document: &Value) -> HashMap<String, ModelRate> {
             None => {
                 aliases.insert(alias.to_owned(), Some(*rate));
             }
-            Some(Some(held)) if same_rate(held, rate) => {}
+            Some(Some(held)) if held == rate => {}
             Some(_) => {
                 aliases.insert(alias.to_owned(), None);
             }
@@ -330,6 +396,46 @@ fn parse_rate_table(document: &Value) -> HashMap<String, ModelRate> {
         }
     }
     table
+}
+
+/// Reads `input_cost_per_token{suffix}` and its companions.
+fn rates(name: &str, entry: &serde_json::Map<String, Value>, suffix: &str) -> Option<Rates> {
+    let field = |key: &str| finite(entry.get(&format!("{key}{suffix}")));
+    let input = field("input_cost_per_token")?;
+    let cache_write = field("cache_creation_input_token_cost").unwrap_or(input);
+    Some(Rates {
+        input,
+        output: field("output_cost_per_token")?,
+        cache_read: field("cache_read_input_token_cost").unwrap_or(input),
+        cache_write,
+        cache_write_1h: field("cache_creation_input_token_cost_above_1hr").unwrap_or(
+            if name.contains("claude") {
+                input * 2.
+            } else {
+                cache_write
+            },
+        ),
+    })
+}
+fn tier_rates(name: &str, entry: &serde_json::Map<String, Value>, tier: &str) -> Option<TierRates> {
+    let long = entry
+        .keys()
+        .filter_map(|key| {
+            key.strip_prefix("input_cost_per_token_above_")?
+                .strip_suffix(tier)?
+                .strip_suffix("k_tokens")?
+                .parse::<u64>()
+                .ok()
+        })
+        .min()
+        .and_then(|above| {
+            let rates = rates(name, entry, &format!("_above_{above}k_tokens{tier}"))?;
+            Some((above.checked_mul(1000)?, rates))
+        });
+    Some(TierRates {
+        base: rates(name, entry, tier)?,
+        long,
+    })
 }
 
 fn lookup<'a>(table: &'a HashMap<String, ModelRate>, model: &str) -> Option<&'a ModelRate> {
@@ -345,14 +451,11 @@ fn lookup<'a>(table: &'a HashMap<String, ModelRate>, model: &str) -> Option<&'a 
             }
         }
     }
+    // Google serves some released names under their preview listing only.
+    if bare_name(&key).starts_with("gemini-") {
+        return table.get(&format!("{key}-preview"));
+    }
     None
-}
-
-fn same_rate(a: &ModelRate, b: &ModelRate) -> bool {
-    a.input == b.input
-        && a.output == b.output
-        && a.cache_read == b.cache_read
-        && a.cache_write == b.cache_write
 }
 
 fn finite(value: Option<&Value>) -> Option<f64> {
@@ -395,7 +498,7 @@ mod tests {
             ("grok-4.7-xhigh", (2., 6., 0.5)),
             ("grok-4.7-500k-fast", (6., 18., 1.5)),
         ] {
-            let rate = cursor_rate(name).unwrap();
+            let rate = cursor_rate(name).unwrap().standard.base;
             assert!((rate.input * 1e6 - expected.0).abs() < 1e-9);
             assert!((rate.output * 1e6 - expected.1).abs() < 1e-9);
             assert!((rate.cache_read * 1e6 - expected.2).abs() < 1e-9);
@@ -427,7 +530,9 @@ mod tests {
                 output: 1_000_000,
                 cache_read: 1_000_000,
                 cache_write: 0,
+                cache_write_1h: 0,
             },
+            speed: None,
             reported_cost: None,
             source: String::new(),
         };
@@ -452,7 +557,7 @@ mod tests {
                 "cache_read_input_token_cost": 0.00000025
             }
         }));
-        let rate = lookup(&table, "gpt-5.4").unwrap();
+        let rate = lookup(&table, "gpt-5.4").unwrap().standard.base;
         let cost = 1_000_000.0 * rate.input
             + 1_000_000.0 * rate.cache_read
             + 0.0
@@ -469,8 +574,18 @@ mod tests {
             "openai/other-model": {"input_cost_per_token": 3.0, "output_cost_per_token": 4.0},
             "together/other-model": {"input_cost_per_token": 8.0, "output_cost_per_token": 8.0}
         }));
-        assert_eq!(lookup(&table, "gpt-5").unwrap().cache_read, 0.1);
-        assert_eq!(lookup(&table, "replicate/openai/gpt-5").unwrap().input, 9.0);
+        assert_eq!(
+            lookup(&table, "gpt-5").unwrap().standard.base.cache_read,
+            0.1
+        );
+        assert_eq!(
+            lookup(&table, "replicate/openai/gpt-5")
+                .unwrap()
+                .standard
+                .base
+                .input,
+            9.0
+        );
         assert!(lookup(&table, "other-model").is_none());
     }
 
@@ -489,5 +604,129 @@ mod tests {
             "partial": {"input_cost_per_token": 1.0}
         }));
         assert!(table.is_empty());
+    }
+
+    fn priced(
+        provider: Provider,
+        tokens: crate::model::Tokens,
+        speed: Option<&str>,
+    ) -> UsageRecord {
+        UsageRecord {
+            id: "test".into(),
+            provider,
+            timestamp: chrono::Utc::now(),
+            model: String::new(),
+            session: String::new(),
+            project: String::new(),
+            tokens,
+            speed: speed.map(Into::into),
+            reported_cost: None,
+            source: String::new(),
+        }
+    }
+
+    #[test]
+    fn hour_long_cache_writes_cost_more_than_five_minute_ones() {
+        let table = parse_rate_table(&json!({
+            "claude-listed": {"input_cost_per_token": 4e-6, "output_cost_per_token": 2e-5,
+                "cache_read_input_token_cost": 2e-7, "cache_creation_input_token_cost": 5e-6,
+                "cache_creation_input_token_cost_above_1hr": 8e-6},
+            "claude-unlisted": {"input_cost_per_token": 4e-6, "output_cost_per_token": 2e-5,
+                "cache_creation_input_token_cost": 5e-6}
+        }));
+        let record = priced(
+            Provider::Claude,
+            crate::model::Tokens {
+                cache_write: 1_000_000,
+                cache_write_1h: 600_000,
+                ..Default::default()
+            },
+            None,
+        );
+        for name in ["claude-listed", "claude-unlisted"] {
+            let cost = lookup(&table, name).unwrap().cost(&record);
+            assert!((cost - (0.4 * 5. + 0.6 * 8.)).abs() < 1e-9, "{name} {cost}");
+        }
+    }
+
+    #[test]
+    fn a_long_prompt_moves_the_whole_request_to_the_long_context_rate() {
+        let table = parse_rate_table(&json!({
+            "claude-haiku-5-5": {"input_cost_per_token": 1e-7, "output_cost_per_token": 5e-7,
+                "cache_read_input_token_cost": 1e-8, "cache_creation_input_token_cost": 1.25e-7,
+                "input_cost_per_token_above_100k_tokens": 5e-7,
+                "output_cost_per_token_above_100k_tokens": 2.5e-6,
+                "cache_read_input_token_cost_above_100k_tokens": 5e-8,
+                "input_cost_per_token_above_100k_tokens_batches": 2.5e-7}
+        }));
+        let rate = lookup(&table, "claude-haiku-5-5").unwrap();
+        let mut record = priced(
+            Provider::Claude,
+            crate::model::Tokens {
+                input: 10_000,
+                cache_read: 90_000,
+                output: 1_000,
+                ..Default::default()
+            },
+            None,
+        );
+        assert!((rate.cost(&record) - 0.0024).abs() < 1e-12);
+        record.tokens.cache_read = 90_001;
+        let expected = 0.005 + 90_001. * 5e-8 + 0.0025;
+        assert!((rate.cost(&record) - expected).abs() < 1e-12);
+        record.provider = Provider::Cursor;
+        assert!(rate.cost(&record) < 0.003);
+    }
+
+    #[test]
+    fn faster_and_slower_processing_use_their_own_rates() {
+        let table = parse_rate_table(&json!({
+            "gpt-6.2-sol": {"input_cost_per_token": 2e-6, "output_cost_per_token": 1e-5,
+                "input_cost_per_token_priority": 4e-6, "output_cost_per_token_priority": 2e-5,
+                "input_cost_per_token_flex": 1e-6, "output_cost_per_token_flex": 5e-6,
+                "input_cost_per_token_ultrafast": 6e-6, "output_cost_per_token_ultrafast": 3e-5,
+                "input_cost_per_token_above_272k_tokens": 4e-6,
+                "output_cost_per_token_above_272k_tokens": 1.5e-5,
+                "input_cost_per_token_above_272k_tokens_priority": 8e-6,
+                "output_cost_per_token_above_272k_tokens_priority": 3e-5},
+            "claude-opus-5-6": {"input_cost_per_token": 4e-6, "output_cost_per_token": 2e-5}
+        }));
+        let tokens = crate::model::Tokens {
+            input: 100_000,
+            output: 10_000,
+            ..Default::default()
+        };
+        let cost = |model: &str, tokens: &crate::model::Tokens, speed| {
+            lookup(&table, model)
+                .unwrap()
+                .cost(&priced(Provider::Codex, tokens.clone(), speed))
+        };
+        for (speed, expected) in [
+            (None, 0.3),
+            (Some("default"), 0.3),
+            (Some("priority"), 0.6),
+            (Some("fast"), 0.6),
+            (Some("flex"), 0.15),
+            (Some("ultrafast"), 0.9),
+        ] {
+            let cost = cost("gpt-6.2-sol", &tokens, speed);
+            assert!((cost - expected).abs() < 1e-9, "{speed:?} {cost}");
+        }
+        assert!((cost("claude-opus-5-6", &tokens, Some("fast")) - 1.2).abs() < 1e-9);
+        assert!((cost("claude-opus-5-6", &tokens, None) - 0.6).abs() < 1e-9);
+        let long = crate::model::Tokens {
+            input: 300_000,
+            ..Default::default()
+        };
+        assert!((cost("gpt-6.2-sol", &long, Some("priority")) - 2.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn released_gemini_names_fall_back_to_their_preview_listing() {
+        let table = parse_rate_table(&json!({
+            "gemini-3.1-pro-preview": {"input_cost_per_token": 2e-6, "output_cost_per_token": 1.2e-5}
+        }));
+        assert!(lookup(&table, "gemini-3.1-pro").is_some());
+        assert!(lookup(&table, "gemini-3.2-pro").is_none());
     }
 }

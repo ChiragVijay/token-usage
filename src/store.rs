@@ -1,10 +1,33 @@
 use crate::{
     config::private_data_dir,
-    model::{Snapshot, UsageRecord},
+    model::{Provider, Snapshot, UsageRecord},
+    providers::history::Fork,
 };
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
+
+/// ChatGPT and Claude records changed IDs. A file that cannot be read in full
+/// keeps its older usage, which would then count beside the new records.
+fn forget_renamed_records(connection: &Connection) -> Result<()> {
+    let json: Option<String> = connection
+        .query_row("SELECT json FROM snapshot WHERE id=1", [], |row| row.get(0))
+        .optional()?;
+    let Some(mut snapshot) = json.and_then(|json| serde_json::from_str::<Snapshot>(&json).ok())
+    else {
+        return Ok(());
+    };
+    snapshot
+        .records
+        .retain(|record| !matches!(record.provider, Provider::Codex | Provider::Claude));
+    // Ask for a fresh read instead of showing those accounts as unused.
+    snapshot.refreshed_at = None;
+    connection.execute(
+        "UPDATE snapshot SET json=?1 WHERE id=1",
+        [serde_json::to_string(&snapshot)?],
+    )?;
+    Ok(())
+}
 
 pub struct Store(Connection);
 impl Store {
@@ -15,14 +38,19 @@ impl Store {
         let connection = Connection::open(path)?;
         connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
             CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id=1), json TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, modified INTEGER NOT NULL, records TEXT NOT NULL);")?;
+            ")?;
         // Re-read normalized history when parser semantics change, preserving the account snapshot.
         let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version < 3 {
-            connection.execute_batch(
-                "BEGIN IMMEDIATE; DELETE FROM files; PRAGMA user_version=3; COMMIT;",
-            )?;
+        if version < 4 {
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute_batch("DROP TABLE IF EXISTS files;")?;
+            forget_renamed_records(&transaction)?;
+            transaction.execute_batch("PRAGMA user_version=4;")?;
+            transaction.commit()?;
         }
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, modified INTEGER NOT NULL, records TEXT NOT NULL, fork TEXT);",
+        )?;
         Ok(Self(connection))
     }
     pub fn load(&self) -> Result<Option<Snapshot>> {
@@ -50,17 +78,20 @@ impl Store {
         path: &Path,
         size: u64,
         modified: u64,
-    ) -> Result<Option<Vec<UsageRecord>>> {
-        let value: Option<String> = self
+    ) -> Result<Option<(Vec<UsageRecord>, Option<Fork>)>> {
+        let value: Option<(String, Option<String>)> = self
             .0
             .query_row(
-                "SELECT records FROM files WHERE path=?1 AND size=?2 AND modified=?3",
+                "SELECT records,fork FROM files WHERE path=?1 AND size=?2 AND modified=?3",
                 params![path.to_string_lossy(), size as i64, modified as i64],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
         value
-            .map(|value| serde_json::from_str(&value).map_err(Into::into))
+            .map(|(records, fork)| {
+                let fork = fork.map(|fork| serde_json::from_str(&fork)).transpose()?;
+                Ok((serde_json::from_str(&records)?, fork))
+            })
             .transpose()
     }
     pub fn cache(
@@ -69,8 +100,9 @@ impl Store {
         size: u64,
         modified: u64,
         records: &[UsageRecord],
+        fork: Option<&Fork>,
     ) -> Result<()> {
-        self.0.execute("INSERT INTO files VALUES(?1,?2,?3,?4) ON CONFLICT(path) DO UPDATE SET size=excluded.size,modified=excluded.modified,records=excluded.records", params![path.to_string_lossy(), size as i64, modified as i64, serde_json::to_string(records)?])?;
+        self.0.execute("INSERT INTO files VALUES(?1,?2,?3,?4,?5) ON CONFLICT(path) DO UPDATE SET size=excluded.size,modified=excluded.modified,records=excluded.records,fork=excluded.fork", params![path.to_string_lossy(), size as i64, modified as i64, serde_json::to_string(records)?, fork.map(serde_json::to_string).transpose()?])?;
         Ok(())
     }
 }

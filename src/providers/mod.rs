@@ -67,6 +67,15 @@ pub fn homes(provider: Provider, config: &Config) -> Vec<PathBuf> {
             }),
     };
     let mut paths = vec![default];
+    if provider == Provider::Claude && std::env::var_os("CLAUDE_CONFIG_DIR").is_none() {
+        // Claude Code 1.0.30 moved its history here for a while.
+        paths.push(
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".config"))
+                .join("claude"),
+        );
+    }
     if provider == Provider::Kiro {
         paths.extend([
             home.join(".kiro"),
@@ -250,7 +259,9 @@ pub fn collect_with(
                         status.stale = false;
                         status.connected = true;
                         live_error[provider.index()] = None;
-                        if provider == Provider::Cursor && config.cursor_imports.is_empty() {
+                        if let Some(error) = data.history_error {
+                            snapshot.notices.push(error);
+                        } else if provider == Provider::Cursor && config.cursor_imports.is_empty() {
                             snapshot
                                 .records
                                 .retain(|record| record.provider != provider);

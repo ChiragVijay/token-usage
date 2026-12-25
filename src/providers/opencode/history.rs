@@ -7,14 +7,53 @@ use crate::providers::{
 };
 use anyhow::Result;
 use chrono::DateTime;
+use rusqlite::Connection;
 use serde_json::Value;
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 pub fn history(path: &Path) -> Result<Vec<UsageRecord>> {
     history_for(path, false)
 }
 pub fn codex_history(path: &Path) -> Result<Vec<UsageRecord>> {
     history_for(path, true)
+}
+fn column(connection: &Connection, table: &str, name: &str) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+        [table, name],
+        |row| row.get(0),
+    )?)
+}
+/// A forked session starts with copies of its parent's messages. They get new
+/// IDs but keep their place (`seq`), up to the message the fork was made at.
+fn copied_messages(connection: &Connection) -> Result<BTreeSet<String>> {
+    for (table, name) in [
+        ("session_v2", "fork_session_id"),
+        ("session_v2", "fork_boundary"),
+        ("session_message", "session_id"),
+        ("session_message", "seq"),
+    ] {
+        if !local::table(connection, table)? || !column(connection, table, name)? {
+            return Ok(BTreeSet::new());
+        }
+    }
+    let mut query = connection.prepare(
+        "WITH fork AS MATERIALIZED (SELECT id,fork_session_id AS parent,
+                json_extract(fork_boundary,'$.type') AS kind,
+                json_extract(fork_boundary,'$.messageID') AS message
+            FROM session_v2 WHERE CASE WHEN json_valid(fork_boundary)
+                THEN json_type(fork_boundary)='object' ELSE 0 END)
+         SELECT copy.id FROM fork
+         JOIN session_message boundary ON boundary.id=fork.message AND boundary.session_id=fork.parent
+         JOIN session_message copy ON copy.session_id=fork.id
+         WHERE (fork.kind='through' AND copy.seq<=boundary.seq)
+            OR (fork.kind='before' AND copy.seq<boundary.seq)",
+    )?;
+    let ids = query.query_map([], |row| row.get(0))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 fn history_for(path: &Path, codex: bool) -> Result<Vec<UsageRecord>> {
     let connection = local::database(path)?;
@@ -25,8 +64,11 @@ fn history_for(path: &Path, codex: bool) -> Result<Vec<UsageRecord>> {
     };
     if codex
         && oauth.as_ref().is_none_or(|(auth, _)| {
+            // OpenCode empties a refused login's tokens but keeps the login.
             auth["type"] != "oauth"
-                || (token(auth, "/access").is_none() && token(auth, "/refresh").is_none())
+                || (token(auth, "/access").is_none()
+                    && token(auth, "/refresh").is_none()
+                    && auth["metadata"]["rejected"] != true)
         })
     {
         return Ok(vec![]);
@@ -34,25 +76,22 @@ fn history_for(path: &Path, codex: bool) -> Result<Vec<UsageRecord>> {
     let mut records = BTreeMap::new();
     let mut row_errors = false;
     let mut projects = BTreeMap::<String, String>::new();
-    if local::table(&connection, "session")? {
-        let has_directory: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session') WHERE name='directory')",
-            [],
-            |row| row.get(0),
-        )?;
-        if has_directory {
-            let mut query = connection.prepare("SELECT id,directory FROM session")?;
-            for row in query.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                ))
-            })? {
-                let (id, directory) = row?;
-                projects.insert(id, directory);
-            }
+    for table in ["session", "session_v2"] {
+        if !local::table(&connection, table)? || !column(&connection, table, "directory")? {
+            continue;
+        }
+        let mut query = connection.prepare(&format!("SELECT id,directory FROM {table}"))?;
+        for row in query.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            ))
+        })? {
+            let (id, directory) = row?;
+            projects.insert(id, directory);
         }
     }
+    let copies = copied_messages(&connection)?;
     // Read v2 first: migrated rows retain their IDs, so v1 duplicates lose.
     for (table, role) in [
         (
@@ -64,14 +103,7 @@ fn history_for(path: &Path, codex: bool) -> Result<Vec<UsageRecord>> {
         if !local::table(&connection, table)? {
             continue;
         }
-        let has_session: bool = connection.query_row(
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name='session_id')"
-            ),
-            [],
-            |row| row.get(0),
-        )?;
-        let session = if has_session {
+        let session = if column(&connection, table, "session_id")? {
             "session_id"
         } else {
             "json_extract(data,'$.sessionID')"
@@ -98,6 +130,9 @@ fn history_for(path: &Path, codex: bool) -> Result<Vec<UsageRecord>> {
                 row_errors = true;
                 continue;
             };
+            if table == "session_message" && copies.contains(&id) {
+                continue;
+            }
             if codex
                 && table == "session_message"
                 && oauth
@@ -122,6 +157,7 @@ fn history_for(path: &Path, codex: bool) -> Result<Vec<UsageRecord>> {
                 output: uint(&usage["output"]).saturating_add(uint(&usage["reasoning"])),
                 cache_read: uint(&usage["cache"]["read"]),
                 cache_write: uint(&usage["cache"]["write"]),
+                cache_write_1h: 0,
             };
             let cost = if codex {
                 None
@@ -146,6 +182,7 @@ fn history_for(path: &Path, codex: bool) -> Result<Vec<UsageRecord>> {
                 project: projects.get(&session).cloned().unwrap_or_default(),
                 session,
                 tokens,
+                speed: None,
                 reported_cost: cost,
                 source: path.to_string_lossy().into_owned(),
             });
@@ -160,7 +197,6 @@ fn history_for(path: &Path, codex: bool) -> Result<Vec<UsageRecord>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::Connection;
 
     fn database(path: &std::path::Path) {
         let connection = Connection::open(path).unwrap();

@@ -71,6 +71,12 @@ pub struct Tokens {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// The part of `cache_write` kept for an hour, which Claude bills at a higher rate.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_1h: u64,
+}
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 impl Tokens {
     pub fn total(&self) -> u64 {
@@ -84,6 +90,7 @@ impl Tokens {
         self.output = self.output.saturating_add(other.output);
         self.cache_read = self.cache_read.saturating_add(other.cache_read);
         self.cache_write = self.cache_write.saturating_add(other.cache_write);
+        self.cache_write_1h = self.cache_write_1h.saturating_add(other.cache_write_1h);
     }
 }
 
@@ -96,6 +103,9 @@ pub struct UsageRecord {
     pub session: String,
     pub project: String,
     pub tokens: Tokens,
+    /// The processing speed the provider logged when it was not the standard one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<String>,
     /// Usage cost reported by this account's provider. Never inferred from a model price.
     pub reported_cost: Option<f64>,
     pub source: String,

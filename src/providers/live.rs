@@ -1,17 +1,20 @@
 //! Small adapter dispatcher; each provider owns its network and accounting formats.
 pub use super::{
     claude::claude_limits,
-    codex::codex_limits,
+    codex::{codex_limits, codex_plan},
     cursor::{cursor_limits, parse_cursor_events},
 };
 use crate::model::{LimitWindow, Provider, UsageRecord};
 use anyhow::Result;
 use reqwest::blocking::Client;
 use std::{path::PathBuf, time::Duration};
+#[derive(Default)]
 pub struct LiveData {
     pub limits: Vec<LimitWindow>,
     pub plan: Option<String>,
     pub records: Vec<UsageRecord>,
+    /// Why the account's usage history could not be read. Its limits still count.
+    pub history_error: Option<String>,
 }
 pub(super) fn fingerprint(provider: Provider, homes: &[PathBuf]) -> Result<Option<String>> {
     match provider {
