@@ -266,6 +266,7 @@ pub fn fetch(client: &Client, homes: &[PathBuf], history: bool) -> Result<LiveDa
         plan: plan_name(&sand, &plan, &body, &summary),
         records,
         history_error,
+        checked_at: None,
     })
 }
 fn plan_name(sand: &Value, plan: &Value, body: &Value, summary: &Value) -> Option<String> {

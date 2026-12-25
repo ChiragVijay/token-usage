@@ -34,8 +34,8 @@ pub enum Gap {
     SignIn,
     /// The tool only answers while it is open.
     Closed,
-    /// The login is there but its own app has to renew it.
-    Expired,
+    /// The tool's own command is missing or too old to be asked.
+    Tool,
     /// The check failed for another reason; it is tried again on refresh.
     Failed,
     /// The tool answered and has no limit.
@@ -92,8 +92,8 @@ impl LimitRow {
                 Gap::Checking
             } else if detail.contains("is closed") {
                 Gap::Closed
-            } else if detail.contains("login has expired") {
-                Gap::Expired
+            } else if detail.contains("command-line tool") {
+                Gap::Tool
             } else if detail.contains("could not") || detail.contains("returned") {
                 Gap::Failed
             } else {
@@ -189,13 +189,11 @@ impl LimitRow {
                 (Gap::Closed, false) => {
                     format!("Open {} to see its limits, then refresh.", self.name())
                 }
-                (Gap::Expired, true) => "Login expired".into(),
-                (Gap::Expired, false) => {
-                    format!(
-                        "Login expired. Open {} to renew it, then refresh.",
-                        self.name()
-                    )
-                }
+                (Gap::Tool, true) => "Needs setup".into(),
+                (Gap::Tool, false) => format!(
+                    "Install or update the {} command-line tool, then refresh.",
+                    self.name()
+                ),
                 (Gap::Failed, true) => "Not checked".into(),
                 (Gap::Failed, false) => "The check failed. Refresh to try again.".into(),
                 (Gap::NoLimit, true) => "No limit".into(),
@@ -215,7 +213,7 @@ impl LimitRow {
     pub fn group(&self, now: DateTime<Utc>) -> Group {
         match self.state(now) {
             State::Spent { .. } | State::Runs { .. } => Group::Early,
-            State::Gap(Gap::SignIn | Gap::Closed | Gap::Expired | Gap::Failed | Gap::Offline) => {
+            State::Gap(Gap::SignIn | Gap::Closed | Gap::Tool | Gap::Failed | Gap::Offline) => {
                 Group::Needs
             }
             State::Gap(Gap::NoLimit) => Group::Free,
@@ -228,7 +226,7 @@ impl LimitRow {
             self.state(now),
             State::Spent { .. }
                 | State::Runs { .. }
-                | State::Gap(Gap::SignIn | Gap::Closed | Gap::Expired | Gap::Failed)
+                | State::Gap(Gap::SignIn | Gap::Closed | Gap::Tool | Gap::Failed)
         )
     }
     /// The numbers inside an open band.
@@ -698,11 +696,10 @@ mod tests {
         assert_eq!(signed_out.group(noon()), Group::Needs);
         let failed = state(|status, _| status.detail = "Cursor could not be reached.".into());
         assert_eq!(failed.state(noon()), State::Gap(Gap::Failed));
-        let expired = state(|status, _| {
-            status.detail =
-                "Claude Code login has expired. Open Claude Code to renew it, then refresh.".into()
+        let old = state(|status, _| {
+            status.detail = "Update the Codex command-line tool to read its limits.".into()
         });
-        assert_eq!(expired.state(noon()), State::Gap(Gap::Expired));
+        assert_eq!(old.state(noon()), State::Gap(Gap::Tool));
         let closed = state(|status, _| {
             status.detail =
                 "Antigravity is closed. Open it, then refresh to read its limits.".into()

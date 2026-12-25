@@ -402,6 +402,7 @@ fn reported_error(detail: &str) -> bool {
         "Local history + live account limits".to_string(),
         "Live account limits".to_string(),
         "Cached Cursor account history".to_string(),
+        "Credits as Kiro last showed them".to_string(),
         format!("Detected on this device{sep}no local usage yet"),
         "Import a usage CSV or enable account checks".to_string(),
         "Connect a source to see usage".to_string(),
@@ -890,6 +891,7 @@ mod tests {
         )));
         assert!(!reported_error(&format!("3 history files{sep}local")));
         assert!(reported_error("Sign in expired"));
+        assert!(!reported_error("Credits as Kiro last showed them"));
         assert!(!reported_error(""));
         let detail = "Limit reached \u{2014} retry".to_string();
         let plain = plain_text(&detail);

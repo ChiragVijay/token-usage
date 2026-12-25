@@ -63,16 +63,6 @@ pub(super) fn keychain(_service: &str, _account: Option<&str>) -> Option<String>
     None
 }
 
-/// These logins renew themselves when their own app runs. Renewing one here would
-/// replace the refresh token that app holds and sign it out.
-pub(super) fn expired(provider: Provider) -> String {
-    let app = match provider {
-        Provider::Codex => "Codex",
-        _ => provider.account_name(),
-    };
-    format!("{app} login has expired. Open {app} to renew it, then refresh.")
-}
-
 pub(super) fn response(request: RequestBuilder, provider: Provider) -> Result<Value> {
     let response = request.send().map_err(|_| {
         anyhow!(
@@ -80,9 +70,6 @@ pub(super) fn response(request: RequestBuilder, provider: Provider) -> Result<Va
             provider.name()
         )
     })?;
-    if response.status().as_u16() == 401 && matches!(provider, Provider::Codex | Provider::Claude) {
-        bail!("{}", expired(provider));
-    }
     if response.status().as_u16() == 429 {
         bail!(
             "{} returned \"too many requests\". Cached values are retained; try again later.",

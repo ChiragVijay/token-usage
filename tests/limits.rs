@@ -7,11 +7,8 @@ use token_usage::providers::{antigravity, kiro, live, opencode};
 #[test]
 fn claude_weekly_caps_for_one_model_are_shown_once() {
     let limits = live::claude_limits(&json!({
-        "five_hour": null,
-        "seven_day": {"utilization": 40, "resets_at": "2026-12-28T00:00:00Z"},
-        "seven_day_opus": {"utilization": 55, "resets_at": "2026-12-28T00:00:00Z"},
         "limits": [
-            {"kind": "session", "percent": 10},
+            {"kind": "session", "percent": 10, "resets_at": null},
             {"kind": "weekly_all", "percent": 40, "resets_at": "2026-12-28T00:00:00Z"},
             {"kind": "weekly_scoped", "percent": 72, "resets_at": "2026-12-28T00:00:00Z",
                 "scope": {"model": {"display_name": "Fable"}}},
@@ -27,30 +24,24 @@ fn claude_weekly_caps_for_one_model_are_shown_once() {
     assert_eq!(
         rows,
         [
+            ("5-hour session", 10.),
             ("Weekly", 40.),
-            (format!("Weekly{sep}Opus").as_str(), 55.),
-            (format!("Weekly{sep}Fable").as_str(), 72.)
+            (format!("Weekly{sep}Fable").as_str(), 72.),
+            (format!("Weekly{sep}Opus").as_str(), 55.)
         ]
     );
     assert!(limits[2].resets_at.is_some());
 }
 
 #[test]
-fn chatgpt_resets_can_be_given_as_a_wait_and_zero_is_no_reset() {
-    let window = |extra: serde_json::Value| {
-        let mut data = json!({"used_percent": 30, "limit_window_seconds": 604800});
-        data.as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        live::codex_limits(&json!({"rate_limit": {"primary_window": data}})).remove(0)
-    };
-    let reset = window(json!({"reset_after_seconds": 3600}))
-        .resets_at
-        .unwrap();
-    let wait = (reset - chrono::Utc::now()).num_seconds();
-    assert!((3590..=3600).contains(&wait), "{wait}");
-    assert_eq!(window(json!({"reset_at": 0})).resets_at, None);
-    assert_eq!(window(json!({})).resets_at, None);
+fn a_chatgpt_reset_of_zero_is_no_reset() {
+    let limits = live::codex_limits(&json!({"rateLimits": {
+        "primary": {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": 0},
+        "secondary": null
+    }}));
+    assert_eq!(limits.len(), 1);
+    assert_eq!(limits[0].label, "Weekly");
+    assert_eq!(limits[0].resets_at, None);
 }
 
 #[test]
@@ -111,69 +102,56 @@ fn kiro_bonuses_without_a_status_end_on_their_date() {
     assert_eq!(limits[1].resets_at.unwrap().timestamp(), 1_799_000_000);
 }
 
-fn console(expires: i64, server: &str) -> (TempDir, Connection) {
+#[test]
+fn only_a_go_key_is_sent_to_opencode() {
     let dir = TempDir::new().unwrap();
     let db = Connection::open(dir.path().join("opencode.db")).unwrap();
     db.execute_batch("CREATE TABLE credential(id TEXT,integration_id TEXT,active INTEGER,time_created INTEGER,time_updated INTEGER,value TEXT)").unwrap();
-    db.execute(
-        "INSERT INTO credential VALUES('console','opencode',1,1,1,?1)",
-        [
-            json!({"type":"oauth","access":"console-token","refresh":"r","expires":expires,
-                "metadata":{"server":server,"orgID":"org_1"}})
-            .to_string(),
-        ],
-    )
-    .unwrap();
-    (dir, db)
-}
-
-#[test]
-fn opencode_console_sign_in_reads_the_workspaces_go_plan() {
-    let now = chrono::DateTime::from_timestamp(1_798_000_000, 0).unwrap();
-    let later = 1_798_000_100_000;
-    let (dir, db) = console(later, "https://opencode.ai/console");
+    let add = |name: &str, value: serde_json::Value| {
+        db.execute(
+            "INSERT INTO credential VALUES(?1,?1,1,1,1,?2)",
+            [name, &value.to_string()],
+        )
+        .unwrap();
+    };
+    // OpenCode offers its usage address for Go keys, not for its own sign-in.
+    add(
+        "opencode",
+        json!({"type":"oauth","access":"console-token","metadata":{"orgID":"org_1"}}),
+    );
     let homes = [dir.path().to_path_buf()];
-    let login = opencode::go_login(&homes, now).unwrap().unwrap();
-    assert_eq!(login.token, "console-token");
-    assert_eq!(login.workspace.as_deref(), Some("org_1"));
-    assert!(!login.expired);
-    // A Go key is the more specific login.
-    db.execute(
-        "INSERT INTO credential VALUES('key','opencode-go',1,1,1,?1)",
-        [json!({"type":"key","key":"go-key"}).to_string()],
-    )
-    .unwrap();
-    let login = opencode::go_login(&homes, now).unwrap().unwrap();
-    assert_eq!(login.token, "go-key");
-    assert_eq!(login.workspace, None);
-
-    let (dir, _db) = console(1_797_000_000_000, "https://console.opencode.ai");
-    let login = opencode::go_login(&[dir.path().into()], now).unwrap();
-    assert!(login.unwrap().expired);
-
-    for server in [
-        "https://opencode.ai.evil.example",
-        "http://opencode.ai",
-        "https://company.example",
-    ] {
-        let (dir, _db) = console(later, server);
-        assert!(
-            opencode::go_login(&[dir.path().into()], now)
-                .unwrap()
-                .is_none(),
-            "{server}"
-        );
-    }
+    assert_eq!(opencode::go_key(&homes).unwrap(), None);
+    add("opencode-go", json!({"type":"key","key":"go-key"}));
+    assert_eq!(opencode::go_key(&homes).unwrap().as_deref(), Some("go-key"));
 }
 
 #[test]
-fn opencode_plan_names_follow_the_console() {
-    for (product, name) in [
-        ("go", Some("Go")),
-        ("go-plus", Some("Go Plus")),
-        ("go-teams", Some("Go Teams")),
-        ("other", None),
+fn kiros_own_report_reads_as_credits() {
+    let now = chrono::DateTime::from_timestamp(1_798_200_000, 0).unwrap();
+    // Dec 25, 2026. The frame, colors and short dates come from older versions.
+    let framed = "\u{1b}[1m┃            | KIRO FREE      ┃\u{1b}[0m\n┃ Monthly credits: ┃\n┃ ████ 25% (resets on 01/01) ┃\n┃ (12.50 of 50 covered in plan) ┃\n┃ Bonus credits: ┃\n┃ 1.5/100 credits used, expires in 88 days ┃\n";
+    let current = "Estimated Usage | resets on 2027-01-01 | KIRO POWER\nBonus credits\nlaunch2026: 2,505.18/4,000 credits used, expires in 26 days\nCredits (1,234.5 of 10,000 covered in plan), 12.3%\n";
+    for (text, plan, used, limit, bonus) in [
+        (framed, "KIRO FREE", 12.5, 50., 100.),
+        (current, "KIRO POWER", 1234.5, 10000., 4000.),
     ] {
-        assert_eq!(opencode::plan(&json!({"product": product})), name);
+        let data = kiro::report(text, now).unwrap();
+        assert_eq!(data.plan.as_deref(), Some(plan));
+        let credits = data.limits[0].credits.as_ref().unwrap();
+        assert_eq!((credits.used, credits.limit), (used, limit));
+        assert_eq!(
+            data.limits[0].resets_at.unwrap().to_rfc3339(),
+            "2027-01-01T00:00:00+00:00"
+        );
+        assert_eq!(data.limits[0].duration_minutes, Some(31 * 1440));
+        assert_eq!(data.limits[1].label, "Bonus credits");
+        assert_eq!(data.limits[1].credits.as_ref().unwrap().limit, bonus);
+        assert!(data.limits[1].resets_at.unwrap() > now);
     }
+    // A company that shares its credits sets no limit of one's own.
+    let shared = kiro::report("KIRO POWER | x\nCredits (0.22 used)\n", now).unwrap();
+    assert!(shared.limits.is_empty());
+    // Some versions leave the numbers out, and a model's answer has none.
+    assert!(kiro::report("Plan: KIRO POWER | 1 usage breakdowns", now).is_none());
+    assert!(kiro::report("I can't look up your usage from here.", now).is_none());
 }

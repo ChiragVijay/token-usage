@@ -6,23 +6,31 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Where Windows keeps its own programs, wherever PATH points.
+#[cfg(windows)]
+pub(super) fn system_folder() -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut directory = [0_u16; 260];
+    // SAFETY: the buffer is writable for the size passed to the Windows API.
+    let length =
+        unsafe { GetSystemDirectoryW(directory.as_mut_ptr(), directory.len() as u32) } as usize;
+    if length == 0 || length >= directory.len() {
+        return None;
+    }
+    String::from_utf16(&directory[..length])
+        .ok()
+        .map(std::path::PathBuf::from)
+}
+
 // Capture bounded output without logging command lines, which carry a CSRF token.
 fn output(program: &str, args: &[&str]) -> Option<String> {
     // Never resolve process-inspection utilities from an untrusted working directory or PATH.
     #[cfg(windows)]
     let mut command = {
-        use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
         if program != "powershell.exe" {
             return None;
         }
-        let mut directory = [0_u16; 260];
-        // SAFETY: the buffer is writable for the size passed to the Windows API.
-        let length =
-            unsafe { GetSystemDirectoryW(directory.as_mut_ptr(), directory.len() as u32) } as usize;
-        if length == 0 || length >= directory.len() {
-            return None;
-        }
-        let system = std::path::PathBuf::from(String::from_utf16(&directory[..length]).ok()?);
+        let system = system_folder()?;
         Command::new(system.join("WindowsPowerShell/v1.0/powershell.exe"))
     };
     #[cfg(not(windows))]

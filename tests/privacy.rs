@@ -114,10 +114,11 @@ fn offline_cli_does_not_fetch_missing_or_stale_prices() {
     );
 }
 
-/// Google's Antigravity terms keep its sign-in for its own software. Neither the
-/// sign-in nor Google's own client identity may come back into the app.
+/// These companies keep their sign-ins for their own software, so their own tools
+/// are asked instead. No sign-in, private address or borrowed client identity of
+/// theirs may come back into the app.
 #[test]
-fn antigravitys_google_sign_in_is_never_used() {
+fn sign_ins_kept_for_a_companys_own_software_are_never_used() {
     let mut folders = vec![std::path::PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/src"
@@ -141,6 +142,17 @@ fn antigravitys_google_sign_in_is_never_used() {
                 "GOCSPX",
                 "antigravityUnifiedStateSync",
                 "antigravity-oauth-token",
+                "api.anthropic.com",
+                "claudeAiOauth",
+                "Claude Code-credentials",
+                "chatgpt.com/backend-api",
+                "Codex Auth",
+                "/tokens/access_token",
+                "AmazonQ-For-CLI",
+                "amazonaws.com",
+                "kirocli:",
+                "auth.desktop.kiro.dev",
+                "opencode.ai/console",
             ] {
                 assert!(!source.contains(banned), "{banned} in {}", path.display());
             }

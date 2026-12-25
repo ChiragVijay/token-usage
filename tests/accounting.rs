@@ -328,11 +328,11 @@ fn codex_multibucket_prefers_main_allowance_and_real_duration() {
 #[test]
 fn provider_quota_percentages_and_epoch_units_are_normalized() {
     let codex = live::codex_limits(
-        &json!({"rate_limit":{"primary_window":{"used_percent":30,"limit_window_seconds":18000,"reset_at":1791000000}}}),
+        &json!({"rateLimits":{"primary":{"usedPercent":30,"windowDurationMins":300,"resetsAt":1791000000}}}),
     );
     assert_eq!(codex[0].duration_minutes, Some(300));
     let claude = live::claude_limits(
-        &json!({"five_hour":{"utilization":67,"resets_at":"2026-10-03T00:00:00Z"}}),
+        &json!({"limits":[{"kind":"session","percent":67,"resets_at":"2026-10-03T00:00:00Z"}]}),
     );
     assert_eq!(claude[0].remaining(), 33.0);
     let cursor = live::cursor_limits(

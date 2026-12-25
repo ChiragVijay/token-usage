@@ -22,16 +22,29 @@ Mac builds are not notarized. If macOS blocks the download or app, open **System
 
 ## Connect your tools
 
-Sign in through your provider’s app or CLI, then open Token Usage. It detects existing logins and local history. Use **Settings** to add folders or import a Cursor CSV.
+Sign in through your provider’s app or CLI, then open Token Usage. It finds the tools you use and their local history. Use **Settings** to add folders or import a Cursor CSV.
 
 - See what is left of each tool's limit, when it runs out at your pace, and when it resets.
 - Switch the same view to cost or tokens, by tool, model, project, and day.
 - Search activity, filter results, and export CSV.
 - Switch between light and dark themes, hide figures with display privacy, or check usage from the tray.
 
-Provider data varies. Kiro reports credits separately from tokens and dollars. OpenCode live account checks still need validation.
+Provider data varies. Kiro reports credits separately from tokens and dollars.
 
-Antigravity limits come from the Antigravity app or `agy` running on this computer. Google's terms keep its sign-in for its own software, so Token Usage never reads that sign-in; while Antigravity is closed, the last reading is kept.
+### How limits are read
+
+Token Usage asks each provider's own tool for your limits where the provider offers a way to do that, so that tool keeps its own sign-in.
+
+| Provider | Where limits come from |
+| --- | --- |
+| Claude Code | Its `/usage` report, through the `claude` command (2.1.317 or later) |
+| ChatGPT / Codex | The Codex app server, through the `codex` command or the copy inside OpenAI's Mac apps |
+| Kiro | The `/usage` report of `kiro-cli`, at most every 15 minutes because each one leaves an empty chat in Kiro. Without the command, the credits the Kiro app last showed |
+| Antigravity | The `agy` command, else the Antigravity app while it is open |
+| OpenCode Go | OpenCode's documented usage address, with your Go key |
+| Cursor | Cursor's account services, with your saved Cursor sign-in. Cursor offers no documented way to do this on personal plans; importing its CSV export is the alternative |
+
+None of these asks a model or uses up your allowance. Local history is read from files on this computer.
 
 Cursor supports the shared weekly allowance on new plans and the monthly Cursor Models / Other Models pools on legacy plans. Reset times and plan names come from Cursor's account APIs. Third-party models on new plans are paid usage, not a separate included allowance. Cursor-reported event costs take priority over estimates; built-in Composer 2.5 and Grok 4.5–4.7 rates cover missing reported costs, including Fast variants.
 
@@ -43,7 +56,7 @@ Encrypted Cursor desktop credentials are supported on Windows under the same Win
 
 ## Privacy and costs
 
-History and settings stay local. No telemetry; prompts and conversations are never uploaded. Existing credentials are used to check accounts, and provider stores are read-only.
+History and settings stay local. No telemetry; prompts and conversations are never uploaded. The only saved sign-ins this app uses to check an account are Cursor's and your OpenCode Go key, each sent only to the company it belongs to. This app never writes to a provider's files; the providers' own tools may update theirs when asked for limits.
 
 Costs use provider-reported amounts when available, otherwise public API-rate estimates. Estimates price each request the way the API would, including one-hour cache writes, long prompts and faster processing. They exclude subscription fees and are **not your subscription bill**. Unknown prices display **-**.
 

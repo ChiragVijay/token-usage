@@ -63,6 +63,29 @@ pub fn summary(body: &Value) -> Option<Vec<LimitWindow>> {
     )
 }
 
+/// The same allowances as `agy` prints them, which names each field differently.
+pub fn command(output: &Value) -> Option<Vec<LimitWindow>> {
+    if output["status"] != "SUCCESS" {
+        return None;
+    }
+    let buckets = output
+        .pointer("/command/data/groups")?
+        .as_array()?
+        .iter()
+        .filter_map(|group| group["buckets"].as_array())
+        .flatten()
+        .map(|bucket| {
+            json!({
+                "bucketId": bucket["id"],
+                "disabled": bucket["disabled"],
+                "remainingFraction": bucket["remaining_fraction"],
+                "resetTime": bucket["reset_time"],
+            })
+        })
+        .collect::<Vec<_>>();
+    summary(&json!({"groups": [{"buckets": buckets}]}))
+}
+
 pub fn legacy(body: &Value) -> Vec<LimitWindow> {
     let mut configs = vec![];
     if let Some(models) = body["models"].as_object() {

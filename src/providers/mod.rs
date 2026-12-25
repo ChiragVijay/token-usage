@@ -1,5 +1,4 @@
 pub mod antigravity;
-mod auth;
 mod claude;
 mod codex;
 mod cursor;
@@ -13,6 +12,7 @@ pub mod opencode;
 mod process;
 mod proto;
 mod scan;
+mod tool;
 
 use crate::{
     config::Config,
@@ -170,7 +170,7 @@ pub fn collect_with(
     }
 
     enum Event {
-        Accounts(Provider, Option<String>, Result<live::LiveData, String>),
+        Accounts(Provider, Option<String>, Result<live::LiveData>),
         History(Provider, LocalScan),
     }
     let (sender, receiver) = mpsc::channel();
@@ -180,29 +180,19 @@ pub fn collect_with(
             continue;
         }
         let directories = homes(provider, config);
-        let mut account_homes = directories.clone();
-        if provider == Provider::Codex {
-            account_homes.extend(homes(Provider::OpenCode, config));
-        }
         let check_account = config.online
             && (snapshot.providers[provider.index()].detected
                 || snapshot.providers[provider.index()].connected
                 || snapshot.providers[provider.index()].checked_at.is_some()
-                || (provider == Provider::Codex
-                    && account_homes.iter().any(|home| {
-                        home.join("opencode.db").is_file()
-                            || home.join("opencode-next.db").is_file()
-                    }))
                 || !discovery::detect(provider, &directories, &environment).is_empty());
         if check_account {
             pending += 1;
             let sender = sender.clone();
-            let directories = account_homes;
+            let directories = directories.clone();
             let history = provider == Provider::Cursor && config.cursor_imports.is_empty();
             thread::spawn(move || {
                 let fingerprint = live::fingerprint(provider, &directories).ok().flatten();
-                let result =
-                    live::fetch(provider, &directories, history).map_err(|e| e.to_string());
+                let result = live::fetch(provider, &directories, history);
                 let _ = sender.send(Event::Accounts(provider, fingerprint, result));
             });
         }
@@ -241,8 +231,13 @@ pub fn collect_with(
         match event {
             Event::Accounts(provider, fingerprint, result) => {
                 let status = &mut snapshot.providers[provider.index()];
-                if matches!(provider, Provider::Kiro | Provider::OpenCode)
-                    && (fingerprint.is_none() || status.account_fingerprint != fingerprint)
+                // Limits kept from an earlier account are never shown for another.
+                let left = result
+                    .as_ref()
+                    .is_err_and(|error| error.is::<tool::SignedOut>());
+                if left
+                    || (provider == Provider::OpenCode
+                        && (fingerprint.is_none() || status.account_fingerprint != fingerprint))
                 {
                     status.limits.clear();
                     status.plan = None;
@@ -253,8 +248,9 @@ pub fn collect_with(
                     Ok(data) => {
                         status.limits = data.limits;
                         status.plan = data.plan;
-                        status.checked_at = Some(Utc::now());
-                        status.stale = false;
+                        let checked_at = data.checked_at.unwrap_or_else(Utc::now);
+                        status.checked_at = Some(checked_at);
+                        status.stale = Utc::now() - checked_at > chrono::Duration::minutes(30);
                         status.connected = true;
                         live_error[provider.index()] = None;
                         if let Some(error) = data.history_error {
@@ -267,7 +263,7 @@ pub fn collect_with(
                         }
                     }
                     Err(error) => {
-                        live_error[provider.index()] = Some(error);
+                        live_error[provider.index()] = Some(error.to_string());
                         status.stale = true;
                     }
                 }
@@ -360,7 +356,9 @@ fn describe(
     if !history {
         return;
     }
-    status.detail = if status.sources > 0 {
+    status.detail = if status.provider == Provider::Kiro && status.checked_at.is_some() {
+        "Credits as Kiro last showed them".into()
+    } else if status.sources > 0 {
         if status.provider == Provider::Cursor && !online {
             "Cached Cursor account history".into()
         } else {
