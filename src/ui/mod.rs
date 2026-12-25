@@ -1,8 +1,10 @@
 mod activity;
 mod charts;
+mod columns;
 mod controls;
 mod derived;
 mod layout;
+mod outlook;
 mod pocket;
 mod settings;
 mod table;
@@ -74,6 +76,9 @@ enum UiAction {
     Quit,
     Mode(Mode),
     Group(Group),
+    /// Opens a band in place, or closes it.
+    Open(Provider),
+    PocketMode(Mode),
     /// The one control on an on row. Sets a folder, sets a Cursor CSV, or clears that hint.
     ConnectionHint(Provider),
     Interval(u64),
@@ -132,16 +137,24 @@ pub struct Dashboard {
     saver: Sender<Config>,
     page: Page,
     period: Period,
+    /// The tool Activity is narrowed to.
     provider: Option<Provider>,
     mode: Mode,
     group: Group,
+    /// The band that is open.
+    open: Option<Provider>,
+    /// Models and projects past the first few are listed too.
+    all_rows: bool,
+    /// Tab was the last way the window was used, so the focused control shows a ring.
+    keyboard: bool,
+    pocket_mode: Mode,
     /// Hovered chart and bar index, for dimming the other bars.
     hovered: Option<(&'static str, usize)>,
-    /// Where the area chart was last painted, so a mouse position maps to a day.
+    /// Where the chart was last painted, so a mouse position maps to a day.
     plot_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The main window's last saved position.
     placement: Option<token_usage::config::Placement>,
-    /// The account under the pointer in a list; charts dim the others.
+    /// The tool under the pointer in a list; the chart dims the others.
     spotlight: Option<Provider>,
     refreshing: bool,
     pending_refresh: bool,
@@ -249,10 +262,18 @@ impl Dashboard {
         });
         let activity_query = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Search models, accounts or projects")
+                .placeholder("Search models, tools or projects")
                 .clean_on_escape()
         });
         let input_subscriptions = vec![
+            // The component library moves the focus on Tab itself, so the key is
+            // only watched here.
+            cx.observe_keystrokes(|view, event, _, cx| {
+                if event.keystroke.key == "tab" && !view.keyboard {
+                    view.keyboard = true;
+                    cx.notify();
+                }
+            }),
             // The input paints the keystroke itself. Filtering starts in the
             // background at once and replaces any search still running.
             cx.subscribe(&activity_query, |view, _, event: &InputEvent, cx| {
@@ -277,7 +298,11 @@ impl Dashboard {
             period: Period::Month,
             provider: None,
             mode: Mode::Limits,
-            group: Group::Model,
+            group: Group::Tool,
+            open: None,
+            all_rows: false,
+            keyboard: false,
+            pocket_mode: Mode::Limits,
             hovered: None,
             plot_bounds: Default::default(),
             placement: None,
@@ -363,7 +388,7 @@ impl Dashboard {
         if self.config.privacy {
             analytics::hidden_value().into()
         } else {
-            format!("${value:.2}")
+            views::dollars(value)
         }
     }
     fn number(&self, value: u64) -> String {
@@ -892,7 +917,7 @@ impl Dashboard {
                 "{}\n{} runs out {}",
                 tray::TOOLTIP,
                 provider.account_name(),
-                usage::when(at)
+                outlook::about(at, self.now)
             ),
             _ => tray::TOOLTIP.to_string(),
         };
@@ -1037,8 +1062,19 @@ impl Dashboard {
                 self.mode = mode;
                 self.page = Page::Usage;
                 self.hovered = None;
+                self.spotlight = None;
+                self.open = None;
             }
-            UiAction::Group(group) => self.group = group,
+            UiAction::Group(group) => {
+                self.group = group;
+                self.spotlight = None;
+                self.open = None;
+                self.all_rows = false;
+            }
+            UiAction::Open(provider) => {
+                self.open = (self.open != Some(provider)).then_some(provider);
+            }
+            UiAction::PocketMode(mode) => self.pocket_mode = mode,
             UiAction::ConnectionHint(provider) => {
                 let hint = self.connection_choices().get(provider).hint.clone();
                 if hint.is_some() {
@@ -1178,6 +1214,10 @@ impl Render for Dashboard {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, _, window, cx| {
+                    if view.keyboard {
+                        view.keyboard = false;
+                        cx.notify();
+                    }
                     if !view.focus.contains_focused(window, cx) {
                         window.focus(&view.focus);
                     }
@@ -1211,4 +1251,10 @@ impl Render for Dashboard {
 }
 pub fn assets() -> Assets {
     Assets
+}
+/// Without the app's font the system one is used, which only looks different.
+pub fn load_fonts(cx: &App) {
+    if let Err(error) = cx.text_system().add_fonts(theme::fonts()) {
+        eprintln!("The app font could not be loaded: {error}");
+    }
 }

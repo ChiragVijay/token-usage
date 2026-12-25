@@ -19,6 +19,7 @@ fn main() {
         .with_assets(ui::assets())
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
+            ui::load_fonts(cx);
             cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
             cx.bind_keys([gpui::KeyBinding::new("secondary-q", Quit, None)]);
             #[cfg(target_os = "macos")]

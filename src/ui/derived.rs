@@ -34,6 +34,8 @@ pub struct ActivityResult {
     pub indices: Vec<usize>,
     /// Events in the period before search and cost filters.
     pub total: usize,
+    /// What the matching events cost, reported or estimated.
+    pub cost: f64,
 }
 impl ActivityResult {
     pub fn records(&self) -> impl Iterator<Item = &token_usage::model::UsageRecord> {
@@ -67,8 +69,12 @@ impl<K: PartialEq, V> Slot<K, V> {
 
 #[derive(Default)]
 pub struct Derived {
+    /// The chosen range.
     pub overview: Slot<Scope, Analysis>,
-    pub scoped: Slot<Scope, Analysis>,
+    /// The last 30 days, under the limits.
+    pub month: Slot<Scope, Analysis>,
+    /// Today, for the limits page and the quick view.
+    pub today: Slot<Scope, Analysis>,
     pub insights: Slot<Scope, Insights>,
     pub activity: Slot<ActivityKey, ActivityResult>,
 }
@@ -163,7 +169,6 @@ impl Dashboard {
         &mut self,
         slot: fn(&mut Derived) -> &mut Slot<Scope, Analysis>,
         scope: Scope,
-        on_ready: Option<fn(&mut Self)>,
         cx: &mut Context<Self>,
     ) {
         let (data, config, now) = (self.live.clone(), self.listed_config(), self.now);
@@ -172,37 +177,36 @@ impl Dashboard {
             slot,
             scope,
             move || analytics::analyze(&data, &config, period, provider, now),
-            on_ready,
+            None,
             cx,
         );
     }
 
     /// Requests whatever the visible page needs. Cheap when nothing changed.
     pub(super) fn ensure_derived(&mut self, cx: &mut Context<Self>) {
+        let today = self.scope(Period::Today, None);
         if self.pocket.is_some() {
-            let all = self.scope(self.period, None);
-            self.schedule_analysis(|d| &mut d.overview, all, None, cx);
+            self.schedule_analysis(|d| &mut d.today, today.clone(), cx);
         }
         match self.page {
+            Page::Usage if self.mode == usage::Mode::Limits => {
+                let month = self.scope(Period::Month, None);
+                self.schedule_analysis(|d| &mut d.month, month, cx);
+                self.schedule_analysis(|d| &mut d.today, today, cx);
+            }
             Page::Usage => {
-                // The tabs and the account list always need every account.
-                let all = self.scope(self.period, None);
-                self.schedule_analysis(|d| &mut d.overview, all, None, cx);
-                let scope = self.scope(self.period, self.provider);
-                if self.provider.is_some() {
-                    self.schedule_analysis(|d| &mut d.scoped, scope.clone(), None, cx);
-                }
-                if self.mode != usage::Mode::Limits && self.group == usage::Group::Project {
-                    let (data, config, now) = (self.live.clone(), self.listed_config(), self.now);
-                    let (period, provider) = (scope.period, scope.provider);
-                    self.schedule(
-                        |d| &mut d.insights,
-                        scope,
-                        move || analytics::insights(&data, &config, period, provider, now),
-                        None,
-                        cx,
-                    );
-                }
+                let scope = self.scope(self.period, None);
+                self.schedule_analysis(|d| &mut d.overview, scope.clone(), cx);
+                // Projects, and what an open band says about them.
+                let (data, config, now) = (self.live.clone(), self.listed_config(), self.now);
+                let period = scope.period;
+                self.schedule(
+                    |d| &mut d.insights,
+                    scope,
+                    move || analytics::insights(&data, &config, period, None, now),
+                    None,
+                    cx,
+                );
             }
             Page::Activity => self.ensure_activity(cx),
             Page::Settings => self.schedule_connections_open(cx),
@@ -250,7 +254,13 @@ impl Dashboard {
                     })
                     .collect::<Vec<_>>();
                 job.sort.activity_indexed(&mut matched);
+                let cost = matched
+                    .iter()
+                    .filter_map(|(_, record)| analytics::record_cost(record))
+                    .map(|(cost, _)| cost)
+                    .sum();
                 ActivityResult {
+                    cost,
                     indices: matched.into_iter().map(|(index, _)| index).collect(),
                     snapshot: data,
                     total,

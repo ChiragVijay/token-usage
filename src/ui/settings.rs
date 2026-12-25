@@ -50,7 +50,11 @@ impl Dashboard {
                 .split(token_usage::analytics::separator())
                 .filter(|part| !(needs_sign_in && part.to_lowercase().contains("sign")))
                 .collect::<Vec<_>>();
-            (!kept.is_empty()).then(|| kept.join(token_usage::analytics::separator()))
+            (!kept.is_empty()).then(|| {
+                kept.join(", ")
+                    .replace(", Cached", ", cached")
+                    .replace(", Live", ", live")
+            })
         });
         let (dot, state) = match status {
             _ if !on => (theme.faint, "Off".to_string()),
@@ -80,6 +84,10 @@ impl Dashboard {
             ),
             _ => (theme.faint, "Not found on this computer".to_string()),
         };
+        let state = match summary {
+            Some(summary) if on => format!("{state}. {summary}"),
+            _ => state,
+        };
         let action = if hint.is_some() {
             "Remove"
         } else if provider == Provider::Cursor {
@@ -89,16 +97,15 @@ impl Dashboard {
         };
         div()
             .when(divider, |row| {
-                row.border_t_1().border_color(rgb(theme.line))
+                row.border_t_1().border_color(rgb(theme.grid))
             })
-            .px(px(SPACE_M))
             .py(px(SPACE_S))
             .flex()
-            .items_start()
-            .gap(px(SPACE_S))
+            .items_center()
+            .gap(px(14.))
             .child(
                 div()
-                    .size(px(30.))
+                    .size(px(32.))
                     .flex_shrink_0()
                     .rounded(px(8.))
                     .bg(rgb(tint(provider, dark)))
@@ -136,75 +143,43 @@ impl Dashboard {
                             )
                             .child(div().truncate().child(state)),
                     )
-                    .when(on, |column| {
-                        column
-                            .when_some(summary, |column, summary| {
-                                column.child(caption(summary, theme).truncate())
-                            })
-                            .child(
-                                div()
-                                    .pt(px(SPACE_2XS))
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .children(labels.iter().map(|text| {
-                                        div()
-                                            .max_w_full()
-                                            .min_w_0()
-                                            .h(px(24.))
-                                            .px(px(SPACE_XS))
-                                            .rounded(px(6.))
-                                            .bg(rgb(theme.wash))
-                                            .flex()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .font_family(mono_font())
-                                                    .text_size(px(TYPE_CAPTION - 1.))
-                                                    .text_color(rgb(theme.muted))
-                                                    .child(text.clone()),
-                                            )
-                                    }))
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "hint-{}",
-                                                provider.key()
-                                            )))
-                                            .h(px(24.))
-                                            .px(px(SPACE_XS))
-                                            .rounded(px(6.))
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .text_size(px(TYPE_CAPTION))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(theme.focus))
-                                            .hover(|s| s.bg(rgb(theme.wash)))
-                                            .on_click(cx.listener(move |view, _, window, cx| {
-                                                view.perform(
-                                                    UiAction::ConnectionHint(provider),
-                                                    window,
-                                                    cx,
-                                                )
-                                            }))
-                                            .child(action),
-                                    ),
-                            )
+                    .when(on && !labels.is_empty(), |column| {
+                        column.child(
+                            div()
+                                .truncate()
+                                .font_family(mono_font())
+                                .text_size(px(TYPE_CAPTION - 1.))
+                                .text_color(rgb(theme.faint))
+                                .child(labels.join(", ")),
+                        )
                     }),
             )
-            .child(div().h(px(30.)).flex().items_center().child(self.toggle(
-                &format!("include-{}", provider.key()),
-                on,
-                move |view, on, _, cx| {
-                    // Turning on an account this computer did not find keeps it listed.
-                    view.config.show_hidden[provider.index()] = on && !detected;
-                    view.set_connection(provider, on, cx)
-                },
-                cx,
-            )))
+            .when(on, |row| {
+                row.child(self.button(
+                    format!("hint-{}", provider.key()),
+                    action,
+                    None,
+                    false,
+                    UiAction::ConnectionHint(provider),
+                    cx,
+                ))
+            })
+            .child(
+                div()
+                    .h(px(CONTROL_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .child(self.toggle(
+                        &format!("include-{}", provider.key()),
+                        on,
+                        move |view, on, _, cx| {
+                            // Turning on an account this computer did not find keeps it listed.
+                            view.config.show_hidden[provider.index()] = on && !detected;
+                            view.set_connection(provider, on, cx)
+                        },
+                        cx,
+                    )),
+            )
     }
     pub(super) fn toggle(
         &self,
@@ -219,14 +194,14 @@ impl Dashboard {
         let (track, knob) = if on {
             (theme.focus, 0xffffff)
         } else {
-            (theme.track, 0xffffff)
+            (theme.off, 0xffffff)
         };
         div()
             .id(SharedString::from(id.to_owned()))
             .focusable()
             .tab_index(0)
-            .w(px(36.))
-            .h(px(20.))
+            .w(px(44.))
+            .h(px(26.))
             .flex_shrink_0()
             .rounded_full()
             .cursor_pointer()
@@ -237,7 +212,9 @@ impl Dashboard {
             .border_color(rgb(track))
             .bg(rgb(track))
             .when(on, |track| track.justify_end())
-            .focus(move |style| style.border_color(rgb(theme.focus)))
+            .when(self.keyboard, |track| {
+                track.focus(move |style| style.border_color(rgb(theme.ink)))
+            })
             .on_click(cx.listener(move |view, _, window, cx| {
                 change(view, !on, window, cx);
                 cx.stop_propagation();
@@ -248,13 +225,13 @@ impl Dashboard {
                     cx.stop_propagation();
                 }
             }))
-            .child(div().size(px(14.)).rounded_full().bg(rgb(knob)))
+            .child(div().size(px(20.)).rounded_full().bg(rgb(knob)))
     }
 
     // ----- Settings -------------------------------------------------------
 
-    /// Settings: accounts first, then how the app looks, refreshes, sits in
-    /// the tray and updates. Each group is one card of rows.
+    /// Settings: tools first, then how the app looks, refreshes, sits in
+    /// the tray and updates. Each group has its name beside its rows.
     pub(super) fn settings(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
         let theme = self.theme();
         let narrow = width < 700.;
@@ -287,42 +264,58 @@ impl Dashboard {
             .collect::<Vec<_>>();
         let section = |heading: &'static str, note: Option<&'static str>, card: Div| {
             div()
+                .pt(px(22.))
+                .border_t_1()
+                .border_color(rgb(theme.line))
                 .flex()
-                .flex_col()
-                .gap(px(SPACE_XS))
+                .when(narrow, |section| section.flex_col().gap(px(SPACE_2XS)))
+                .when(!narrow, |section| section.items_start().gap(px(48.)))
                 .child(
                     div()
-                        .px(px(SPACE_2XS))
-                        .text_size(px(TYPE_BODY - 1.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme.ink))
-                        .child(heading),
+                        .when(!narrow, |words| {
+                            words.w(px(240.)).flex_shrink_0().pt(px(SPACE_S))
+                        })
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(TYPE_TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(heading),
+                        )
+                        .when_some(note, |words, note| {
+                            words.child(label(note, theme).line_height(relative(1.45)))
+                        }),
                 )
-                .child(card)
-                .when_some(note, |section, note| {
-                    section.child(div().px(px(SPACE_2XS)).child(caption(note, theme)))
-                })
+                .child(card.when(!narrow, |card| card.flex_1().min_w_0()))
         };
         let content = layout::content_width(width, height);
         div()
-            .w(px(content.min(760.)))
+            .w(px(content.min(1080.)))
             .flex_shrink_0()
             .pt(px(SPACE_XS))
             .pb(px(SPACE_XL))
             .flex()
             .flex_col()
-            .gap(px(SPACE_L + 4.))
+            .gap(px(SPACE_L))
+            .child(
+                div()
+                    .text_size(px(28.))
+                    .line_height(relative(1.2))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Settings"),
+            )
             .child(section(
-                "Accounts",
-                Some("Turn an account off to leave it out of every total. Folders and imports add history the app did not find on its own."),
+                "Tools",
+                Some("Turn one off to leave it out of every total. Folders and imports add history the app did not find on its own."),
                 self.connections(cx),
             ))
             .child(section(
-                "Appearance",
-                None,
+                "Look",
+                Some("How the app appears on this computer."),
                 self.card()
                     .child(self.setting_row(
-                        ("theme", 0x5e5ce6),
                         "Theme",
                         "",
                         false,
@@ -331,13 +324,12 @@ impl Dashboard {
                             vec![(false, "Light"), (true, "Dark")],
                             self.config.dark,
                             |dark| if dark { UiAction::SetDark(true) } else { UiAction::SetDark(false) },
-                            true,
+                            28.,
                             cx,
                         )
                         .into_any_element(),
                     ))
                     .child(self.setting_row(
-                        ("privacy", 0x8e8e93),
                         "Privacy mode",
                         "Hide amounts, tokens, project names and paths on screen. Exports keep real values.",
                         true,
@@ -351,12 +343,11 @@ impl Dashboard {
                     )),
             ))
             .child(section(
-                "Refresh and data",
-                Some("Costs are what providers report, or estimates at public API rates. They are not your subscription bill."),
+                "Refresh",
+                Some("Costs are what providers report, or estimates at public API rates. They are not your bill."),
                 self.card()
                     .child(self.setting_row(
-                        ("refresh", 0x30b0c7),
-                        "Refresh every",
+                        "Check every",
                         if narrow { "" } else { "Checks limits and reads new history in the background" },
                         false,
                         self.pills(
@@ -364,13 +355,12 @@ impl Dashboard {
                             intervals,
                             self.config.refresh_seconds,
                             UiAction::Interval,
-                            true,
+                            28.,
                             cx,
                         )
                         .into_any_element(),
                     ))
                     .child(self.setting_row(
-                        ("network", 0x34c759),
                         "Online checks",
                         "Ask providers for live limits and download model prices. Off keeps everything local.",
                         true,
@@ -385,10 +375,9 @@ impl Dashboard {
             ))
             .child(section(
                 tray_name,
-                None,
+                Some("Limits at a glance, without opening the window."),
                 self.card().child(
                     self.setting_row(
-                        ("tray", 0xff9500),
                         tray_name,
                         self.tray_error.as_deref().unwrap_or(if self.tray.is_some() {
                             "Closing the window keeps Token Usage running here"
@@ -418,7 +407,7 @@ impl Dashboard {
             ))
             .child(section(
                 "About",
-                None,
+                Some("Nothing is installed until you choose to."),
                 self.card().child({
                     let note = if let Some(version) = &self.config.update_delayed {
                         format!("{version} delayed. The next launch asks again.")
@@ -426,7 +415,6 @@ impl Dashboard {
                         "Checks the latest stable release on GitHub".into()
                     };
                     self.setting_row(
-                        ("update", 0x007aff),
                         &format!("Token Usage {}", token_usage::update::current_version()),
                         &note,
                         false,
@@ -443,22 +431,13 @@ impl Dashboard {
                 }),
             ))
     }
-    /// A rounded group of rows.
+    /// A group of rows, divided by hairlines.
     pub(super) fn card(&self) -> Div {
-        let theme = self.theme();
-        div()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .bg(rgb(theme.panel))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
+        div().flex().flex_col()
     }
-    /// A settings row: a colored glyph tile, a name with a line of help, and its control.
+    /// A settings row: a name with a line of help, and its control.
     pub(super) fn setting_row(
         &self,
-        tile: (&'static str, u32),
         name: &str,
         description: &str,
         divider: bool,
@@ -466,31 +445,14 @@ impl Dashboard {
     ) -> Div {
         let theme = self.theme();
         div()
-            .min_h(px(56.))
-            .px(px(SPACE_M))
+            .min_h(px(64.))
             .py(px(SPACE_S))
             .when(divider, |row| {
-                row.border_t_1().border_color(rgb(theme.line))
+                row.border_t_1().border_color(rgb(theme.grid))
             })
             .flex()
             .items_center()
             .gap(px(SPACE_S))
-            .child(
-                div()
-                    .size(px(30.))
-                    .flex_shrink_0()
-                    .rounded(px(8.))
-                    .bg(rgb(tile.1))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        gpui::svg()
-                            .path(tile.0)
-                            .size(px(17.))
-                            .text_color(rgb(0xffffff)),
-                    ),
-            )
             .child(
                 div()
                     .flex_1()

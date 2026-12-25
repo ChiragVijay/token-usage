@@ -46,7 +46,13 @@ pub fn limits(body: &Value) -> Vec<LimitWindow> {
             continue;
         }
         let reset = data.get("resetDate").unwrap_or(&body["nextDateReset"]);
-        if let Some(limit) = credit_window(data, "Monthly credits", reset) {
+        if let Some(mut limit) = credit_window(data, "Monthly credits", reset) {
+            // The plan's credits start over every calendar month, so their pace
+            // can be read. Trial and bonus credits only expire.
+            limit.duration_minutes = limit.resets_at.and_then(|at| {
+                let start = at.checked_sub_months(chrono::Months::new(1))?;
+                u64::try_from((at - start).num_minutes()).ok()
+            });
             limits.push(limit);
         }
         let trial = &data["freeTrialUsage"];

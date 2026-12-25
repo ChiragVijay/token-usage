@@ -420,3 +420,22 @@ fn missing_sources_are_not_created_and_channel_discovery_excludes_wal() {
     fs::write(dir.path().join("opencode-next.db-wal"), b"").unwrap();
     assert_eq!(opencode::databases(&[dir.path().into()]).unwrap().len(), 1);
 }
+
+#[test]
+fn kiro_monthly_credits_have_a_pace_and_trial_credits_only_expire() {
+    let limits = kiro::limits(&json!({
+        "nextDateReset": "2027-03-01T00:00:00Z",
+        "usageBreakdownList": [{
+            "resourceType": "CREDIT", "currentUsage": 880, "usageLimit": 1000,
+            "freeTrialUsage": {
+                "freeTrialStatus": "ACTIVE", "currentUsage": 1, "usageLimit": 50,
+                "expiryDate": "2027-02-10T00:00:00Z"
+            }
+        }]
+    }));
+    // February 2027 has 28 days.
+    assert_eq!(limits[0].label, "Monthly credits");
+    assert_eq!(limits[0].duration_minutes, Some(28 * 1440));
+    assert_eq!(limits[1].label, "Trial credits");
+    assert_eq!(limits[1].duration_minutes, None);
+}

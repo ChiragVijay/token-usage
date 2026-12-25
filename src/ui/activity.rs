@@ -63,6 +63,7 @@ impl Dashboard {
             .flex()
             .flex_col()
             .gap(px(FILTER_GAP))
+            .child(self.activity_title(content_width, cx))
             .child(self.table_filters(Table::Activity, content_width, extras, cx))
             .when_some(detail, |body, record| {
                 body.child(
@@ -145,6 +146,49 @@ impl Dashboard {
                             }),
                     ),
             )
+    }
+    /// "Activity", what it adds up to, and the range it covers.
+    fn activity_title(&self, width: f32, cx: &Context<Self>) -> Div {
+        let theme = self.theme();
+        let sum = self.derived.activity.value().map(|result| {
+            let count = result.indices.len();
+            format!(
+                "{} {} {}, {}",
+                self.count(count),
+                if count == 1 { "request" } else { "requests" },
+                match self.period {
+                    Period::Today => "today".to_string(),
+                    period => format!("in the {}", usage::range_words(period)),
+                },
+                self.money(result.cost)
+            )
+        });
+        div()
+            .h(px(ACTIVITY_TITLE))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(SPACE_M))
+            .child(
+                div()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(28.))
+                            .line_height(relative(1.2))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Activity"),
+                    )
+                    .child(
+                        tabular(usage::small(
+                            sum.unwrap_or_else(|| "Loading history".into()),
+                            theme,
+                        ))
+                        .truncate(),
+                    ),
+            )
+            .child(self.range_control(width < 900., cx))
     }
     pub(super) fn activity_cell(
         &self,

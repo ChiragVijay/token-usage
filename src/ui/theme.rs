@@ -16,9 +16,12 @@ pub struct Theme {
     /// Background of a segmented control; `chip` is its selected segment.
     pub well: u32,
     pub chip: u32,
-    /// Empty part of a bar, and the neutral fill of a bar.
+    /// Behind a band that is open.
+    pub open: u32,
+    /// Empty part of a bar.
     pub track: u32,
-    pub bar: u32,
+    /// A switch that is off, and the mark of a tool that was not found.
+    pub off: u32,
     pub focus: u32,
     pub warn: u32,
     pub danger: u32,
@@ -28,40 +31,42 @@ impl Theme {
     pub fn new(dark: bool) -> Self {
         if dark {
             Self {
-                bg: 0x232428,
-                panel: 0x2a2b30,
-                ink: 0xedeef1,
-                muted: 0xa0a4ad,
-                faint: 0x8b9099,
-                line: 0x37383d,
-                grid: 0x2e2f34,
-                wash: 0x2e2f34,
-                well: 0x33353a,
-                chip: 0x4a4c53,
-                track: 0x38393e,
-                bar: 0x7a7b80,
-                focus: 0x0a84ff,
+                bg: 0x18191c,
+                panel: 0x212327,
+                ink: 0xf1f1f3,
+                muted: 0xb0b3bb,
+                faint: 0x9a9ea7,
+                line: 0x303237,
+                grid: 0x26282c,
+                wash: 0x24262a,
+                well: 0x26282d,
+                chip: 0x42454c,
+                open: 0x212327,
+                track: 0x2f3136,
+                off: 0x4a4d54,
+                focus: 0x4b82f0,
                 warn: 0xe0a940,
-                danger: 0xff6b5e,
+                danger: 0xffa48c,
                 good: 0x4cc38a,
             }
         } else {
             Self {
                 bg: 0xffffff,
                 panel: 0xffffff,
-                ink: 0x1a1b1f,
-                muted: 0x62666f,
-                faint: 0x6e737c,
-                line: 0xebebed,
-                grid: 0xf2f2f4,
+                ink: 0x17181b,
+                muted: 0x585b63,
+                faint: 0x6a6d76,
+                line: 0xe4e4e7,
+                grid: 0xf0f0f2,
                 wash: 0xf4f4f6,
-                well: 0xf0f0f2,
+                well: 0xf1f1f3,
                 chip: 0xffffff,
-                track: 0xededef,
-                bar: 0xb3b4b7,
-                focus: 0x007aff,
-                warn: 0xe5a00d,
-                danger: 0xd1352a,
+                open: 0xf7f7f9,
+                track: 0xe9e9ec,
+                off: 0xcfd0d5,
+                focus: 0x2f6be4,
+                warn: 0xb97a00,
+                danger: 0xa92a10,
                 good: 0x0f8a5f,
             }
         }
@@ -70,9 +75,9 @@ impl Theme {
 /// One type scale. Each step is about 1.15 to 1.25 times the last, then two
 /// figure sizes for the summary band. A component uses a step and does not
 /// invent a size between them.
-pub const TYPE_CAPTION: f32 = 12.;
-pub const TYPE_BODY: f32 = 14.;
-pub const TYPE_TITLE: f32 = 16.;
+pub const TYPE_CAPTION: f32 = 13.;
+pub const TYPE_BODY: f32 = 15.;
+pub const TYPE_TITLE: f32 = 17.;
 /// Space on a 4px grid. A parent sets the gap; a child does not carry a margin
 /// of its own. Related items use a smaller step than the groups around them.
 pub const SPACE_2XS: f32 = 4.;
@@ -89,53 +94,109 @@ pub const ICON_BODY: f32 = TYPE_TITLE;
 /// control matches it instead of spilling out of the reserved band.
 pub const TEXT_ACTION_HEIGHT: f32 = 20.;
 /// Spacing, radius and control sizes shared by every page.
-pub const RADIUS: f32 = 6.;
-pub const PANEL_RADIUS: f32 = 10.;
+pub const RADIUS: f32 = 9.;
+pub const PANEL_RADIUS: f32 = 12.;
 pub const CONTROL_HEIGHT: f32 = SPACE_XL;
 /// Provider dot, and the gap before the name beside it. Column headers that
 /// sit over a dotted cell reserve the same space.
 pub const MARK_SIZE: f32 = 7.;
 pub const MARK_GAP: f32 = 6.;
 
-/// Brand-near colors for logos and series. Each reads on white and on the dark background.
+/// One hue per tool, for its band, its chart columns and its logo. The set was
+/// checked for color blindness: neighbors in a stacked column stay apart.
 pub fn color(provider: Provider, dark: bool) -> u32 {
     match (provider, dark) {
-        (Provider::Codex, false) => 0x3b78f2,
-        (Provider::Claude, false) => 0xe07a3f,
-        (Provider::Cursor, false) => 0x8758e8,
-        (Provider::Kiro, false) => 0x0e97ad,
-        (Provider::Antigravity, false) => 0x139e73,
-        (Provider::OpenCode, false) => 0x6a7485,
-        (Provider::Codex, true) => 0x6b9cff,
-        (Provider::Claude, true) => 0xff8f45,
-        (Provider::Cursor, true) => 0xa585f2,
-        (Provider::Kiro, true) => 0x45c3d8,
-        (Provider::Antigravity, true) => 0x3cc79b,
-        (Provider::OpenCode, true) => 0xa3acba,
+        (Provider::Codex, false) => 0x4a8ff7,
+        (Provider::Claude, false) => 0xe8743b,
+        (Provider::Cursor, false) => 0x6d3fd0,
+        (Provider::Kiro, false) => 0xe0559a,
+        (Provider::Antigravity, false) => 0x12a37a,
+        (Provider::OpenCode, false) => 0xb88200,
+        (Provider::Codex, true) => 0x659aff,
+        (Provider::Claude, true) => 0xec7a42,
+        (Provider::Cursor, true) => 0x8a57e0,
+        (Provider::Kiro, true) => 0xe0609f,
+        (Provider::Antigravity, true) => 0x22ac84,
+        (Provider::OpenCode, true) => 0xc99412,
     }
 }
 pub fn tint(provider: Provider, dark: bool) -> u32 {
-    match (provider, dark) {
-        (Provider::Codex, false) => 0xe7f3f8,
-        (Provider::Claude, false) => 0xfadec9,
-        (Provider::Cursor, false) => 0xe8deee,
-        (Provider::Codex, true) => 0x1c3a4c,
-        (Provider::Claude, true) => 0x4a3214,
-        (Provider::Cursor, true) => 0x3c2e4a,
-        (Provider::Kiro, false) => 0xdff3f6,
-        (Provider::Kiro, true) => 0x163e45,
-        (Provider::Antigravity, false) => 0xe1f3ed,
-        (Provider::Antigravity, true) => 0x193d32,
-        (Provider::OpenCode, false) => 0xeceef1,
-        (Provider::OpenCode, true) => 0x323944,
+    mix(color(provider, dark), Theme::new(dark).bg, 0.16)
+}
+
+/// A tool's band: the empty track, the fill, and the firm edge that says where
+/// the fill ends.
+#[derive(Clone, Copy)]
+pub struct Band {
+    pub track: u32,
+    pub fill: u32,
+    pub edge: u32,
+}
+pub fn band(provider: Provider, dark: bool) -> Band {
+    let hue = color(provider, dark);
+    let bg = Theme::new(dark).bg;
+    // A pale mustard reads as brown on white, so its fill starts from a clear yellow.
+    let paint = if provider == Provider::OpenCode && !dark {
+        0xe6ab00
+    } else {
+        hue
+    };
+    let fill = mix(paint, bg, if dark { 0.5 } else { 0.46 });
+    Band {
+        track: mix(hue, bg, if dark { 0.15 } else { 0.1 }),
+        fill,
+        edge: firm(hue, fill, 3., dark),
     }
 }
-pub fn body_font() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "Segoe UI"
-    } else {
-        ".AppleSystemUIFont"
+
+/// `share` of `a` over `b`.
+pub fn mix(a: u32, b: u32, share: f32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |out, shift| {
+        let (x, y) = ((a >> shift & 0xff) as f32, (b >> shift & 0xff) as f32);
+        out | ((x * share + y * (1. - share)).round() as u32) << shift
+    })
+}
+/// WCAG contrast between two colors, 1 to 21.
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let luminance = |color: u32| {
+        let part = |shift: u32| {
+            let value = (color >> shift & 0xff) as f32 / 255.;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+/// The same hue moved away from `on` until it stands out by `want`.
+fn firm(hue: u32, on: u32, want: f32, dark: bool) -> u32 {
+    let end = if dark { 0xffffff } else { 0x000000 };
+    let mut share = 1.;
+    while share > 0.3 && contrast(mix(hue, end, share), on) < want {
+        share -= 0.04;
     }
+    mix(hue, end, share)
+}
+
+/// Figtree, under the SIL Open Font License (docs/licenses/Figtree-OFL.txt).
+/// It ships with the app so the window looks the same on every system.
+pub const FONT: &str = "Figtree";
+pub fn fonts() -> Vec<std::borrow::Cow<'static, [u8]>> {
+    [
+        &include_bytes!("../../assets/fonts/Figtree-Regular.ttf")[..],
+        &include_bytes!("../../assets/fonts/Figtree-Medium.ttf")[..],
+        &include_bytes!("../../assets/fonts/Figtree-SemiBold.ttf")[..],
+    ]
+    .into_iter()
+    .map(std::borrow::Cow::Borrowed)
+    .collect()
+}
+pub fn body_font() -> &'static str {
+    FONT
 }
 pub fn mono_font() -> &'static str {
     if cfg!(target_os = "windows") {
@@ -275,7 +336,7 @@ impl gpui::AssetSource for Assets {
             "overview" => {
                 "<rect x='3' y='3' width='7' height='7' rx='1.5'/><rect x='14' y='3' width='7' height='7' rx='1.5'/><rect x='3' y='14' width='7' height='7' rx='1.5'/><rect x='14' y='14' width='7' height='7' rx='1.5'/>"
             }
-            "activity" => "<path d='M3 12h4l3-7 4 14 3-7h4'/>",
+            "activity" => "<path d='M4 6h16M4 12h16M4 18h10'/>",
             "models" => "<path d='m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5'/>",
             "limits" => "<circle cx='12' cy='12' r='9'/><path d='M12 7v5l4 2'/>",
             "cost" => {
@@ -307,6 +368,9 @@ impl gpui::AssetSource for Assets {
             "sort-down" => "<path d='M12 5v14m-5-5 5 5 5-5'/>",
             "sort-up" => "<path d='M12 19V5m-5 5 5-5 5 5'/>",
             "chevron" => "<path d='m6 9 6 6 6-6'/>",
+            "chevron-up" => "<path d='m6 15 6-6 6 6'/>",
+            "back" => "<path d='m15 6-6 6 6 6'/>",
+            "alert" => "<path d='M12 4 2.8 20h18.4zM12 10v4.5M12 17.4v.1'/>",
             "search" => "<circle cx='11' cy='11' r='6.5'/><path d='m16.2 16.2 4 4'/>",
             "close" => "<path d='M6 6l12 12M18 6 6 18'/>",
             "reset" => "<path d='M4 12a8 8 0 1 0 2.3-5.6M4 4v5h5'/>",
@@ -345,6 +409,32 @@ mod tests {
             assert_eq!(pair[1] % 4., 0.);
         }
         assert_eq!(CONTROL_HEIGHT, SPACE_XL);
+    }
+
+    #[test]
+    fn bands_stay_readable_in_both_themes() {
+        for dark in [false, true] {
+            let theme = Theme::new(dark);
+            for provider in Provider::ALL {
+                let band = band(provider, dark);
+                // Words sit on the fill and on the track.
+                assert!(contrast(theme.ink, band.fill) >= 4.5, "{provider:?} {dark}");
+                assert!(
+                    contrast(theme.danger, band.track) >= 4.5,
+                    "{provider:?} {dark}"
+                );
+                assert!(
+                    contrast(theme.muted, band.track) >= 4.5,
+                    "{provider:?} {dark}"
+                );
+                // The edge shows where the fill ends without relying on its hue.
+                assert!(contrast(band.edge, band.fill) >= 2.9, "{provider:?} {dark}");
+            }
+            for text in [theme.ink, theme.muted, theme.faint, theme.danger] {
+                assert!(contrast(text, theme.bg) >= 4.5, "{text:06x} {dark}");
+                assert!(contrast(text, theme.wash) >= 4.5, "{text:06x} {dark}");
+            }
+        }
     }
 
     fn luma(rgb: u32) -> u32 {

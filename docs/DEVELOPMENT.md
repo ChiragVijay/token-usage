@@ -25,6 +25,10 @@ Packaging creates a release build in `dist/` for the current platform. The macOS
 
 The green gauge artwork lives in `assets/AppIcon.svg`; `assets/tray/glyph.svg` and `assets/tray/alert.svg` are the monochrome tray marks (the alert one adds a dot when an allowance will run out before it resets). Run `node scripts/generate-icons.cjs` with the `sharp` package available to regenerate the PNG, multi-size Windows ICO, macOS ICNS, and tray RGBA assets. Commit the generated assets with artwork changes. Builds do not require Node.js.
 
+## Font
+
+The app ships Figtree (`assets/fonts`, SIL Open Font License in `docs/licenses/Figtree-OFL.txt`) in the three weights it uses, so the window looks the same on every system. Letters Figtree does not have fall back to the system font.
+
 ## Publishing a release
 
 After the **Release** workflow is merged into the default branch:

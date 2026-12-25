@@ -18,7 +18,7 @@ impl Column {
     pub fn label(self) -> &'static str {
         match self {
             Self::Model => "Model",
-            Self::Account => "Account",
+            Self::Account => "Tool",
             Self::Tokens => "Tokens",
             Self::Cost => "Cost",
             Self::Time => "Time",

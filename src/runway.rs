@@ -30,6 +30,15 @@ pub fn binding(status: &ProviderStatus, now: DateTime<Utc>) -> Option<&LimitWind
                 .is_some_and(|m| m <= SESSION_MAX_MINUTES)
         })
         .collect::<Vec<_>>();
+    // Credit pools add up: a spent trial does not matter while another has credits.
+    let spent = |limit: &LimitWindow| limit.credits.is_some() && limit.remaining() <= 0.;
+    let funded = long
+        .iter()
+        .any(|limit| limit.credits.is_some() && !spent(limit));
+    let long = long
+        .into_iter()
+        .filter(|limit| !(funded && spent(limit)))
+        .collect::<Vec<_>>();
     let pick = |limits: &[&'_ LimitWindow]| -> Option<usize> {
         limits
             .iter()
@@ -127,5 +136,20 @@ mod tests {
         ];
         assert_eq!(session(&status).unwrap().label, "5-hour session");
         assert_eq!(binding(&status, now).unwrap().label, "Weekly · Opus");
+    }
+
+    #[test]
+    fn a_spent_trial_does_not_hide_the_monthly_credits() {
+        let now = Utc::now();
+        let mut status = ProviderStatus::empty(Provider::Kiro);
+        status.limits = [("Trial credits", 100.), ("Monthly credits", 40.)]
+            .map(|(label, used)| LimitWindow {
+                credits: Some(crate::model::CreditBalance { used, limit: 100. }),
+                ..window(label, used, 43200, 300, now)
+            })
+            .into();
+        assert_eq!(binding(&status, now).unwrap().label, "Monthly credits");
+        status.limits.pop();
+        assert_eq!(binding(&status, now).unwrap().label, "Trial credits");
     }
 }

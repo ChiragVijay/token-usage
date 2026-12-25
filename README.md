@@ -8,7 +8,7 @@ Supports **ChatGPT / Codex, Claude Code, Cursor, Kiro, Antigravity, and OpenCode
 
 [Download the latest release](https://github.com/ChiragVijay/token-usage/releases/latest)
 
-![Token Usage accounts in light mode, showing sample data](docs/images/accounts-light.png)
+![Limits in light mode: a band for each tool shows what is left and when it runs out, with sample data](docs/images/limits-light.png)
 
 ## Install
 
@@ -22,10 +22,10 @@ Mac builds are not notarized. If macOS blocks the download or app, open **System
 
 ## Connect your tools
 
-Sign in through your provider’s app or CLI, then open Token Usage. It detects existing logins and local history. Use **Connections** to add folders or import a Cursor CSV.
+Sign in through your provider’s app or CLI, then open Token Usage. It detects existing logins and local history. Use **Settings** to add folders or import a Cursor CSV.
 
-- See account limits, remaining allowances, and reset times.
-- Explore token usage and costs by model, project, and time.
+- See what is left of each tool's limit, when it runs out at your pace, and when it resets.
+- Switch the same view to cost or tokens, by tool, model, project, and day.
 - Search activity, filter results, and export CSV.
 - Switch between light and dark themes, hide figures with display privacy, or check usage from the tray.
 
@@ -35,7 +35,7 @@ Cursor supports the shared weekly allowance on new plans and the monthly Cursor 
 
 Encrypted Cursor desktop credentials are supported on Windows under the same Windows user. On macOS and Linux, sign in with Cursor CLI or supply `CURSOR_AUTH_TOKEN` / `CURSOR_ACCESS_TOKEN` when desktop credentials are encrypted.
 
-![Token Usage accounts in dark mode, showing sample data](docs/images/accounts-dark.png)
+![Cost in dark mode: a column for each day and a band for each tool, with sample data](docs/images/cost-dark.png)
 
 *Screenshots show sample data.*
 

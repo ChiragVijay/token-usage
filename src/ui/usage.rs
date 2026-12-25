@@ -1,23 +1,20 @@
-//! The main window: Limits, Cost and Tokens behind one row of tabs, each tab
-//! showing its own headline value, with a time range beside them.
+//! The main window. One list of bands, one band per tool, measured three ways:
+//! what is left of its limit, what it cost, and the tokens it used. A band
+//! opens in place, so nothing here leaves the page.
+use super::outlook::{self, Fact, Gap, LimitRow};
 use super::*;
-use chrono::{DateTime, Duration as Span, Local, TimeZone, Timelike};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use chrono::{DateTime, Local, Timelike};
 use token_usage::{
-    analytics::{Analysis, Totals},
-    model::{LimitWindow, ProviderStatus},
+    analytics::{Analysis, ProjectRow, Totals},
     runway,
 };
 
-/// How far ahead the runway bars look.
-const HORIZON_HOURS: i64 = 7 * 24;
-pub(super) const HEADER_HEIGHT: f32 = 52.;
-const CHART_HEIGHT: f32 = 280.;
-const AXIS_WIDTH: f32 = 44.;
-const ICON_SMALL: f32 = 14.;
-const LOGO: f32 = 14.;
-/// Breakdown rows past this many are left out; the table is a summary.
-const BREAKDOWN_ROWS: usize = 60;
+pub(super) const HEADER_HEIGHT: f32 = 48.;
+/// Wider windows get wider margins, not longer bands.
+const MAX_WIDTH: f32 = 1440.;
+/// Rows listed before "Show all", and the most that are ever listed.
+const FIRST_ROWS: usize = 6;
+const MOST_ROWS: usize = 60;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -25,28 +22,18 @@ pub enum Mode {
     Cost,
     Tokens,
 }
-impl Mode {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Limits => "Limits",
-            Self::Cost => "Cost",
-            Self::Tokens => "Tokens",
-        }
-    }
-    fn icon(self) -> &'static str {
-        match self {
-            Self::Limits => "limits",
-            Self::Cost => "cost",
-            Self::Tokens => "tokens",
-        }
-    }
-}
+pub const MODES: [(Mode, &str); 3] = [
+    (Mode::Limits, "Limits"),
+    (Mode::Cost, "Cost"),
+    (Mode::Tokens, "Tokens"),
+];
 
+/// What the bands under the chart stand for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Group {
+    Tool,
     Model,
     Project,
-    Day,
 }
 
 /// The ranges offered in the window, shortest first.
@@ -66,37 +53,11 @@ pub(super) fn range_label(period: Period, narrow: bool) -> &'static str {
     }
 }
 
-/// "Sun 08:20" in local time.
-pub(super) fn when(at: DateTime<Utc>) -> String {
-    at.with_timezone(&Local).format("%a %H:%M").to_string()
-}
-
-/// "3h 1m", "2d 4h", "12m".
-fn span(from: DateTime<Utc>, to: DateTime<Utc>) -> String {
-    let minutes = (to - from).num_minutes().max(0);
-    let (days, hours, mins) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
-    if days > 0 {
-        format!("{days}d {hours}h")
-    } else if hours > 0 {
-        format!("{hours}h {mins}m")
-    } else {
-        format!("{mins}m")
-    }
-}
-
-/// The part of a limit's label after "Weekly · ", for windows scoped to a model.
-fn scope_of(label: &str) -> Option<&str> {
-    let separator = analytics::separator();
-    label.split_once(separator).map(|(_, scope)| scope)
-}
-
-fn page_pad(width: f32) -> f32 {
-    if width < 720. {
-        SPACE_M
-    } else if width < 1100. {
-        SPACE_XL
-    } else {
-        48.
+/// "last 30 days", for the middle of a sentence.
+pub(super) fn range_words(period: Period) -> String {
+    match period {
+        Period::Today => "today".into(),
+        period => format!("last {}", range_label(period, false).to_lowercase()),
     }
 }
 
@@ -106,14 +67,70 @@ pub(super) fn alpha(color: u32, alpha: f32) -> Rgba {
     color
 }
 
-/// One account's limits, ready to draw.
-pub(super) struct LimitRow {
-    pub(super) provider: Provider,
-    pub(super) plan: String,
-    pub(super) session: Option<LimitWindow>,
-    pub(super) main: Option<LimitWindow>,
-    pub(super) out_at: Option<DateTime<Utc>>,
-    pub(super) stale: bool,
+/// Column widths of a band row, by window width.
+#[derive(Clone, Copy)]
+struct Columns {
+    pad: f32,
+    gap: f32,
+    name: f32,
+    figure: f32,
+    side: f32,
+    /// The bar's own width, to decide where its words fit.
+    bar: f32,
+    /// Too narrow for columns: the bar goes under the name.
+    stacked: bool,
+}
+const ROW_PAD: f32 = 16.;
+const CHEVRON: f32 = 18.;
+impl Columns {
+    fn new(width: f32) -> Self {
+        let (pad, gap, name, figure, side) = if width >= 1040. {
+            (40., 24., 172., 104., 150.)
+        } else {
+            (12., 16., 136., 92., 112.)
+        };
+        let row = (width.min(MAX_WIDTH) - pad * 2. - ROW_PAD * 2.).max(0.);
+        let stacked = width < 780.;
+        let bar = if stacked {
+            row
+        } else {
+            row - name - figure - side - CHEVRON - gap * 4.
+        };
+        Self {
+            pad,
+            gap,
+            name,
+            figure,
+            side,
+            bar,
+            stacked,
+        }
+    }
+}
+
+/// A model or project: its name, value, figure, and value by tool.
+type Split = (String, f64, String, Vec<(Provider, f64)>);
+
+/// One thick bar: a fill with a firm edge, words on it, and marks over it.
+struct Bar {
+    provider: Provider,
+    /// 0 to 1.
+    share: f32,
+    height: f32,
+    width: f32,
+    text: String,
+    alarm: bool,
+    end: Option<String>,
+    even: Option<f32>,
+    stacked: bool,
+}
+/// A bar fills its column, or its own line in a narrow window.
+fn bar_place(bar: Div, stacked: bool) -> Div {
+    if stacked {
+        bar.w_full().flex_shrink_0()
+    } else {
+        bar.flex_1().min_w_0()
+    }
 }
 
 impl Dashboard {
@@ -136,70 +153,67 @@ impl Dashboard {
             )
     }
 
+    /// "Updated 2 min ago", or what is happening instead.
+    pub(super) fn updated(&self) -> String {
+        if self.refreshing {
+            return "Refreshing".into();
+        }
+        if self.loading {
+            return "Loading history".into();
+        }
+        let Some(at) = self.data().refreshed_at else {
+            return "Not checked yet".into();
+        };
+        let minutes = (self.now - at).num_minutes();
+        if minutes < 1 {
+            "Updated just now".into()
+        } else if minutes < 60 {
+            format!("Updated {minutes} min ago")
+        } else {
+            format!("Updated {}", at.with_timezone(&Local).format("%H:%M"))
+        }
+    }
+
     fn top_bar(&self, width: f32, cx: &Context<Self>) -> Div {
         let theme = self.theme();
-        let pad = page_pad(width);
-        let updated = if self.refreshing {
-            "Refreshing".to_string()
-        } else if self.loading {
-            "Loading history".to_string()
-        } else {
-            self.data()
-                .refreshed_at
-                .map(|at| {
-                    let minutes = (self.now - at).num_minutes();
-                    if minutes < 1 {
-                        "Updated just now".to_string()
-                    } else if minutes < 60 {
-                        format!("Updated {minutes} min ago")
-                    } else {
-                        format!("Updated {}", at.with_timezone(&Local).format("%H:%M"))
-                    }
-                })
-                .unwrap_or_else(|| "Not synced".into())
-        };
-        let on_usage = self.page == Page::Usage;
+        let on = self.page;
+        let toggle = |page: Page| UiAction::Page(if on == page { Page::Usage } else { page });
         div()
             .h(px(HEADER_HEIGHT))
             .flex_shrink_0()
-            .px(px(pad - SPACE_XS))
+            .px(px(SPACE_S))
             .flex()
             .items_center()
-            .gap(px(SPACE_XS))
-            .border_b_1()
-            .border_color(rgb(theme.line))
-            .child(
-                div()
-                    .id("crumb-usage")
-                    .px(px(SPACE_XS))
-                    .py(px(SPACE_2XS))
-                    .rounded(px(RADIUS))
-                    .cursor_pointer()
-                    .text_color(rgb(if on_usage { theme.muted } else { theme.ink }))
-                    .when(!on_usage, |crumb| crumb.hover(|s| s.bg(rgb(theme.wash))))
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.perform(UiAction::Page(Page::Usage), window, cx)
-                    }))
-                    .child("Usage"),
-            )
-            .child(div().text_color(rgb(theme.faint)).child("/"))
-            .child(if on_usage {
-                self.account_crumb(cx).into_any_element()
-            } else {
-                div()
-                    .px(px(SPACE_XS))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(self.page.title())
-                    .into_any_element()
+            .gap(px(SPACE_2XS))
+            .when(on != Page::Usage, |bar| {
+                bar.child(
+                    self.focusable(div().id("back"))
+                        .h(px(32.))
+                        .pl(px(6.))
+                        .pr(px(10.))
+                        .rounded(px(RADIUS))
+                        .flex()
+                        .items_center()
+                        .gap(px(SPACE_2XS))
+                        .cursor_pointer()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .hover(|s| s.bg(rgb(theme.wash)))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.perform(UiAction::Page(Page::Usage), window, cx)
+                        }))
+                        .child(icon("back", theme).text_color(rgb(theme.ink)))
+                        .child("Back to usage"),
+                )
             })
             .child(div().flex_1())
-            .when(width >= 560., |row| {
+            .when(width >= 480., |row| {
                 row.child(
                     tabular(div())
                         .text_size(px(TYPE_CAPTION))
                         .text_color(rgb(theme.faint))
-                        .mr(px(SPACE_2XS))
-                        .child(updated),
+                        .mr(px(SPACE_XS))
+                        .child(self.updated()),
                 )
             })
             .child(self.ghost_button(
@@ -214,26 +228,31 @@ impl Dashboard {
                 "top-activity",
                 "activity",
                 "Activity",
-                self.page == Page::Activity,
-                UiAction::Page(if self.page == Page::Activity {
-                    Page::Usage
-                } else {
-                    Page::Activity
-                }),
+                on == Page::Activity,
+                toggle(Page::Activity),
                 cx,
             ))
             .child(self.ghost_button(
                 "top-settings",
                 "settings",
                 "Settings",
-                self.page == Page::Settings,
-                UiAction::Page(if self.page == Page::Settings {
-                    Page::Usage
-                } else {
-                    Page::Settings
-                }),
+                on == Page::Settings,
+                toggle(Page::Settings),
                 cx,
             ))
+    }
+
+    /// Reachable with Tab, with a ring that shows only while the keyboard is in use.
+    pub(super) fn focusable(&self, element: Stateful<Div>) -> Stateful<Div> {
+        let ring = rgb(self.theme().focus);
+        element
+            .focusable()
+            .tab_index(0)
+            .border_2()
+            .border_color(transparent_black())
+            .when(self.keyboard, |element| {
+                element.focus(move |style| style.border_color(ring))
+            })
     }
 
     /// A borderless square icon button for the header.
@@ -247,9 +266,8 @@ impl Dashboard {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let theme = self.theme();
-        div()
-            .id(id)
-            .size(px(28.))
+        self.focusable(div().id(id))
+            .size(px(32.))
             .flex_shrink_0()
             .rounded(px(RADIUS))
             .flex()
@@ -264,248 +282,21 @@ impl Dashboard {
             .on_click(
                 cx.listener(move |view, _, window, cx| view.perform(action.clone(), window, cx)),
             )
-            .child(
-                icon(glyph, theme)
-                    .size(px(ICON_SMALL + 1.))
-                    .text_color(rgb(if active { theme.ink } else { theme.muted })),
-            )
+            .child(icon(glyph, theme).size(px(17.)).text_color(rgb(if active {
+                theme.ink
+            } else {
+                theme.muted
+            })))
     }
 
-    /// "All accounts" in the breadcrumb, a menu of accounts.
-    fn account_crumb(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = self.theme();
-        let weak = cx.weak_entity();
-        let provider = self.provider;
-        let options = std::iter::once(None)
-            .chain(self.visible_accounts().iter().map(|s| Some(s.provider)))
-            .collect::<Vec<_>>();
-        let variant = gpui_component::button::ButtonCustomVariant::new(cx)
-            .color(rgb(theme.bg).into())
-            .foreground(rgb(theme.ink).into())
-            .border(rgb(theme.bg).into())
-            .hover(rgb(theme.wash).into())
-            .active(rgb(theme.wash).into());
-        use gpui_component::Sizable;
-        use gpui_component::button::{Button, ButtonVariants};
-        Button::new("crumb-account")
-            .small()
-            .h(px(26.))
-            .px(px(SPACE_XS))
-            .rounded(px(RADIUS))
-            .custom(variant)
-            .child(
-                div()
-                    .text_size(px(TYPE_BODY))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(theme.ink))
-                    .child(
-                        provider
-                            .map(Provider::account_name)
-                            .unwrap_or("All accounts"),
-                    ),
-            )
-            .child(
-                icon("chevron", theme)
-                    .size(px(12.))
-                    .text_color(rgb(theme.muted)),
-            )
-            .dropdown_menu(move |mut menu, _, _| {
-                for option in &options {
-                    let option = *option;
-                    let view = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(
-                            option.map(Provider::account_name).unwrap_or("All accounts"),
-                        )
-                        .checked(provider == option)
-                        .on_click(move |_, window, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                view.perform(UiAction::Provider(option), window, cx)
-                            });
-                        }),
-                    );
-                }
-                menu
-            })
-    }
-
-    // ----- Usage page -------------------------------------------------------
-
-    pub(super) fn usage_page(&self, width: f32, cx: &Context<Self>) -> Div {
-        let pad = page_pad(width);
-        let body = match self.mode {
-            Mode::Limits => self.limits_body(width, cx),
-            Mode::Cost | Mode::Tokens => self.flow_body(width, cx),
-        };
-        div().flex().flex_col().child(self.tabs(width, cx)).child(
-            div()
-                .px(px(pad))
-                .pt(px(SPACE_L + 4.))
-                .pb(px(40.))
-                .child(body),
-        )
-    }
-
-    pub(super) fn limit_rows(&self) -> Vec<LimitRow> {
-        let now = self.now;
-        self.visible_accounts()
-            .into_iter()
-            .filter(|status| self.provider.is_none_or(|p| p == status.provider))
-            .map(|status: &ProviderStatus| {
-                let main = runway::binding(status, now).cloned();
-                LimitRow {
-                    provider: status.provider,
-                    plan: status
-                        .plan
-                        .as_deref()
-                        .map(views::plan_name)
-                        .unwrap_or_default(),
-                    session: runway::session(status).cloned(),
-                    out_at: main.as_ref().and_then(|limit| runway::runs_out(limit, now)),
-                    main,
-                    stale: status.stale && status.checked_at.is_none(),
-                }
-            })
-            .collect()
-    }
-
-    /// The analysis behind the tabs and the page: the range, for the chosen account.
-    pub(super) fn current(&self) -> Arc<Analysis> {
-        let value = if self.provider.is_some() {
-            self.derived.scoped.value()
-        } else {
-            self.derived.overview.value()
-        };
-        self.analysis_or_empty(value, self.period, self.provider)
-    }
-
-    fn tabs(&self, width: f32, cx: &Context<Self>) -> Div {
-        let theme = self.theme();
-        let pad = page_pad(width);
-        let narrow = width < 900.;
-        let analysis = self.current();
-        let rows = self.limit_rows();
-        let first_out = rows.iter().filter_map(|row| row.out_at).min();
-        let limits_value = if self.config.privacy {
-            analytics::hidden_value().to_string()
-        } else if let Some(at) = first_out {
-            when(at)
-        } else if rows.iter().any(|row| row.main.is_some()) {
-            "On pace".into()
-        } else {
-            analytics::empty_value().into()
-        };
-        let range = range_label(self.period, false).to_lowercase();
-        let tabs = [
-            (
-                Mode::Limits,
-                limits_value,
-                String::new(),
-                first_out.is_some(),
-            ),
-            (
-                Mode::Cost,
-                self.spend(&analysis.totals),
-                range.clone(),
-                false,
-            ),
-            (
-                Mode::Tokens,
-                self.number(analysis.totals.tokens.total()),
-                range,
-                false,
-            ),
-        ];
-        div()
-            .flex()
-            .items_end()
-            .gap(px(if narrow { 0. } else { SPACE_XS }))
-            .pt(px(SPACE_L))
-            .px(px(pad - 14.))
-            .border_b_1()
-            .border_color(rgb(theme.line))
-            .children(tabs.into_iter().map(|(mode, value, hint, alarm)| {
-                let active = self.mode == mode;
-                div()
-                    .id(SharedString::from(format!("tab-{}", mode.label())))
-                    .relative()
-                    .flex_shrink_0()
-                    .when(narrow, |tab| tab.flex_1().min_w_0())
-                    .when(!narrow, |tab| tab.min_w(px(188.)))
-                    .px(px(14.))
-                    .pt(px(SPACE_S))
-                    .pb(px(SPACE_M))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.perform(UiAction::Mode(mode), window, cx)
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .text_size(px(TYPE_BODY - 1.))
-                            .text_color(rgb(if active { theme.ink } else { theme.muted }))
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .child(
-                                icon(mode.icon(), theme)
-                                    .size(px(ICON_SMALL))
-                                    .text_color(rgb(if active { theme.ink } else { theme.muted })),
-                            )
-                            .child(mode.label())
-                            .when(!hint.is_empty() && !narrow, |row| {
-                                row.child(
-                                    div()
-                                        .font_weight(FontWeight::NORMAL)
-                                        .text_color(rgb(theme.faint))
-                                        .child(hint),
-                                )
-                            }),
-                    )
-                    .child(
-                        tabular(div())
-                            .mt(px(10.))
-                            .text_size(px(if narrow { 22. } else { 30. }))
-                            .line_height(relative(1.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .text_color(rgb(match (active, alarm) {
-                                (true, true) => theme.danger,
-                                (true, false) => theme.ink,
-                                _ => theme.faint,
-                            }))
-                            .child(value),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(14.))
-                            .right(px(14.))
-                            .bottom(px(-1.))
-                            .h(px(2.))
-                            .rounded(px(1.))
-                            .when(active, |bar| bar.bg(rgb(theme.ink))),
-                    )
-            }))
-            .child(div().flex_1())
-            // Limits always look at the live allowance, so a range does nothing there.
-            .when(self.mode != Mode::Limits, |row| {
-                row.child(div().pb(px(SPACE_M)).child(self.range_control(narrow, cx)))
-            })
-    }
-
-    /// A pill segmented control: a quiet well with the chosen item raised.
+    /// One choice of several: a quiet well with the chosen item raised.
     pub(super) fn pills<T: Copy + PartialEq + 'static>(
         &self,
         id: &'static str,
         items: Vec<(T, &'static str)>,
         current: T,
         action: fn(T) -> UiAction,
-        small: bool,
+        height: f32,
         cx: &Context<Self>,
     ) -> Div {
         let theme = self.theme();
@@ -513,20 +304,22 @@ impl Dashboard {
         div()
             .flex()
             .flex_shrink_0()
-            .p(px(if small { 2. } else { 3. }))
-            .rounded(px(if small { 7. } else { 9. }))
+            .p(px(3.))
+            .rounded(px(RADIUS + 3.))
             .bg(rgb(theme.well))
             .children(items.into_iter().enumerate().map(|(index, (value, text))| {
                 let active = value == current;
-                div()
-                    .id(SharedString::from(format!("{id}-{index}")))
-                    .h(px(if small { 22. } else { 28. }))
-                    .px(px(if small { 9. } else { 13. }))
+                self.focusable(div().id(SharedString::from(format!("{id}-{index}"))))
+                    .h(px(height))
+                    .px(px(if height > 32. { 13. } else { 10. }))
+                    .flex_1()
                     .flex()
                     .items_center()
-                    .rounded(px(if small { 5. } else { 7. }))
+                    .justify_center()
+                    .rounded(px(RADIUS))
                     .cursor_pointer()
-                    .text_size(px(if small { TYPE_CAPTION } else { TYPE_BODY - 1. }))
+                    .whitespace_nowrap()
+                    .text_size(px(if height > 32. { TYPE_BODY } else { 14. }))
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
                     } else {
@@ -536,7 +329,7 @@ impl Dashboard {
                     .when(active, |pill| {
                         pill.bg(rgb(theme.chip)).when(!dark, |pill| {
                             pill.shadow(vec![BoxShadow {
-                                color: hsla(0., 0., 0., 0.12),
+                                color: hsla(0., 0., 0., 0.14),
                                 offset: point(px(0.), px(1.)),
                                 blur_radius: px(2.),
                                 spread_radius: px(0.),
@@ -560,928 +353,1254 @@ impl Dashboard {
                 .collect(),
             self.period,
             UiAction::Period,
-            false,
+            34.,
             cx,
         )
     }
 
-    // ----- Limits -----------------------------------------------------------
+    // ----- Usage page -------------------------------------------------------
 
-    fn limits_body(&self, width: f32, cx: &Context<Self>) -> Div {
-        let theme = self.theme();
-        let rows = self.limit_rows();
-        if rows.is_empty() {
-            return div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(SPACE_S))
-                .child(
-                    div()
-                        .text_size(px(TYPE_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("No accounts yet"),
-                )
-                .child(label(
-                    "Connect an account to see its limits and usage.",
-                    theme,
-                ))
-                .child(self.button(
-                    "limits-connect",
-                    "Connect accounts",
-                    None,
-                    false,
-                    UiAction::Page(Page::Settings),
-                    cx,
-                ));
-        }
-        let narrow = width < 860.;
+    pub(super) fn limit_rows(&self) -> Vec<LimitRow> {
         let now = self.now;
-        let horizon = Span::hours(HORIZON_HOURS);
-        let at = move |time: DateTime<Utc>| -> f32 {
-            ((time - now).num_seconds() as f32 / horizon.num_seconds() as f32).clamp(0., 1.)
-        };
-        // Day marks along the runway header: now, then each local midnight.
-        let mut marks = vec![(0f32, "Now".to_string(), true)];
-        let today = now.with_timezone(&Local).date_naive();
-        for day in 1..=7 {
-            let date = today + Span::days(day);
-            if let Some(midnight) = Local
-                .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap_or_default())
-                .earliest()
-            {
-                let x = at(midnight.with_timezone(&Utc));
-                if x > 0.06 && x < 0.97 {
-                    marks.push((x, midnight.format("%a").to_string(), false));
-                }
-            }
-        }
-        let columns =
-            |account: AnyElement, session: AnyElement, runway: AnyElement, left: AnyElement| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(if narrow { SPACE_M } else { 28. }))
-                    .child(
-                        div()
-                            .w(px(if narrow { 150. } else { 200. }))
-                            .flex_shrink_0()
-                            .min_w_0()
-                            .child(account),
-                    )
-                    .when(!narrow, |row| {
-                        row.child(div().w(px(150.)).flex_shrink_0().child(session))
-                    })
-                    .child(div().flex_1().min_w_0().child(runway))
-                    .child(
-                        div()
-                            .w(px(if narrow { 110. } else { 140. }))
-                            .flex_shrink_0()
-                            .child(left),
-                    )
-            };
-        let header = columns(
-            label("Account", theme)
-                .text_size(px(TYPE_BODY - 1.))
-                .into_any_element(),
-            label("5-hour session", theme)
-                .text_size(px(TYPE_BODY - 1.))
-                .into_any_element(),
-            div()
-                .relative()
-                .h(px(18.))
-                .children(marks.into_iter().map(|(x, text, now)| {
-                    div()
-                        .absolute()
-                        .left(relative(x))
-                        .text_size(px(TYPE_CAPTION))
-                        .text_color(rgb(if now { theme.ink } else { theme.faint }))
-                        .when(now, |mark| mark.font_weight(FontWeight::MEDIUM))
-                        .child(text)
-                }))
-                .into_any_element(),
-            label("Left", theme)
-                .text_size(px(TYPE_BODY - 1.))
-                .text_right()
-                .into_any_element(),
-        )
-        .pb(px(10.))
-        .border_b_1()
-        .border_color(rgb(theme.line));
-        let privacy = self.config.privacy;
-        let dark = self.config.dark;
-        let body = rows.into_iter().map(|row| {
-            let account = div()
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(SPACE_XS))
-                        .text_size(px(TYPE_BODY))
-                        .child(logo(row.provider, dark))
-                        .child(div().truncate().child(row.provider.account_name())),
-                )
-                .when(!row.plan.is_empty(), |cell| {
-                    cell.child(
-                        caption(row.plan.clone(), theme)
-                            .text_color(rgb(theme.muted))
-                            .ml(px(LOGO + SPACE_XS))
-                            .truncate(),
-                    )
-                });
-            let session = match &row.session {
-                Some(limit) if !privacy => {
-                    // A session past its reset time is full again; the next
-                    // refresh confirms it.
-                    let reset = limit.expired(now);
-                    let left = if reset { 100. } else { limit.remaining() };
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(
-                            tabular(div())
-                                .flex()
-                                .justify_between()
-                                .text_size(px(TYPE_CAPTION))
-                                .child(
-                                    div()
-                                        .text_color(rgb(if left <= 10. {
-                                            theme.danger
-                                        } else {
-                                            theme.ink
-                                        }))
-                                        .child(format!("{left:.0}% left")),
-                                )
-                                .child(div().text_color(rgb(theme.faint)).child(if reset {
-                                    "Just reset".to_string()
-                                } else {
-                                    limit.resets_at.map(|at| span(now, at)).unwrap_or_default()
-                                })),
-                        )
-                        .child(meter(
-                            left as f32 / 100.,
-                            if left <= 10. {
-                                theme.danger
-                            } else {
-                                color(row.provider, dark)
-                            },
-                            theme.track,
-                            4.,
-                        ))
-                }
-                Some(_) => caption("Hidden", theme),
-                None => div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(caption("No session limit", theme))
-                    .child(meter(0., theme.bar, theme.track, 4.)),
-            };
-            let runway = self.runway_bar(&row, now, at);
-            let left = match &row.main {
-                Some(limit) if !privacy => {
-                    let alarm = row.out_at.is_some();
-                    let note = if let Some(out) = row.out_at {
-                        format!("Out {}", when(out))
-                    } else if let Some(reset) = limit.resets_at.filter(|at| *at > now) {
-                        format!("Resets {}", when(reset))
-                    } else if limit.expired(now) {
-                        "Refresh needed".into()
-                    } else {
-                        "No reset date".into()
-                    };
-                    let note = match scope_of(&limit.label) {
-                        Some(scope) => format!("{scope}: {}", lower_first(&note)),
-                        None => note,
-                    };
-                    // Credit allowances read like the rest, in percent, with the
-                    // balance beside the reset.
-                    let note = match &limit.credits {
-                        Some(credits) => {
-                            format!("{}, {}", credits_left(credits), lower_first(&note))
-                        }
-                        None => note,
-                    };
-                    let value = format!("{:.0}%", limit.remaining());
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_end()
-                        .gap(px(2.))
-                        .child(
-                            tabular(div())
-                                .text_size(px(TYPE_BODY - 1.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(if alarm { theme.danger } else { theme.ink }))
-                                .child(value),
-                        )
-                        .child(
-                            tabular(div())
-                                .text_size(px(TYPE_CAPTION))
-                                .text_color(rgb(if alarm { theme.danger } else { theme.faint }))
-                                .truncate()
-                                .child(note),
-                        )
-                }
-                Some(_) => div().flex().justify_end().child(caption("Hidden", theme)),
-                None => div().flex().justify_end().child(caption(
-                    if row.stale {
-                        "Not checked"
-                    } else {
-                        "No allowance"
-                    },
-                    theme,
-                )),
-            };
-            columns(
-                account.into_any_element(),
-                session.into_any_element(),
-                runway.into_any_element(),
-                left.into_any_element(),
-            )
-            .py(px(14.))
-            .border_b_1()
-            .border_color(rgb(theme.line))
-        });
-        let swatch = |fill: Rgba, text: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(div().w(px(14.)).h(px(6.)).rounded(px(3.)).bg(fill))
-                .child(text)
-        };
-        div().flex().flex_col().child(header).children(body).child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(SPACE_L))
-                .pt(px(SPACE_S))
-                .text_size(px(TYPE_CAPTION))
-                .text_color(rgb(theme.muted))
-                .child(swatch(rgb(theme.muted), "Lasts at the current pace"))
-                .child(swatch(alpha(theme.danger, 0.3), "Out until reset"))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(div().w(px(2.)).h(px(12.)).bg(rgb(theme.ink)))
-                        .child("Reset"),
-                ),
-        )
-    }
-
-    /// Allowance left over the next week: solid while it lasts, faint red from
-    /// the moment it runs out until it resets, and a tick at the reset.
-    fn runway_bar(
-        &self,
-        row: &LimitRow,
-        now: DateTime<Utc>,
-        at: impl Fn(DateTime<Utc>) -> f32,
-    ) -> Div {
-        let theme = self.theme();
-        let track = div()
-            .absolute()
-            .left_0()
-            .top(px(5.))
-            .h(px(6.))
-            .w_full()
-            .rounded(px(3.))
-            .bg(rgb(theme.track));
-        let bar = div().relative().h(px(16.)).w_full().child(track);
-        let Some(limit) = row.main.as_ref().filter(|_| !self.config.privacy) else {
-            return bar;
-        };
-        let reset = limit.resets_at.filter(|at| *at > now);
-        let (end, color) = match (row.out_at, reset) {
-            (Some(out), _) => (at(out), theme.danger),
-            (None, Some(reset)) => (at(reset), color(row.provider, self.config.dark)),
-            // No reset to measure against: show what is left.
-            (None, None) => (
-                (limit.remaining() / 100.) as f32,
-                color(row.provider, self.config.dark),
-            ),
-        };
-        bar.child(
-            div()
-                .absolute()
-                .left_0()
-                .top(px(5.))
-                .h(px(6.))
-                .w(relative(end.max(0.006)))
-                .rounded(px(3.))
-                .bg(rgb(color)),
-        )
-        .when_some(row.out_at.zip(reset), |bar, (out, reset)| {
-            let (from, to) = (at(out), at(reset));
-            bar.when(to > from, |bar| {
-                bar.child(
-                    div()
-                        .absolute()
-                        .top(px(5.))
-                        .h(px(6.))
-                        .left(relative(from))
-                        .w(relative(to - from))
-                        .bg(alpha(theme.danger, 0.3)),
-                )
-            })
-        })
-        .when_some(reset.filter(|reset| at(*reset) < 1.), |bar, reset| {
-            bar.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .h(px(16.))
-                    .w(px(2.))
-                    .left(relative(at(reset)))
-                    .bg(rgb(theme.ink)),
-            )
-        })
-    }
-
-    // ----- Cost and Tokens ----------------------------------------------------
-
-    fn flow_body(&self, width: f32, cx: &Context<Self>) -> Div {
-        let theme = self.theme();
-        let cost = self.mode == Mode::Cost;
-        let analysis = self.current();
-        let all = self.analysis_or_empty(self.derived.overview.value(), self.period, None);
-        let stacked = width < 1000.;
-        let accounts = self.account_list(&all, cost, cx);
-        let chart = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(SPACE_M))
-            .child(section_title(
-                format!(
-                    "{} per {}",
-                    if cost { "Spend" } else { "Tokens" },
-                    if self.period.bucket_seconds() < 86400 {
-                        "hour"
-                    } else {
-                        "day"
-                    }
-                ),
-                theme,
-            ))
-            .child(self.area_chart(&analysis, cost, cx));
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(40.))
-            .child(
-                div()
-                    .flex()
-                    .when(stacked, |row| row.flex_col().gap(px(SPACE_XL)))
-                    .when(!stacked, |row| row.gap(px(56.)))
-                    .child(
-                        div()
-                            .when(!stacked, |list| list.w(px(320.)).flex_shrink_0())
-                            .child(accounts),
-                    )
-                    .child(chart),
-            )
-            .child(self.totals_row(&analysis.totals, cost, width))
-            .child(self.mix(&analysis.totals))
-            .child(self.breakdown(&analysis, cost, width, cx))
-    }
-
-    fn account_list(&self, all: &Analysis, cost: bool, cx: &Context<Self>) -> Div {
-        let theme = self.theme();
-        let dark = self.config.dark;
-        let value = |totals: &Totals| -> f64 {
-            if cost {
-                totals.spend().unwrap_or(0.)
-            } else {
-                totals.tokens.total() as f64
-            }
-        };
-        let sum: f64 = all.providers.iter().map(value).sum();
+        let checking = self.loading || self.refreshing;
         let mut rows = self
             .visible_accounts()
             .into_iter()
-            .map(|status| (status.provider, &all.providers[status.provider.index()]))
-            .filter(|(_, totals)| totals.events > 0)
-            .collect::<Vec<_>>();
-        rows.sort_by(|a, b| value(b.1).total_cmp(&value(a.1)));
-        let top = rows
-            .first()
-            .map(|row| value(row.1))
-            .unwrap_or(0.)
-            .max(f64::MIN_POSITIVE);
-        let selected = self.provider;
-        div()
-            .flex()
-            .flex_col()
-            .child(section_title(
-                if cost {
-                    "Spend by account"
-                } else {
-                    "Tokens by account"
-                },
-                theme,
-            ))
-            .child(div().h(px(10.)))
-            .when(rows.is_empty(), |list| {
-                list.child(caption(
-                    if self.loading {
-                        "Loading history"
-                    } else {
-                        "No usage in this range"
-                    },
-                    theme,
-                ))
+            .map(|status| {
+                let plan = status
+                    .plan
+                    .as_deref()
+                    .map(views::plan_name)
+                    .unwrap_or_default();
+                LimitRow::new(status, &self.config, plan, checking, now)
             })
-            .children(rows.into_iter().map(|(provider, totals)| {
-                let on = selected == Some(provider);
-                let share = if sum > 0. {
-                    value(totals) / sum * 100.
-                } else {
-                    0.
-                };
-                let shown = if cost {
-                    totals
-                        .spend()
-                        .map(|v| self.money(v))
-                        .unwrap_or_else(|| "Not priced".into())
-                } else {
-                    self.number(totals.tokens.total())
-                };
-                let detail = if cost && totals.spend().is_none() {
-                    "No price reported".to_string()
-                } else {
-                    format!("{share:.1}%")
-                };
-                div()
-                    .id(SharedString::from(format!("account-{}", provider.key())))
-                    .mx(px(-10.))
-                    .px(px(10.))
-                    .py(px(SPACE_XS))
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .when(on, |row| row.bg(rgb(theme.wash)))
-                    .hover(|s| s.bg(rgb(theme.wash)))
-                    .when(selected.is_some() && !on, |row| row.opacity(0.5))
-                    .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
-                        let next = hovered.then_some(provider);
-                        if (*hovered || view.spotlight == Some(provider)) && view.spotlight != next
-                        {
-                            view.spotlight = next;
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        let next = if view.provider == Some(provider) {
-                            None
-                        } else {
-                            Some(provider)
-                        };
-                        view.perform(UiAction::Provider(next), window, cx)
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(SPACE_XS))
-                            .text_size(px(TYPE_BODY))
-                            .child(logo(provider, dark))
-                            .child(div().truncate().child(provider.account_name()))
-                            .child(
-                                tabular(div())
-                                    .text_size(px(TYPE_CAPTION))
-                                    .text_color(rgb(theme.muted))
-                                    .child(format!(
-                                        "{} {}",
-                                        totals.sessions,
-                                        if totals.sessions == 1 {
-                                            "session"
-                                        } else {
-                                            "sessions"
-                                        }
-                                    )),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                tabular(div())
-                                    .text_color(rgb(if cost && totals.spend().is_none() {
-                                        theme.faint
-                                    } else {
-                                        theme.ink
-                                    }))
-                                    .child(shown),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pl(px(LOGO + SPACE_XS))
-                            .pt(px(6.))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(div().flex_1().child(meter(
-                                (value(totals) / top) as f32,
-                                color(provider, dark),
-                                theme.track,
-                                3.,
-                            )))
-                            .child(
-                                tabular(div())
-                                    .text_size(px(TYPE_CAPTION))
-                                    .text_color(rgb(theme.muted))
-                                    .child(detail),
-                            ),
-                    )
-            }))
+            .collect::<Vec<_>>();
+        // Hidden limits keep a fixed order, which would otherwise give them away.
+        if !self.config.privacy {
+            outlook::sort(&mut rows, now);
+        }
+        rows
     }
 
-    fn area_chart(&self, analysis: &Analysis, cost: bool, cx: &Context<Self>) -> Stateful<Div> {
-        let theme = self.theme();
-        let dark = self.config.dark;
-        let value = |bucket: &token_usage::analytics::Bucket, provider: Provider| {
-            if cost {
-                bucket.cost[provider.index()]
-            } else {
-                bucket.tokens[provider.index()] as f64
-            }
-        };
-        // Largest account at the bottom, so the biggest band sits on the axis.
-        let mut series = Provider::ALL
-            .into_iter()
-            .map(|provider| {
-                let total: f64 = analysis.buckets.iter().map(|b| value(b, provider)).sum();
-                (provider, total)
-            })
-            .filter(|(_, total)| *total > 0.)
-            .collect::<Vec<_>>();
-        series.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let count = analysis.buckets.len();
-        let totals = analysis
-            .buckets
+    /// Nothing has been read from any tool, so there is nothing to measure yet.
+    pub(super) fn first_run(&self) -> bool {
+        self.visible_accounts()
             .iter()
-            .map(|bucket| series.iter().map(|(p, _)| value(bucket, *p)).sum::<f64>())
-            .collect::<Vec<_>>();
-        let max = totals.iter().copied().fold(0., f64::max);
-        let (step, ticks) = charts::nice_scale(max);
-        let top = step * ticks as f64;
-        let axis = |value: f64| {
-            if self.config.privacy {
-                String::new()
-            } else if cost {
-                charts::short_money(value, step)
-            } else {
-                charts::short_number(value)
-            }
-        };
-        let hovered = self
-            .hovered
-            .filter(|(chart, index)| *chart == "area" && *index < count)
-            .map(|(_, index)| index);
-        let spotlight = self.spotlight;
-        // Cumulative tops per layer: layers[k][i] is the top of layer k at bucket i.
-        let mut running = vec![0f64; count];
-        let layers = series
-            .iter()
-            .map(|(provider, _)| {
-                for (i, bucket) in analysis.buckets.iter().enumerate() {
-                    running[i] += value(bucket, *provider);
-                }
-                let dim = spotlight.is_some_and(|p| p != *provider);
-                (color(*provider, dark), running.clone(), dim)
+            .all(|status| status.limits.is_empty() && !self.has_records[status.provider.index()])
+    }
+
+    pub(super) fn usage_page(&self, width: f32, cx: &Context<Self>) -> Div {
+        let columns = Columns::new(width);
+        let page = div()
+            .w_full()
+            .max_w(px(MAX_WIDTH))
+            .mx_auto()
+            .px(px(columns.pad))
+            .pt(px(SPACE_XS))
+            .pb(px(SPACE_XL))
+            .flex()
+            .flex_col();
+        if self.first_run() {
+            return page.child(self.welcome(cx));
+        }
+        let limits = self.mode == Mode::Limits;
+        let controls = div()
+            .flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .gap(px(SPACE_S))
+            .when(!limits, |row| {
+                row.child(self.range_control(width < 1040., cx))
             })
-            .collect::<Vec<_>>();
-        // A dot on each account's line at the hovered day.
-        let dots = hovered
-            .map(|index| {
-                let x = slot_x(index, count);
-                let mut below = 0f64;
-                layers
-                    .iter()
-                    .filter_map(|(shade, line, _)| {
-                        let own = line[index] - below;
-                        below = line[index];
-                        (own > 0. && top > 0.).then(|| {
-                            div()
-                                .absolute()
-                                .left(relative(x))
-                                .top(relative(1. - (line[index] / top) as f32))
-                                .ml(px(-4.5))
-                                .mt(px(-4.5))
-                                .size(px(9.))
-                                .rounded_full()
-                                .border_2()
-                                .border_color(rgb(theme.panel))
-                                .bg(rgb(*shade))
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        // Dark backgrounds need a stronger fill, or warm colors turn brown.
-        let fill_alpha = if dark { (0.78, 0.22) } else { (0.4, 0.1) };
-        let painted = self.plot_bounds.clone();
-        let plot = canvas(
-            move |_, _, _| {},
-            move |bounds, _, window, _| {
-                painted.set(Some(bounds));
-                if count == 0 || top <= 0. {
-                    return;
-                }
-                let w = f32::from(bounds.size.width);
-                let h = f32::from(bounds.size.height);
-                let x = |i: usize| bounds.origin.x + px(slot_x(i, count) * w);
-                let y = |v: f64| bounds.origin.y + px(h - (v / top) as f32 * h);
-                // Monotone curves (Fritsch-Carlson): smooth, but never above or
-                // below the values on either side, so no false peaks.
-                let tangents = |line: &[f64]| -> Vec<f64> {
-                    let d = (0..count.saturating_sub(1))
-                        .map(|i| line[i + 1] - line[i])
-                        .collect::<Vec<_>>();
-                    (0..count)
-                        .map(|i| {
-                            if i == 0 {
-                                d.first().copied().unwrap_or(0.)
-                            } else if i == count - 1 {
-                                d[i - 1]
-                            } else if d[i - 1] * d[i] <= 0. {
-                                0.
-                            } else {
-                                2. / (1. / d[i - 1] + 1. / d[i])
-                            }
-                        })
-                        .collect()
-                };
-                let segment =
-                    |builder: &mut PathBuilder, line: &[f64], m: &[f64], a: usize, b: usize| {
-                        let third = (b as f64 - a as f64) / 3.;
-                        builder.cubic_bezier_to(
-                            point(x(b), y(line[b])),
-                            point(x(a) + (x(b) - x(a)) / 3., y(line[a] + m[a] * third)),
-                            point(x(b) - (x(b) - x(a)) / 3., y(line[b] - m[b] * third)),
-                        );
-                    };
-                let trace = |builder: &mut PathBuilder, line: &[f64], forward: bool| {
-                    let m = tangents(line);
-                    if forward {
-                        for i in 1..count {
-                            segment(builder, line, &m, i - 1, i);
-                        }
-                    } else {
-                        for i in (0..count - 1).rev() {
-                            segment(builder, line, &m, i + 1, i);
-                        }
-                    }
-                };
-                let zero = vec![0f64; count];
-                let mut below: &[f64] = &zero;
-                for (shade, line, dim) in &layers {
-                    let mut fill = PathBuilder::fill();
-                    fill.move_to(point(x(0), y(below[0])));
-                    fill.line_to(point(x(0), y(line[0])));
-                    trace(&mut fill, line, true);
-                    fill.line_to(point(x(count - 1), y(below[count - 1])));
-                    trace(&mut fill, below, false);
-                    fill.close();
-                    if let Ok(path) = fill.build() {
-                        // Strong at the line, fading toward the axis, so warm
-                        // colors stay bright on dark backgrounds.
-                        let (top_alpha, bottom_alpha) =
-                            if *dim { (0.08, 0.04) } else { fill_alpha };
-                        window.paint_path(
-                            path,
-                            linear_gradient(
-                                180.,
-                                linear_color_stop(alpha(*shade, top_alpha), 0.),
-                                linear_color_stop(alpha(*shade, bottom_alpha), 1.),
-                            ),
-                        );
-                    }
-                    // Outline only where this account used something, so an idle
-                    // account does not draw a line over the one below it.
-                    let m = tangents(line);
-                    let own = |i: usize| line[i] - below[i] > 0.;
-                    let mut stroke = PathBuilder::stroke(px(if *dim { 1. } else { 1.75 }));
-                    let mut open = false;
-                    for i in 1..count {
-                        if own(i - 1) || own(i) {
-                            if !open {
-                                stroke.move_to(point(x(i - 1), y(line[i - 1])));
-                                open = true;
-                            }
-                            segment(&mut stroke, line, &m, i - 1, i);
-                        } else {
-                            open = false;
-                        }
-                    }
-                    if count == 1 && own(0) {
-                        stroke.move_to(point(x(0) - px(4.), y(line[0])));
-                        stroke.line_to(point(x(0) + px(4.), y(line[0])));
-                    }
-                    if let Ok(path) = stroke.build() {
-                        window.paint_path(path, alpha(*shade, if *dim { 0.25 } else { 1. }));
-                    }
-                    below = line;
-                }
-            },
-        )
-        .size_full();
-        let labels = if count == 0 {
-            vec![]
+            .child(self.pills("mode", MODES.to_vec(), self.mode, UiAction::Mode, 34., cx));
+        let (title, note) = if limits {
+            self.limits_words(&self.limit_rows())
         } else {
-            let mut picks = vec![0, count / 2, count - 1];
-            picks.dedup();
-            picks
-                .into_iter()
-                .map(|index| self.bucket_name(analysis.buckets[index].start, false))
-                .collect::<Vec<_>>()
+            self.flow_words()
         };
-        let shown = |v: f64| {
-            if cost {
-                self.money(v)
-            } else {
-                self.number(v as u64)
-            }
-        };
-        // Hover card: the bucket, each account in it, and the total.
-        let card = hovered.map(|index| {
-            let bucket = &analysis.buckets[index];
-            let x = slot_x(index, count);
-            let rows = series
-                .iter()
-                .map(|(provider, _)| (*provider, value(bucket, *provider)))
-                .filter(|(_, v)| *v > 0.)
-                .collect::<Vec<_>>();
-            let body = div()
-                .w(px(210.))
-                .p(px(10.))
-                .rounded(px(10.))
-                .bg(rgb(theme.panel))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .shadow(vec![BoxShadow {
-                    color: hsla(0., 0., 0., if dark { 0.4 } else { 0.12 }),
-                    offset: point(px(0.), px(6.)),
-                    blur_radius: px(18.),
-                    spread_radius: px(0.),
-                }])
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .text_size(px(TYPE_CAPTION))
-                .child(
-                    div()
-                        .text_color(rgb(theme.muted))
-                        .child(self.bucket_name(bucket.start, true)),
-                )
-                .children(rows.into_iter().map(|(provider, v)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .size(px(8.))
-                                .rounded(px(2.))
-                                .bg(rgb(color(provider, dark))),
-                        )
-                        .child(div().flex_1().truncate().child(provider.account_name()))
-                        .child(tabular(div()).child(shown(v)))
-                }))
-                .child(
-                    div()
-                        .pt(px(6.))
-                        .border_t_1()
-                        .border_color(rgb(theme.line))
-                        .flex()
-                        .justify_between()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Total")
-                        .child(tabular(div()).child(shown(totals[index]))),
-                );
-            let anchored = div().absolute().top(px(SPACE_XS));
-            let anchored = if x < 0.55 {
-                anchored.left(relative(x)).ml(px(12.))
-            } else {
-                anchored.right(relative(1. - x)).mr(px(12.))
-            };
-            (x, anchored.child(body))
-        });
-        let gridline = |fraction: f32| {
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(relative(fraction))
-                .h(px(1.))
-                .bg(rgb(theme.grid))
-        };
-        div()
-            .id("area-chart")
-            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                if !hovered && view.hovered.is_some_and(|h| h.0 == "area") {
-                    view.hovered = None;
-                    cx.notify();
-                }
-            }))
+        let words = div()
             .flex()
             .flex_col()
-            .gap(px(SPACE_XS))
-            // Hover is read on the whole chart block, not the plot alone, and
-            // mapped onto the painted plot, so nothing drawn over the plot can
-            // swallow it.
-            .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
-                let Some(bounds) = view.plot_bounds.get() else {
-                    return;
-                };
-                let inside = count > 0 && bounds.contains(&event.position);
-                let hovered = inside.then(|| {
-                    let fraction = f32::from(event.position.x - bounds.origin.x)
-                        / f32::from(bounds.size.width).max(1.);
-                    ("area", nearest_slot(fraction, count))
-                });
-                if view.hovered != hovered
-                    && (hovered.is_some() || view.hovered.is_some_and(|h| h.0 == "area"))
-                {
-                    view.hovered = hovered;
-                    cx.notify();
-                }
-            }))
+            .min_w_0()
+            .gap(px(if limits { SPACE_XS } else { SPACE_2XS }))
             .child(
-                div()
-                    .h(px(CHART_HEIGHT))
-                    .flex()
-                    .gap(px(10.))
-                    .child(
-                        tabular(div())
-                            .w(px(AXIS_WIDTH))
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .justify_between()
-                            .items_end()
-                            .text_size(px(TYPE_CAPTION - 1.))
-                            .text_color(rgb(theme.faint))
-                            .child(axis(top))
-                            .child(axis(top / 2.))
-                            .child(axis(0.)),
-                    )
-                    .child(
-                        div()
-                            .id("area-plot")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .relative()
-                            .border_b_1()
-                            .border_color(rgb(theme.line))
-                            .child(gridline(0.))
-                            .child(gridline(0.5))
-                            .child(plot)
-                            .when(count == 0 || max <= 0., |plot| {
-                                plot.child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(caption("No usage in this range", theme)),
-                                )
-                            })
-                            .when_some(card.as_ref().map(|(x, _)| *x), |plot, x| {
-                                plot.child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .bottom_0()
-                                        .left(relative(x))
-                                        .w(px(1.))
-                                        .bg(alpha(theme.ink, 0.3)),
-                                )
-                            })
-                            .children(dots)
-                            .when_some(card.map(|(_, card)| card), |plot, card| plot.child(card)),
-                    ),
+                tabular(div())
+                    .text_size(px(match (limits, columns.stacked) {
+                        (true, false) => 32.,
+                        (true, true) => 24.,
+                        (false, false) => 44.,
+                        (false, true) => 34.,
+                    }))
+                    .line_height(relative(1.15))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
             )
             .child(
                 tabular(div())
-                    .ml(px(AXIS_WIDTH + 10.))
+                    .text_size(px(16.))
+                    .text_color(rgb(theme_muted(self)))
+                    .child(note),
+            );
+        page.gap(px(18.))
+            .child(
+                div()
+                    .px(px(ROW_PAD + 2.))
                     .flex()
-                    .justify_between()
-                    .text_size(px(TYPE_CAPTION - 1.))
-                    .text_color(rgb(theme.faint))
-                    .children(labels),
+                    .gap(px(SPACE_M))
+                    .when(columns.stacked, |head| head.flex_col())
+                    .when(!columns.stacked, |head| head.items_start())
+                    .child(words.when(!columns.stacked, |words| words.flex_1()))
+                    .child(controls),
             )
+            .child(if limits {
+                self.limits_body(columns, cx)
+            } else {
+                self.flow_body(columns, cx)
+            })
+    }
+
+    // ----- Limits -----------------------------------------------------------
+
+    pub(super) fn limits_words(&self, rows: &[LimitRow]) -> (String, String) {
+        if self.config.privacy {
+            (
+                "Limits are hidden".into(),
+                "Turn privacy mode off in Settings to see them.".into(),
+            )
+        } else {
+            outlook::headline(rows, self.now)
+        }
+    }
+
+    fn limits_body(&self, columns: Columns, cx: &Context<Self>) -> Div {
+        let theme = self.theme();
+        let now = self.now;
+        let rows = self.limit_rows();
+        let mut keyed = self.config.privacy;
+        let mut body = div().flex().flex_col().gap(px(18.));
+        for group in outlook::Group::ALL {
+            let hidden = self.config.privacy;
+            let list = rows
+                .iter()
+                .filter(|row| {
+                    if hidden {
+                        group == outlook::Group::Room
+                    } else {
+                        row.group(now) == group
+                    }
+                })
+                .collect::<Vec<_>>();
+            let Some(first) = list.first() else {
+                continue;
+            };
+            // The dashed line is named once, over the first band that has one.
+            let even = first.even(now).filter(|_| !keyed && columns.bar >= 400.);
+            keyed |= even.is_some();
+            let title = div()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.muted))
+                .whitespace_nowrap()
+                .child(if hidden { "Tools" } else { group.title() });
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(SPACE_2XS))
+                    .child(
+                        div()
+                            .h(px(22.))
+                            .px(px(ROW_PAD + 2.))
+                            .flex()
+                            .items_center()
+                            .gap(px(columns.gap))
+                            .child(div().w(px(columns.name)).flex_shrink_0().child(title))
+                            .when_some(even, |row, even| {
+                                let at = even as f32 / 100.;
+                                let note = div()
+                                    .absolute()
+                                    .top_0()
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(TYPE_CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .whitespace_nowrap()
+                                    .child("Even pace: used up exactly at the reset");
+                                row.child(div().relative().flex_1().h_full().child(if at < 0.6 {
+                                    note.left(relative(at))
+                                } else {
+                                    note.right(relative(1. - at))
+                                }))
+                                .child(div().flex_shrink_0().w(px(columns.figure
+                                    + columns.side
+                                    + CHEVRON
+                                    + columns.gap * 2.)))
+                            }),
+                    )
+                    .children(
+                        list.into_iter()
+                            .map(|row| self.limit_band(row, columns, cx)),
+                    ),
+            );
+        }
+        body.children(self.spend_strip(columns, cx))
+    }
+
+    fn limit_band(&self, row: &LimitRow, columns: Columns, cx: &Context<Self>) -> Div {
+        let theme = self.theme();
+        let now = self.now;
+        let provider = row.provider;
+        let open = self.open == Some(provider);
+        let hidden = self.config.privacy;
+        let left = row.left(now).filter(|_| !hidden);
+        let bar = self.bar(Bar {
+            provider,
+            share: left.unwrap_or(0.) as f32 / 100.,
+            height: if columns.stacked { 40. } else { 54. },
+            width: columns.bar,
+            text: if hidden {
+                "Hidden".into()
+            } else {
+                row.says(now, false)
+            },
+            alarm: !hidden && row.alarm(now),
+            end: row.back(now).filter(|_| !hidden),
+            even: row
+                .even(now)
+                .filter(|_| !hidden)
+                .map(|even| even as f32 / 100.),
+            stacked: columns.stacked,
+        });
+        let figure = tabular(div())
+            .flex()
+            .items_end()
+            .justify_end()
+            .gap(px(5.))
+            .map(|cell| match left {
+                Some(left) => cell
+                    .child(
+                        div()
+                            .text_size(px(if columns.stacked { 22. } else { 28. }))
+                            .line_height(relative(1.1))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(outlook::percent(left)),
+                    )
+                    .child(small("left", theme).pb(px(if columns.stacked { 1.5 } else { 3. }))),
+                None => cell.child(small(
+                    if hidden {
+                        analytics::hidden_value()
+                    } else if row.gap == Some(Gap::NoLimit) {
+                        ""
+                    } else {
+                        "No reading"
+                    },
+                    theme,
+                )),
+            });
+        let terms = self.terms(row);
+        let name = div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .line_height(relative(1.3))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(row.name()),
+            )
+            .when(!terms.is_empty(), |name| {
+                name.child(small(terms, theme).truncate())
+            });
+        let chevron = icon(if open { "chevron-up" } else { "chevron" }, theme).size(px(CHEVRON));
+        let line = self
+            .focusable(div().id(SharedString::from(format!("band-{}", provider.key()))))
+            .w_full()
+            .px(px(ROW_PAD))
+            .rounded(px(16.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(theme.wash)))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.perform(UiAction::Open(provider), window, cx)
+            }))
+            .flex();
+        let line = if columns.stacked {
+            line.flex_col()
+                .py(px(SPACE_XS))
+                .gap(px(SPACE_XS))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(SPACE_S))
+                        .child(name.flex_1())
+                        .child(figure)
+                        .child(chevron),
+                )
+                .child(bar)
+                .children(self.session_line(row, true))
+        } else {
+            line.h(px(72.))
+                .items_center()
+                .gap(px(columns.gap))
+                .child(name.w(px(columns.name)).flex_shrink_0())
+                .child(bar)
+                .child(figure.w(px(columns.figure)).flex_shrink_0())
+                .child(
+                    div()
+                        .w(px(columns.side))
+                        .flex_shrink_0()
+                        .children(self.session_line(row, false)),
+                )
+                .child(chevron)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .rounded(px(16.))
+            .when(open, |band| band.bg(rgb(theme.open)))
+            .child(line)
+            .when(open, |band| band.child(self.limit_facts(row, columns)))
+    }
+
+    /// "Max 5x, weekly", or when an older reading was taken.
+    fn terms(&self, row: &LimitRow) -> String {
+        match row.old {
+            Some(at) => format!("Read {}", past(at, self.now)),
+            None => row.terms(),
+        }
+    }
+
+    /// The short window beside the long one.
+    fn session_line(&self, row: &LimitRow, wide: bool) -> Option<Div> {
+        let theme = self.theme();
+        let now = self.now;
+        if self.config.privacy {
+            return None;
+        }
+        let Some(limit) = &row.session else {
+            return (!wide && row.main.is_some()).then(|| caption("No 5-hour limit", theme));
+        };
+        // A window past its reset is full again; the next refresh confirms it.
+        let left = if limit.expired(now) {
+            100.
+        } else {
+            limit.remaining()
+        };
+        let low = left <= 10.;
+        let resets = match limit.resets_at {
+            Some(at) if at > now => {
+                format!("Resets {}", outlook::when(at, now).replace("today ", ""))
+            }
+            Some(_) => "Just reset".into(),
+            None => "Starts when you use it".into(),
+        };
+        let amount = tabular(div())
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(if low { theme.danger } else { theme.ink }))
+            .child(format!("{} left", outlook::percent(left)));
+        let line = div()
+            .flex()
+            .justify_between()
+            .text_size(px(TYPE_CAPTION))
+            .line_height(relative(1.25))
+            .child(div().text_color(rgb(theme.muted)).child("5-hour"));
+        Some(if wide {
+            line.justify_start()
+                .gap(px(SPACE_XS))
+                .child(amount)
+                .child(div().text_color(rgb(theme.muted)).child(resets))
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .child(line.child(amount))
+                .child(meter(
+                    left as f32 / 100.,
+                    if low {
+                        theme.danger
+                    } else {
+                        color(row.provider, self.config.dark)
+                    },
+                    theme.track,
+                    5.,
+                ))
+                .child(
+                    tabular(caption(resets, theme))
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.muted))
+                        .truncate(),
+                )
+        })
+    }
+
+    /// Everything else the tool reports, under its open band.
+    fn limit_facts(&self, row: &LimitRow, columns: Columns) -> Div {
+        let theme = self.theme();
+        let mut facts = if self.config.privacy {
+            vec![]
+        } else {
+            row.facts(self.now)
+        };
+        if let Some(month) = self.derived.month.value() {
+            let totals = &month.providers[row.provider.index()];
+            if totals.events > 0 {
+                facts.push(Fact {
+                    name: "Last 30 days".into(),
+                    value: self.spend(totals),
+                    note: format!("{} tokens", self.number(totals.tokens.total())),
+                });
+            }
+        }
+        // Why a reading is missing or old, in the words of the check itself.
+        let why = self
+            .data()
+            .providers
+            .get(row.provider.index())
+            .filter(|_| row.main.is_none() || row.old.is_some())
+            .map(|status| status.detail.clone());
+        div()
+            .pr(px(ROW_PAD))
+            .pl(px(if columns.stacked {
+                ROW_PAD
+            } else {
+                ROW_PAD + 2. + columns.name + columns.gap
+            }))
+            .pt(px(SPACE_2XS))
+            .pb(px(22.))
+            .flex()
+            .flex_col()
+            .gap(px(SPACE_M))
+            .when(!facts.is_empty(), |body| {
+                body.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(px(SPACE_M))
+                        .gap_y(px(SPACE_M))
+                        .children(facts.into_iter().map(|fact| {
+                            div()
+                                .w(px(176.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(SPACE_2XS))
+                                .child(label(fact.name, theme))
+                                .child(
+                                    tabular(div())
+                                        .text_size(px(18.))
+                                        .line_height(relative(1.2))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(fact.value),
+                                )
+                                .when(!fact.note.is_empty(), |cell| {
+                                    cell.child(label(fact.note, theme))
+                                })
+                        })),
+                )
+            })
+            .when_some(why, |body, why| body.child(label(why, theme)))
+    }
+
+    /// A bar with words on it. The words go after the fill when they fit there.
+    fn bar(&self, bar: Bar) -> Div {
+        let theme = self.theme();
+        let paint = band(bar.provider, self.config.dark);
+        let share = bar.share.clamp(0., 1.);
+        let radius = px(if bar.height > 30. { 12. } else { 6. });
+        let filled = share * bar.width;
+        let need = bar.text.len() as f32 * 7.4 + if bar.alarm { 46. } else { 28. };
+        let room = bar.width - filled;
+        let after = share < 0.55 && room >= need || room > filled.max(need);
+        let end = bar
+            .end
+            .filter(|_| (if after { room } else { bar.width }) - need > 130.);
+        div()
+            .relative()
+            .map(|track| bar_place(track, bar.stacked))
+            .h(px(bar.height))
+            .rounded(radius)
+            .overflow_hidden()
+            .bg(rgb(paint.track))
+            .when(share > 0., |track| {
+                track.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .h_full()
+                        .w(relative(share))
+                        .min_w(px(6.))
+                        .rounded_l(radius)
+                        .when(share > 0.985, |fill| fill.rounded_r(radius))
+                        .bg(rgb(paint.fill))
+                        .when(share <= 0.985, |fill| {
+                            fill.child(
+                                div()
+                                    .absolute()
+                                    .right_0()
+                                    .top_0()
+                                    .h_full()
+                                    .w(px(4.))
+                                    .bg(rgb(paint.edge)),
+                            )
+                        }),
+                )
+            })
+            .when_some(bar.even, |track, even| {
+                let even = even.clamp(0., 1.);
+                // Words are never struck through: the line parts around them.
+                let start = if after && share > 0. { filled } else { 0. };
+                let behind = (start..start + need).contains(&(even * bar.width));
+                let line = || {
+                    div()
+                        .absolute()
+                        .left(relative(even))
+                        .border_l_2()
+                        .border_dashed()
+                        .border_color(alpha(theme.ink, 0.72))
+                };
+                if behind {
+                    let part = px(bar.height * 0.22);
+                    track
+                        .child(line().top_0().h(part))
+                        .child(line().bottom_0().h(part))
+                } else {
+                    track.child(line().top_0().h_full())
+                }
+            })
+            .child(
+                tabular(div())
+                    .absolute()
+                    .top_0()
+                    .h_full()
+                    .map(|text| {
+                        if after && share > 0. {
+                            text.left(relative(share)).ml(px(14.))
+                        } else {
+                            text.left(px(16.))
+                        }
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .whitespace_nowrap()
+                    .text_size(px(TYPE_BODY))
+                    .text_color(rgb(if bar.alarm { theme.danger } else { theme.ink }))
+                    .when(bar.alarm, |text| {
+                        text.font_weight(FontWeight::SEMIBOLD).child(
+                            icon("alert", theme)
+                                .size(px(16.))
+                                .text_color(rgb(theme.danger)),
+                        )
+                    })
+                    .child(bar.text),
+            )
+            .when_some(end, |track, end| {
+                track.child(
+                    tabular(div())
+                        .absolute()
+                        .top_0()
+                        .h_full()
+                        .right(px(16.))
+                        .flex()
+                        .items_center()
+                        .whitespace_nowrap()
+                        .text_size(px(TYPE_BODY))
+                        .text_color(rgb(theme.muted))
+                        .child(end),
+                )
+            })
+    }
+
+    /// Cost and tokens in one quiet line under the limits, and the way to them.
+    fn spend_strip(&self, columns: Columns, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let theme = self.theme();
+        let month = self
+            .derived
+            .month
+            .value()
+            .filter(|month| month.totals.events > 0)?;
+        let today = self.derived.today.value();
+        let figures = [
+            ("Cost, last 30 days", self.spend(&month.totals)),
+            (
+                "Tokens, last 30 days",
+                self.number(month.totals.tokens.total()),
+            ),
+            (
+                "Cost today",
+                today
+                    .as_ref()
+                    .map(|today| self.spend(&today.totals))
+                    .unwrap_or_else(|| analytics::empty_value().into()),
+            ),
+        ];
+        let first = month.buckets.first().map(|bucket| bucket.start);
+        let ends = first.map(|first| {
+            div()
+                .flex()
+                .justify_between()
+                .text_size(px(12.))
+                .line_height(relative(1.2))
+                .text_color(rgb(theme.muted))
+                .child(short_day(first))
+                .child(short_day(self.now))
+        });
+        Some(
+            self.focusable(div().id("to-cost"))
+                .mx(px(ROW_PAD))
+                .pt(px(ROW_PAD))
+                .cursor_pointer()
+                .on_click(cx.listener(|view, _, window, cx| {
+                    view.period = Period::Month;
+                    view.perform(UiAction::Mode(Mode::Cost), window, cx)
+                }))
+                .child(
+                    div()
+                        .pt(px(ROW_PAD))
+                        .border_t_1()
+                        .border_color(rgb(theme.line))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x(px(if columns.stacked { SPACE_L } else { 44. }))
+                        .gap_y(px(SPACE_S))
+                        .children(figures.into_iter().map(|(name, value)| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .flex_shrink_0()
+                                .child(label(name, theme))
+                                .child(
+                                    tabular(div())
+                                        .text_size(px(20.))
+                                        .line_height(relative(1.25))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(value),
+                                )
+                        }))
+                        .when(!columns.stacked, |strip| {
+                            strip.child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(120.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(5.))
+                                    .child(columns::spark(&month, self.config.dark))
+                                    .children(ends),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(3.))
+                                .flex_shrink_0()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("See cost")
+                                .child(
+                                    icon("arrow", theme)
+                                        .size(px(15.))
+                                        .text_color(rgb(theme.ink)),
+                                ),
+                        ),
+                ),
+        )
+    }
+
+    // ----- Cost and Tokens --------------------------------------------------
+
+    /// The analysis behind the chart and its bands: every tool, in the range.
+    pub(super) fn current(&self) -> Arc<Analysis> {
+        self.analysis_or_empty(self.derived.overview.value(), self.period, None)
+    }
+
+    fn flow_words(&self) -> (String, String) {
+        let analysis = self.current();
+        let totals = &analysis.totals;
+        let cost = self.mode == Mode::Cost;
+        let title = if cost {
+            self.spend(totals)
+        } else {
+            format!("{} tokens", self.number(totals.tokens.total()))
+        };
+        let mut range = range_words(self.period);
+        if let Some(first) = range.get_mut(0..1) {
+            first.make_ascii_uppercase();
+        }
+        let mut note = format!(
+            "{range}, {} {}.",
+            self.count(totals.sessions),
+            if totals.sessions == 1 {
+                "session"
+            } else {
+                "sessions"
+            }
+        );
+        if cost {
+            note.push_str(
+                match (totals.reported_rows > 0, totals.estimated_rows > 0) {
+                    (_, false) => " Reported by your tools, not your bill.",
+                    (false, true) => " Estimated at API rates, not your bill.",
+                    (true, true) => " Partly estimated at API rates, not your bill.",
+                },
+            );
+        }
+        (title, note)
+    }
+
+    fn flow_body(&self, columns: Columns, cx: &Context<Self>) -> Div {
+        let cost = self.mode == Mode::Cost;
+        let analysis = self.current();
+        let width = columns.bar
+            + if columns.stacked {
+                0.
+            } else {
+                columns.name + columns.figure + columns.side + CHEVRON + columns.gap * 4.
+            };
+        let rows = match self.group {
+            Group::Tool => self.tool_bands(&analysis, cost, columns, cx),
+            Group::Model | Group::Project => self.split_bands(&analysis, cost, columns, cx),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .child(
+                div()
+                    .px(px(ROW_PAD + 2.))
+                    .child(self.columns_chart(&analysis, cost, width, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .px(px(ROW_PAD + 2.))
+                            .min_h(px(44.))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(14.))
+                            .child(heading("Where it went"))
+                            .child(self.pills(
+                                "group",
+                                vec![
+                                    (Group::Tool, "Tools"),
+                                    (Group::Model, "Models"),
+                                    (Group::Project, "Projects"),
+                                ],
+                                self.group,
+                                UiAction::Group,
+                                28.,
+                                cx,
+                            )),
+                    )
+                    .children(rows),
+            )
+            .when(analysis.totals.events > 0, |body| {
+                body.child(
+                    div()
+                        .mx(px(ROW_PAD + 2.))
+                        .pt(px(SPACE_L))
+                        .border_t_1()
+                        .border_color(rgb(self.theme().line))
+                        .flex()
+                        .flex_col()
+                        .gap(px(SPACE_XL))
+                        .child(self.totals_row(&analysis.totals, cost, width))
+                        .child(self.mix(&analysis.totals)),
+                )
+            })
+    }
+
+    fn tool_bands(
+        &self,
+        analysis: &Analysis,
+        cost: bool,
+        columns: Columns,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = self.theme();
+        let mut list = self
+            .visible_accounts()
+            .into_iter()
+            .map(|status| (status, &analysis.providers[status.provider.index()]))
+            .collect::<Vec<_>>();
+        list.sort_by(|a, b| measure(b.1, cost).total_cmp(&measure(a.1, cost)));
+        let sum = measure(&analysis.totals, cost).max(f64::MIN_POSITIVE);
+        let mut rows = vec![];
+        for (status, totals) in list {
+            let provider = status.provider;
+            if totals.events == 0 {
+                // A tool that counts credits says so instead of going missing.
+                let credits = runway::binding(status, self.now).and_then(|l| l.credits.as_ref());
+                if let Some(credits) = credits {
+                    let left = (credits.limit - credits.used).max(0.);
+                    let note = format!(
+                        "Reports credits, not {}. {} credits left.",
+                        if cost { "dollars" } else { "tokens" },
+                        self.count(left.round() as usize)
+                    );
+                    rows.push(
+                        div()
+                            .px(px(ROW_PAD + 2.))
+                            .min_h(px(48.))
+                            .flex()
+                            .items_center()
+                            .gap(px(columns.gap))
+                            .child(tool_name(provider.account_name(), columns.name))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(rgb(theme.muted))
+                                    .child(note),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                continue;
+            }
+            let open = self.open == Some(provider);
+            let share = measure(totals, cost) / sum;
+            let bar = self.bar(Bar {
+                provider,
+                share: if self.config.privacy {
+                    0.
+                } else {
+                    share as f32
+                },
+                height: if columns.stacked { 28. } else { 36. },
+                width: columns.bar,
+                text: self.share_words(totals, cost, share),
+                alarm: false,
+                end: None,
+                even: None,
+                stacked: columns.stacked,
+            });
+            let line = self.flow_line(
+                provider.account_name().into(),
+                columns,
+                bar,
+                self.figure(totals, cost),
+                sessions(self, totals),
+                Some(open),
+            );
+            rows.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(16.))
+                    .when(open, |band| band.bg(rgb(theme.open)))
+                    .child(
+                        self.focusable(
+                            div().id(SharedString::from(format!("flow-{}", provider.key()))),
+                        )
+                        .rounded(px(16.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme.wash)))
+                        .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
+                            let next = hovered.then_some(provider);
+                            if (*hovered || view.spotlight == Some(provider))
+                                && view.spotlight != next
+                            {
+                                view.spotlight = next;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.perform(UiAction::Open(provider), window, cx)
+                        }))
+                        .child(line),
+                    )
+                    .when(open, |band| {
+                        band.child(self.tool_split(provider, analysis, cost, columns))
+                    })
+                    .into_any_element(),
+            );
+        }
+        if rows.is_empty() {
+            rows.push(self.no_usage());
+        }
+        rows
+    }
+
+    /// Which models and projects one tool's usage went to.
+    fn tool_split(
+        &self,
+        provider: Provider,
+        analysis: &Analysis,
+        cost: bool,
+        columns: Columns,
+    ) -> Div {
+        let theme = self.theme();
+        let models = analysis
+            .models
+            .iter()
+            .filter(|row| row.provider == provider)
+            .map(|row| (row.model.clone(), &row.totals))
+            .collect::<Vec<_>>();
+        let insights = self.derived.insights.value();
+        let projects = insights.as_ref().map(|insights| {
+            insights
+                .projects
+                .iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    (
+                        self.project_name(index, row),
+                        &row.providers[provider.index()],
+                    )
+                })
+                .filter(|(_, totals)| totals.events > 0)
+                .collect::<Vec<_>>()
+        });
+        let list = |name: &'static str, mut rows: Vec<(String, &Totals)>| {
+            rows.sort_by(|a, b| measure(b.1, cost).total_cmp(&measure(a.1, cost)));
+            let more = rows.len().saturating_sub(5);
+            div()
+                .flex_1()
+                .min_w(px(220.))
+                .flex()
+                .flex_col()
+                .gap(px(SPACE_XS))
+                .child(label(name, theme))
+                .children(rows.into_iter().take(5).map(|(name, totals)| {
+                    div()
+                        .flex()
+                        .gap(px(SPACE_M))
+                        .child(div().flex_1().min_w_0().truncate().child(name))
+                        .child(
+                            tabular(div())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(self.figure(totals, cost)),
+                        )
+                }))
+                .when(more > 0, |list| {
+                    list.child(label(format!("And {more} more"), theme))
+                })
+        };
+        div()
+            .pl(px(if columns.stacked {
+                ROW_PAD
+            } else {
+                ROW_PAD + 2. + columns.name + columns.gap
+            }))
+            .pr(px(ROW_PAD + 2.))
+            .pt(px(SPACE_2XS))
+            .pb(px(20.))
+            .flex()
+            .flex_wrap()
+            .gap_x(px(56.))
+            .gap_y(px(SPACE_M))
+            .child(list("Models", models))
+            .child(match projects {
+                Some(projects) => list("Projects", projects),
+                None => label("Loading projects", theme),
+            })
+    }
+
+    /// Models or projects, each one bar split by the tools that used it.
+    fn split_bands(
+        &self,
+        analysis: &Analysis,
+        cost: bool,
+        columns: Columns,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = self.theme();
+        let dark = self.config.dark;
+        let insights = self.derived.insights.value();
+        let mut rows: Vec<Split> = match self.group {
+            Group::Project => {
+                let Some(insights) = &insights else {
+                    return vec![
+                        div()
+                            .px(px(ROW_PAD))
+                            .py(px(SPACE_S))
+                            .child(small("Loading projects", theme))
+                            .into_any_element(),
+                    ];
+                };
+                insights
+                    .projects
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| {
+                        let parts = Provider::ALL
+                            .into_iter()
+                            .map(|p| (p, measure(&row.providers[p.index()], cost)))
+                            .filter(|(_, value)| *value > 0.)
+                            .collect();
+                        (
+                            self.project_name(index, row),
+                            measure(&row.totals, cost),
+                            self.figure(&row.totals, cost),
+                            parts,
+                        )
+                    })
+                    .collect()
+            }
+            _ => analysis
+                .models
+                .iter()
+                .map(|row| {
+                    let value = measure(&row.totals, cost);
+                    (
+                        row.model.clone(),
+                        value,
+                        self.figure(&row.totals, cost),
+                        vec![(row.provider, value)],
+                    )
+                })
+                .collect(),
+        };
+        rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for row in &mut rows {
+            row.3.sort_by(|a, b| b.1.total_cmp(&a.1));
+        }
+        if rows.is_empty() {
+            return vec![self.no_usage()];
+        }
+        let total = rows.len();
+        let sum = measure(&analysis.totals, cost).max(f64::MIN_POSITIVE);
+        rows.truncate(if self.all_rows { MOST_ROWS } else { FIRST_ROWS });
+        let shown = rows.len();
+        let mut out =
+            rows.into_iter()
+                .map(|(name, value, figure, parts)| {
+                    let share = (value / sum) as f32;
+                    let hidden = self.config.privacy;
+                    let height = if columns.stacked { 28. } else { 36. };
+                    let bar =
+                        div()
+                            .h(px(height))
+                            .flex_1()
+                            .min_w_0()
+                            .when(columns.stacked, |bar| bar.flex_none().w_full())
+                            .rounded(px(12.))
+                            .overflow_hidden()
+                            .bg(rgb(theme.well))
+                            .flex()
+                            .items_center()
+                            .when(!hidden && share > 0., |bar| {
+                                let last = parts.len().saturating_sub(1);
+                                bar.child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(share))
+                                        .min_w(px(4.))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .gap(px(2.))
+                                        .children(parts.iter().enumerate().map(
+                                            |(index, (provider, part))| {
+                                                let paint = band(*provider, dark);
+                                                div()
+                                                    .relative()
+                                                    .h_full()
+                                                    .flex_basis(relative((part / value) as f32))
+                                                    .min_w(px(3.))
+                                                    .when(index == 0, |s| s.rounded_l(px(12.)))
+                                                    .when(index == last && share > 0.985, |s| {
+                                                        s.rounded_r(px(12.))
+                                                    })
+                                                    .bg(rgb(paint.fill))
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .right_0()
+                                                            .top_0()
+                                                            .h_full()
+                                                            .w(px(3.))
+                                                            .bg(rgb(paint.edge)),
+                                                    )
+                                            },
+                                        )),
+                                )
+                            })
+                            .child(tabular(div()).px(px(14.)).whitespace_nowrap().child(
+                                if hidden {
+                                    analytics::hidden_value().into()
+                                } else if value > 0. {
+                                    outlook::percent(share as f64 * 100.)
+                                } else {
+                                    "No price".into()
+                                },
+                            ));
+                    let tools = match parts.as_slice() {
+                        [] => String::new(),
+                        [(provider, _)] => provider.account_name().into(),
+                        parts => format!("{} tools", parts.len()),
+                    };
+                    self.flow_line(name, columns, bar, figure, tools, None)
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>();
+        if total > FIRST_ROWS {
+            let listed = total.min(MOST_ROWS);
+            out.push(
+                div()
+                    .px(px(ROW_PAD - 8.))
+                    .pt(px(SPACE_XS))
+                    .flex()
+                    .items_center()
+                    .gap(px(SPACE_S))
+                    .child(
+                        self.focusable(div().id("all-rows"))
+                            .h(px(32.))
+                            .px(px(8.))
+                            .rounded(px(RADIUS))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .hover(|s| s.bg(rgb(theme.wash)))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.all_rows = !view.all_rows;
+                                cx.notify();
+                            }))
+                            .child(if self.all_rows {
+                                "Show fewer".to_string()
+                            } else {
+                                format!("Show all {listed}")
+                            }),
+                    )
+                    .when(self.all_rows && total > shown, |row| {
+                        row.child(small(
+                            format!("Top {shown} of {total}. Activity lists every request."),
+                            theme,
+                        ))
+                    })
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    /// Name, bar, figure and a note, in the columns every band shares.
+    fn flow_line(
+        &self,
+        name: String,
+        columns: Columns,
+        bar: Div,
+        figure: String,
+        note: String,
+        open: Option<bool>,
+    ) -> Div {
+        let theme = self.theme();
+        let figure = tabular(div())
+            .flex()
+            .justify_end()
+            .text_size(px(if columns.stacked { 18. } else { 21. }))
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .child(figure);
+        let note = tabular(small(note, theme)).truncate();
+        let chevron = open
+            .map(|open| icon(if open { "chevron-up" } else { "chevron" }, theme).size(px(CHEVRON)));
+        if columns.stacked {
+            return div()
+                .px(px(ROW_PAD))
+                .py(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(SPACE_S))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name),
+                        )
+                        .child(figure)
+                        .children(chevron),
+                )
+                .child(bar);
+        }
+        // Rows without a button around them line up with rows that have its ring.
+        div()
+            .h(px(48.))
+            .px(px(ROW_PAD + if open.is_some() { 0. } else { 2. }))
+            .flex()
+            .items_center()
+            .gap(px(columns.gap))
+            .child(tool_name(name, columns.name))
+            .child(bar)
+            .child(figure.w(px(columns.figure + 8.)).flex_shrink_0())
+            .child(
+                div()
+                    .w(px(columns.side - 8.))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .child(note),
+            )
+            .child(div().w(px(CHEVRON)).flex_shrink_0().children(chevron))
+    }
+
+    fn figure(&self, totals: &Totals, cost: bool) -> String {
+        if !cost {
+            self.number(totals.tokens.total())
+        } else {
+            totals
+                .spend()
+                .map(|value| self.money(value))
+                .unwrap_or_else(|| "Not priced".into())
+        }
+    }
+    fn share_words(&self, totals: &Totals, cost: bool, share: f64) -> String {
+        if self.config.privacy {
+            analytics::hidden_value().into()
+        } else if cost && totals.spend().is_none() {
+            "No price reported".into()
+        } else {
+            outlook::percent(share * 100.)
+        }
+    }
+    fn project_name(&self, index: usize, row: &ProjectRow) -> String {
+        if self.config.privacy {
+            format!("Project {}", index + 1)
+        } else if row.project.is_empty() {
+            "No project".into()
+        } else {
+            row.project.clone()
+        }
+    }
+    fn no_usage(&self) -> AnyElement {
+        div()
+            .px(px(ROW_PAD))
+            .py(px(SPACE_S))
+            .child(small(
+                if self.loading {
+                    "Loading history"
+                } else {
+                    "No usage in this range"
+                },
+                self.theme(),
+            ))
+            .into_any_element()
     }
 
     /// "Nov 24" or "14:00"; long adds the weekday.
-    fn bucket_name(&self, start: DateTime<Utc>, long: bool) -> String {
+    pub(super) fn bucket_name(&self, start: DateTime<Utc>, long: bool) -> String {
         let local = start.with_timezone(&Local);
         if self.period.bucket_seconds() < 86400 {
             format!("{:02}:00", local.hour())
@@ -1568,17 +1687,18 @@ impl Dashboard {
                     .flex()
                     .flex_col()
                     .gap(px(SPACE_2XS))
-                    .child(label(name, theme).text_size(px(TYPE_BODY - 1.)))
+                    .child(label(name, theme).text_size(px(TYPE_CAPTION)))
                     .child(
                         tabular(div())
-                            .text_size(px(17.))
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(tone.unwrap_or(theme.ink)))
                             .child(value),
                     )
             }))
     }
 
-    fn count(&self, value: usize) -> String {
+    pub(super) fn count(&self, value: usize) -> String {
         if self.config.privacy {
             analytics::hidden_value().into()
         } else {
@@ -1603,7 +1723,7 @@ impl Dashboard {
             .flex()
             .flex_col()
             .gap(px(SPACE_S))
-            .child(section_title("Tokens by type", theme))
+            .child(heading("Tokens by type"))
             .child(
                 div()
                     .max_w(px(620.))
@@ -1644,327 +1764,272 @@ impl Dashboard {
             )
     }
 
-    fn breakdown(&self, analysis: &Analysis, cost: bool, width: f32, cx: &Context<Self>) -> Div {
+    // ----- First run --------------------------------------------------------
+
+    /// Title and help for a window that has nothing to measure yet.
+    pub(super) fn welcome_words(&self) -> (String, String) {
+        let found = self
+            .data()
+            .providers
+            .iter()
+            .filter(|status| status.detected && self.config.enabled[status.provider.index()])
+            .map(|status| status.provider.account_name())
+            .collect::<Vec<_>>();
+        if self.config.enabled.iter().all(|on| !on) {
+            (
+                "Every tool is turned off".into(),
+                "Turn one on in Settings to see its limits and usage.".into(),
+            )
+        } else if self.loading || (self.refreshing && found.is_empty()) {
+            (
+                "Looking for your tools".into(),
+                "This takes a few seconds the first time.".into(),
+            )
+        } else if !self.config.online && !found.is_empty() {
+            (
+                "Online checks are off".into(),
+                "Turn them on in Settings to see live limits. Your history stays on this computer."
+                    .into(),
+            )
+        } else {
+            match found.as_slice() {
+                [] => (
+                    "No AI tools found yet".into(),
+                    "Sign in to one of these, or add the folder that holds its history. Then check again."
+                        .into(),
+                ),
+                [one] => (
+                    "Sign in to see your limits".into(),
+                    format!("{one} is on this computer. Sign in with its own app, then check again. Your history stays here."),
+                ),
+                [rest @ .., last] => (
+                    "Sign in to see your limits".into(),
+                    format!(
+                        "{} and {last} are on this computer. Sign in with their own apps, then check again. Your history stays here.",
+                        rest.join(", ")
+                    ),
+                ),
+            }
+        }
+    }
+
+    fn welcome(&self, cx: &Context<Self>) -> Div {
         let theme = self.theme();
         let dark = self.config.dark;
-        let day_name = if self.period.bucket_seconds() < 86400 {
-            "Hour"
-        } else {
-            "Day"
-        };
-        // (name, provider, tokens, cost)
-        let mut rows: Vec<(String, Option<Provider>, u64, Option<f64>)> = match self.group {
-            Group::Model => analysis
-                .models
-                .iter()
-                .map(|row| {
-                    (
-                        row.model.clone(),
-                        Some(row.provider),
-                        row.totals.tokens.total(),
-                        row.totals.spend(),
-                    )
-                })
-                .collect(),
-            Group::Project => self
-                .derived
-                .insights
-                .value()
-                .map(|insights| {
-                    insights
-                        .projects
-                        .iter()
-                        .enumerate()
-                        .map(|(index, row)| {
-                            let name = if self.config.privacy {
-                                format!("Project {}", index + 1)
-                            } else if row.project.is_empty() {
-                                "No project".to_string()
-                            } else {
-                                row.project.clone()
-                            };
-                            (name, None, row.totals.tokens.total(), row.totals.spend())
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            Group::Day => analysis
-                .buckets
-                .iter()
-                .rev()
-                .map(|bucket| {
-                    let name = self.bucket_name(bucket.start, true);
-                    let rows: usize = bucket.cost_rows.iter().sum();
-                    (
-                        name,
-                        None,
-                        bucket.tokens.iter().sum::<u64>(),
-                        (rows > 0).then(|| bucket.cost.iter().sum::<f64>()),
-                    )
-                })
-                .filter(|row| row.2 > 0)
-                .collect(),
-        };
-        let key = |row: &(String, Option<Provider>, u64, Option<f64>)| {
-            if cost {
-                row.3.unwrap_or(0.)
-            } else {
-                row.2 as f64
-            }
-        };
-        if self.group != Group::Day {
-            rows.sort_by(|a, b| key(b).total_cmp(&key(a)));
-        }
-        let total = rows.len();
-        rows.truncate(BREAKDOWN_ROWS);
-        let top = rows
-            .iter()
-            .map(key)
-            .fold(0., f64::max)
-            .max(f64::MIN_POSITIVE);
-        // Bar segments for a row: one per account on a day, else one.
-        let parts = |row: &(String, Option<Provider>, u64, Option<f64>)| -> Vec<(u32, f64)> {
-            match (self.group, row.1) {
-                (_, Some(provider)) => vec![(color(provider, dark), key(row))],
-                (Group::Day, None) => analysis
-                    .buckets
-                    .iter()
-                    .find(|bucket| self.bucket_name(bucket.start, true) == row.0)
-                    .map(|bucket| {
-                        Provider::ALL
-                            .into_iter()
-                            .map(|provider| {
-                                let value = if cost {
-                                    bucket.cost[provider.index()]
-                                } else {
-                                    bucket.tokens[provider.index()] as f64
-                                };
-                                (color(provider, dark), value)
-                            })
-                            .filter(|(_, value)| *value > 0.)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                (_, None) => vec![(theme.focus, key(row))],
-            }
-        };
-        let sum: f64 = match self.group {
-            Group::Day | Group::Model | Group::Project => {
-                if cost {
-                    analysis.totals.spend().unwrap_or(0.)
-                } else {
-                    analysis.totals.tokens.total() as f64
-                }
-            }
-        };
-        let narrow = width < 720.;
-        let name_head = match self.group {
-            Group::Model => "Model",
-            Group::Project => "Project",
-            Group::Day => day_name,
-        };
-        let (first, third) = if cost {
-            ("Cost", "Tokens")
-        } else {
-            ("Tokens", "Cost")
-        };
-        let row_of = |index: Option<usize>,
-                      name: AnyElement,
-                      a: AnyElement,
-                      share: AnyElement,
-                      b: AnyElement| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(SPACE_M))
-                .min_h(px(40.))
-                .border_b_1()
-                .border_color(rgb(theme.line))
-                .child(
-                    tabular(div())
-                        .w(px(22.))
-                        .flex_shrink_0()
-                        .text_color(rgb(theme.faint))
-                        .text_size(px(TYPE_CAPTION))
-                        .child(
-                            index
-                                .map(|i| (i + 1).to_string())
-                                .unwrap_or_else(|| "#".into()),
-                        ),
-                )
-                .child(div().flex_1().min_w_0().child(name))
-                .child(
-                    div()
-                        .w(px(if narrow { 80. } else { 110. }))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_end()
-                        .child(a),
-                )
-                .when(!narrow, |row| {
-                    row.child(
-                        div()
-                            .w(px(80.))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_end()
-                            .child(share),
-                    )
-                })
-                .child(
-                    div()
-                        .w(px(if narrow { 70. } else { 100. }))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_end()
-                        .child(b),
-                )
-        };
-        let head = |text: &'static str| {
-            label(text, theme)
-                .text_size(px(TYPE_BODY - 1.))
-                .into_any_element()
-        };
-        let shown = |row: &(String, Option<Provider>, u64, Option<f64>), money: bool| {
-            if money {
-                row.3
-                    .map(|v| self.money(v))
-                    .unwrap_or_else(|| "Not priced".into())
-            } else {
-                self.number(row.2)
-            }
-        };
-        let groups = vec![
-            (Group::Model, "Model"),
-            (Group::Project, "Project"),
-            (Group::Day, day_name),
-        ];
+        let (title, note) = self.welcome_words();
+        let mut tools = self.data().providers.iter().collect::<Vec<_>>();
+        tools.sort_by_key(|status| !status.detected);
         div()
+            .w_full()
+            .max_w(px(680.))
+            .mx_auto()
+            .px(px(SPACE_XS))
+            .pt(px(SPACE_XL))
             .flex()
             .flex_col()
+            .gap(px(28.))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .pb(px(SPACE_S))
-                    .child(section_title("Breakdown", theme))
-                    .child(self.pills("group", groups, self.group, UiAction::Group, true, cx)),
-            )
-            .child(
-                row_of(
-                    None,
-                    head(name_head),
-                    head(first),
-                    head("Share"),
-                    head(third),
-                )
-                .min_h(px(32.)),
-            )
-            .when(rows.is_empty(), |table| {
-                table.child(div().py(px(SPACE_M)).child(caption(
-                    if self.group == Group::Project && self.derived.insights.value().is_none() {
-                        "Loading projects"
-                    } else {
-                        "No usage in this range"
-                    },
-                    theme,
-                )))
-            })
-            .children(rows.iter().enumerate().map(|(index, row)| {
-                let share = if sum > 0. { key(row) / sum * 100. } else { 0. };
-                let name = div()
-                    .flex()
                     .flex_col()
-                    .gap(px(5.))
-                    .py(px(SPACE_XS))
+                    .gap(px(SPACE_XS))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(SPACE_XS))
-                            .min_w_0()
-                            .when_some(row.1, |line, provider| line.child(logo(provider, dark)))
-                            .child(div().truncate().child(row.0.clone()))
-                            .when_some(row.1, |line, provider| {
-                                line.child(
-                                    caption(provider.name(), theme).text_color(rgb(theme.muted)),
-                                )
-                            }),
+                            .text_size(px(32.))
+                            .line_height(relative(1.2))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
                     )
                     .child(
-                        // A short meter on its own track, split by account
-                        // for days, so it reads as a bar and not a link.
                         div()
-                            .w(relative(0.6))
-                            .h(px(4.))
-                            .rounded(px(2.))
-                            .overflow_hidden()
-                            .bg(rgb(theme.track))
+                            .text_size(px(16.))
+                            .text_color(rgb(theme.muted))
+                            .child(note),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(tools.into_iter().enumerate().map(|(index, status)| {
+                        let provider = status.provider;
+                        let found = status.detected;
+                        div()
+                            .min_h(px(60.))
                             .flex()
-                            .children(parts(row).into_iter().map(|(shade, value)| {
+                            .items_center()
+                            .gap(px(14.))
+                            .when(index > 0, |row| {
+                                row.border_t_1().border_color(rgb(theme.grid))
+                            })
+                            .child(div().size(px(14.)).flex_shrink_0().rounded(px(4.)).bg(rgb(
+                                if found {
+                                    color(provider, dark)
+                                } else {
+                                    theme.off
+                                },
+                            )))
+                            .child(
                                 div()
-                                    .h_full()
-                                    .w(relative((value / top).clamp(0., 1.) as f32))
-                                    .bg(rgb(shade))
-                            })),
-                    );
-                row_of(
-                    Some(index),
-                    name.into_any_element(),
-                    tabular(div())
-                        .text_color(rgb(if cost && row.3.is_none() {
-                            theme.faint
-                        } else {
-                            theme.ink
-                        }))
-                        .child(shown(row, cost))
-                        .into_any_element(),
-                    tabular(div())
-                        .text_color(rgb(theme.muted))
-                        .child(if self.config.privacy {
-                            analytics::hidden_value().to_string()
-                        } else {
-                            format!("{share:.1}%")
-                        })
-                        .into_any_element(),
-                    tabular(div())
-                        .text_color(rgb(theme.muted))
-                        .child(shown(row, !cost))
-                        .into_any_element(),
-                )
-            }))
-            .when(total > BREAKDOWN_ROWS, |table| {
-                table.child(div().pt(px(SPACE_S)).child(caption(
-                    format!("Top {BREAKDOWN_ROWS} of {total}. Activity lists every request."),
-                    theme,
-                )))
-            })
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(16.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(if found {
+                                                theme.ink
+                                            } else {
+                                                theme.muted
+                                            }))
+                                            .child(provider.account_name()),
+                                    )
+                                    .child(label(
+                                        if found {
+                                            "Found. Needs a sign-in."
+                                        } else {
+                                            "Not found on this computer"
+                                        },
+                                        theme,
+                                    )),
+                            )
+                            .when(!found, |row| {
+                                row.child(self.button(
+                                    format!("welcome-{}", provider.key()),
+                                    if provider == Provider::Cursor {
+                                        "Import CSV"
+                                    } else {
+                                        "Add folder"
+                                    },
+                                    None,
+                                    false,
+                                    UiAction::ConnectionHint(provider),
+                                    cx,
+                                ))
+                            })
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .child(self.main_button("welcome-check", "Check again", UiAction::Refresh, cx))
+                    .child(self.button(
+                        "welcome-settings",
+                        "Settings",
+                        None,
+                        false,
+                        UiAction::Page(Page::Settings),
+                        cx,
+                    )),
+            )
+    }
+
+    /// The one thing to do on a page that has a single next step.
+    pub(super) fn main_button(
+        &self,
+        id: &'static str,
+        text: &'static str,
+        action: UiAction,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = self.theme();
+        self.focusable(div().id(id))
+            .h(px(CONTROL_HEIGHT))
+            .px(px(14.))
+            .rounded(px(RADIUS))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .bg(rgb(theme.ink))
+            .text_color(rgb(theme.bg))
+            .text_size(px(14.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(|s| s.opacity(0.88))
+            .on_click(
+                cx.listener(move |view, _, window, cx| view.perform(action.clone(), window, cx)),
+            )
+            .child(text)
     }
 }
 
-/// Input, cache read, cache write, output: blues for what goes in, warm for what comes out.
+fn theme_muted(view: &Dashboard) -> u32 {
+    view.theme().muted
+}
+/// The number a band measures.
+pub(super) fn measure(totals: &Totals, cost: bool) -> f64 {
+    if cost {
+        totals.spend().unwrap_or(0.)
+    } else {
+        totals.tokens.total() as f64
+    }
+}
+pub(super) fn sessions(view: &Dashboard, totals: &Totals) -> String {
+    format!(
+        "{} {}",
+        view.count(totals.sessions),
+        if totals.sessions == 1 {
+            "session"
+        } else {
+            "sessions"
+        }
+    )
+}
+fn tool_name(name: impl Into<SharedString>, width: f32) -> Div {
+    div()
+        .w(px(width))
+        .flex_shrink_0()
+        .truncate()
+        .text_size(px(17.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(name.into())
+}
+/// 14px in the quiet ink.
+pub(super) fn small(text: impl Into<SharedString>, theme: Theme) -> Div {
+    div()
+        .text_size(px(14.))
+        .line_height(relative(1.3))
+        .text_color(rgb(theme.muted))
+        .child(text.into())
+}
+fn heading(text: &'static str) -> Div {
+    div()
+        .text_size(px(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
+}
+fn short_day(at: DateTime<Utc>) -> String {
+    at.with_timezone(&Local).format("%b %-d").to_string()
+}
+/// "14:20", "Fri 14:20" or "Dec 3", for a time that has passed.
+fn past(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let local = at.with_timezone(&Local);
+    let format = if local.date_naive() == now.with_timezone(&Local).date_naive() {
+        "%H:%M"
+    } else if now - at < chrono::Duration::days(6) {
+        "%a %H:%M"
+    } else {
+        "%b %-d"
+    };
+    local.format(format).to_string()
+}
+
+/// Input, cache read, cache write, output. Grays, because every hue stands for a tool.
 pub(super) fn token_shades(dark: bool) -> [u32; 4] {
     if dark {
-        [0x5b8def, 0x3a5a8c, 0x9b7bea, 0xf0965f]
+        [0xa9b1c0, 0x474d5b, 0x7b8394, 0xf1f1f3]
     } else {
-        [0x3b78f2, 0xa9c4fa, 0x8758e8, 0xe07a3f]
+        [0x5b6475, 0xc9cdd6, 0x99a1b0, 0x23262d]
     }
-}
-
-fn section_title(text: impl Into<SharedString>, theme: Theme) -> Div {
-    div()
-        .text_size(px(TYPE_BODY - 1.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(theme.ink))
-        .child(text.into())
 }
 
 /// A provider's logo in its color.
 pub(super) fn logo(provider: Provider, dark: bool) -> Svg {
     gpui::svg()
         .path(provider.key())
-        .size(px(LOGO))
+        .size(px(14.))
         .flex_shrink_0()
         .text_color(rgb(color(provider, dark)))
 }
@@ -1985,77 +2050,11 @@ pub(super) fn meter(fraction: f32, fill: u32, track: u32, height: f32) -> Div {
         )
 }
 
-/// Where point `i` of `count` sits across the chart, 0 at the left edge and 1
-/// at the right, so the first and last points line up with the axis labels.
-fn slot_x(i: usize, count: usize) -> f32 {
-    if count <= 1 {
-        0.5
-    } else {
-        i as f32 / (count - 1) as f32
-    }
-}
-
-/// The point nearest a position across the chart, the inverse of [`slot_x`].
-fn nearest_slot(fraction: f32, count: usize) -> usize {
-    if count <= 1 {
-        return 0;
-    }
-    ((fraction.clamp(0., 1.) * (count - 1) as f32).round() as usize).min(count - 1)
-}
-
-/// "Resets Thu 18:00" to "resets Thu 18:00": only the first letter changes,
-/// so day names keep their capital.
-fn lower_first(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_lowercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
-/// "987 credits" for an allowance counted in credits rather than percent.
-pub(super) fn credits_left(credits: &token_usage::model::CreditBalance) -> String {
-    let left = (credits.limit - credits.used).max(0.);
-    if left >= 10. {
-        format!("{left:.0} credits")
-    } else {
-        format!("{left:.1} credits")
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn chart_points_span_the_axis_and_map_back() {
-        use super::{nearest_slot, slot_x};
-        assert_eq!(slot_x(0, 7), 0.);
-        assert_eq!(slot_x(6, 7), 1.);
-        for i in 0..7 {
-            assert_eq!(nearest_slot(slot_x(i, 7), 7), i);
-        }
-        assert_eq!(nearest_slot(0.999, 7), 6);
-        assert_eq!(nearest_slot(1.5, 7), 6);
-    }
     // Not a glob: the UI prelude brings in gpui's own `test` attribute.
-    use super::{RANGES, Span, range_label, scope_of, span};
-    use chrono::Utc;
-    use token_usage::analytics;
-
-    #[test]
-    fn spans_read_short() {
-        let now = Utc::now();
-        assert_eq!(span(now, now + Span::minutes(181)), "3h 1m");
-        assert_eq!(span(now, now + Span::minutes(12)), "12m");
-        assert_eq!(span(now, now + Span::hours(52)), "2d 4h");
-        assert_eq!(span(now, now - Span::hours(1)), "0m");
-    }
-
-    #[test]
-    fn model_scoped_windows_name_their_scope() {
-        let label = format!("Weekly{}Opus", analytics::separator());
-        assert_eq!(scope_of(&label), Some("Opus"));
-        assert_eq!(scope_of("Weekly"), None);
-    }
+    use super::{Columns, RANGES, range_label, range_words};
+    use token_usage::analytics::Period;
 
     #[test]
     fn ranges_are_today_through_ninety_days() {
@@ -2067,5 +2066,15 @@ mod tests {
             RANGES.map(|p| range_label(p, true)),
             ["Today", "7d", "30d", "90d"]
         );
+        assert_eq!(range_words(Period::Month), "last 30 days");
+    }
+
+    #[test]
+    fn bands_keep_a_useful_length_at_every_width() {
+        for width in [420., 600., 779., 780., 1039., 1040., 1280., 1920., 3840.] {
+            let columns = Columns::new(width);
+            assert!(columns.bar >= 250., "{width}: {}", columns.bar);
+            assert!(columns.bar <= width, "{width}");
+        }
     }
 }

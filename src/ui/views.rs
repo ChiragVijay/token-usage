@@ -7,6 +7,7 @@ pub(super) const ROW_HEIGHT: f32 = 40.;
 pub(super) const TABLE_HEADER: f32 = 36.;
 pub(super) const TABLE_FOOTER: f32 = 44.;
 pub(super) const FILTER_GAP: f32 = SPACE_S;
+pub(super) const ACTIVITY_TITLE: f32 = 58.;
 /// Inset and gap shared by a table header and every row under it.
 pub(super) const TABLE_PAD: f32 = SPACE_M;
 pub(super) const COLUMN_GAP: f32 = SPACE_S;
@@ -168,7 +169,7 @@ impl Dashboard {
             .collect::<Vec<_>>();
         self.select(
             format!("account-filter-{id}"),
-            provider.map(Provider::name).unwrap_or("All accounts"),
+            provider.map(Provider::name).unwrap_or("All tools"),
             136.,
             provider.is_some(),
             cx,
@@ -178,7 +179,7 @@ impl Dashboard {
                 let option = *option;
                 let view = weak.clone();
                 menu = menu.item(
-                    PopupMenuItem::new(option.map(Provider::name).unwrap_or("All accounts"))
+                    PopupMenuItem::new(option.map(Provider::name).unwrap_or("All tools"))
                         .checked(provider == option)
                         .on_click(move |_, window, cx| {
                             let _ = view.update(cx, |view, cx| {
@@ -285,8 +286,7 @@ impl Dashboard {
         use gpui_component::{Sizable, input::Input};
         let theme = self.theme();
         Input::new(&self.activity_query)
-            .small()
-            .h(px(CONTROL_HEIGHT))
+            .with_size(gpui_component::Size::Medium)
             .py(px(0.))
             .pl(px(SPACE_S))
             .pr(px(SPACE_XS))
@@ -309,7 +309,7 @@ impl Dashboard {
 pub(super) fn column_align_end(column: Column) -> bool {
     matches!(column, Column::Tokens | Column::Cost)
 }
-/// Account always draws a provider dot. Narrow tables fold that dot into Model.
+/// A tool always draws a provider dot. Narrow tables fold that dot into Model.
 pub(super) fn column_has_mark(column: Column, narrow: bool) -> bool {
     column == Column::Account || (column == Column::Model && narrow)
 }
@@ -382,6 +382,8 @@ pub(super) fn activity_chrome(width: f32, height: f32) -> f32 {
     let padding = layout::page_padding(width, height);
     usage::HEADER_HEIGHT
         + padding * 2.
+        + ACTIVITY_TITLE
+        + FILTER_GAP
         + filters_height(layout::content_width(width, height))
         + FILTER_GAP
         + TABLE_HEADER
@@ -390,7 +392,8 @@ pub(super) fn activity_chrome(width: f32, height: f32) -> f32 {
 }
 pub(super) fn activity_detail_height(width: f32, height: f32) -> f32 {
     // Leave room for at least three rows beneath the detail panel.
-    (height - activity_chrome(width, height) - FILTER_GAP - ROW_HEIGHT * 3.).clamp(80., 240.)
+    (height - activity_chrome(width, height) - FILTER_GAP - ROW_HEIGHT * 3.)
+        .clamp(80., if width < 720. { 240. } else { 190. })
 }
 /// How many activity rows fit under the filters, table header, and pager.
 pub(super) fn rows_that_fit(width: f32, height: f32, detail_open: bool) -> usize {
@@ -419,6 +422,16 @@ pub(super) fn activity_pages(current: usize, total: usize) -> Vec<Option<usize>>
     pages.push(Some(total - 1));
     pages
 }
+/// "$2,116.12".
+pub(super) fn dollars(value: f64) -> String {
+    let cents = (value.abs() * 100.).round() as usize;
+    format!(
+        "{}${}.{:02}",
+        if value < 0. && cents > 0 { "-" } else { "" },
+        grouped(cents / 100),
+        cents % 100
+    )
+}
 pub(super) fn grouped(value: usize) -> String {
     let digits = value.to_string();
     let mut out = String::new();
@@ -433,8 +446,16 @@ pub(super) fn grouped(value: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{activity_column_widths, column_align_end, table_track};
+    use super::{activity_column_widths, column_align_end, dollars, table_track};
     use crate::ui::table::Column;
+
+    #[test]
+    fn dollars_group_thousands_and_round_to_cents() {
+        assert_eq!(dollars(0.), "$0.00");
+        assert_eq!(dollars(43.476), "$43.48");
+        assert_eq!(dollars(2116.119), "$2,116.12");
+        assert_eq!(dollars(999.996), "$1,000.00");
+    }
 
     #[test]
     fn header_and_rows_share_one_column_width() {

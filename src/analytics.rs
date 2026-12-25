@@ -310,6 +310,8 @@ pub struct ProjectRow {
     /// Empty when the source did not report a project.
     pub project: String,
     pub totals: Totals,
+    /// The same usage by account, without session counts.
+    pub providers: [Totals; Provider::COUNT],
 }
 #[derive(Debug, Clone)]
 pub struct MixBucket {
@@ -349,7 +351,7 @@ pub fn insights(
         heatmap: [[0; 24]; 7],
         projects: vec![],
     };
-    let mut projects: BTreeMap<String, Totals> = BTreeMap::new();
+    let mut projects: BTreeMap<String, (Totals, [Totals; Provider::COUNT])> = BTreeMap::new();
     let mut project_sessions: BTreeMap<String, BTreeSet<(Provider, String)>> = BTreeMap::new();
     for record in &snapshot.records {
         if !config.enabled[record.provider.index()] || !matches(record, period, provider, now) {
@@ -368,7 +370,9 @@ pub fn insights(
         let cell = &mut result.heatmap[local.weekday().num_days_from_monday() as usize]
             [local.hour() as usize];
         *cell = cell.saturating_add(record.tokens.total());
-        add(projects.entry(record.project.clone()).or_default(), record);
+        let (totals, providers) = projects.entry(record.project.clone()).or_default();
+        add(totals, record);
+        add(&mut providers[record.provider.index()], record);
         if !record.session.is_empty() {
             project_sessions
                 .entry(record.project.clone())
@@ -378,9 +382,13 @@ pub fn insights(
     }
     result.projects = projects
         .into_iter()
-        .map(|(project, mut totals)| {
+        .map(|(project, (mut totals, providers))| {
             totals.sessions = project_sessions.get(&project).map_or(0, BTreeSet::len);
-            ProjectRow { project, totals }
+            ProjectRow {
+                project,
+                totals,
+                providers,
+            }
         })
         .collect();
     result
