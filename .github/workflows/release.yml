@@ -1,5 +1,7 @@
 name: Release
 
+# The only workflow. It tests and builds side by side, and changes nothing in
+# the repository or on the releases page until every job has passed.
 on:
   workflow_dispatch:
     inputs:
@@ -14,213 +16,172 @@ on:
           - finish
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   GH_REPO: ${{ github.repository }}
+  BUMP: ${{ inputs.bump }}
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  bump:
-    name: Bump version
+  version:
+    name: Choose version
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # Drafts are hidden from a read-only token.
     outputs:
-      version: ${{ steps.bump.outputs.version }}
-      sha: ${{ steps.bump.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - name: Bump Cargo version and commit
-        id: bump
-        env:
-          BUMP: ${{ inputs.bump }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if [ "$BUMP" = "finish" ]; then
-            version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml)"
-            version="${version%%$'\n'*}"
-            test -n "$version"
-            draft="$(gh release view "v${version}" --json isDraft --jq .isDraft)"
-            test "$draft" = "true"
-            echo "version=${version}" >> "$GITHUB_OUTPUT"
-            echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          new="$(python3 - <<'PY'
-          import os
-          import pathlib
-          import re
-          import sys
-
-          bump = os.environ["BUMP"]
-          toml_path = pathlib.Path("Cargo.toml")
-          text = toml_path.read_text()
-          match = re.search(r'(?m)^version = "(\d+)\.(\d+)\.(\d+)"$', text)
-          if not match:
-              sys.exit("Could not read the package version from Cargo.toml")
-          major, minor, patch = (int(match.group(i)) for i in (1, 2, 3))
-          if bump == "patch":
-              patch += 1
-          elif bump == "minor":
-              minor += 1
-              patch = 0
-          elif bump == "major":
-              major += 1
-              minor = 0
-              patch = 0
-          else:
-              sys.exit(f"Unknown version bump: {bump}")
-          new = f"{major}.{minor}.{patch}"
-          toml_path.write_text(
-              text[: match.start()] + f'version = "{new}"' + text[match.end() :]
-          )
-
-          lock_path = pathlib.Path("Cargo.lock")
-          lock = lock_path.read_text()
-          updated, count = re.subn(
-              r'(name = "token-usage"\nversion = ")\d+\.\d+\.\d+(")',
-              rf"\g<1>{new}\2",
-              lock,
-              count=1,
-          )
-          if count != 1:
-              sys.exit(
-                  f"Expected to update the token-usage version in Cargo.lock once, updated {count}"
-              )
-          lock_path.write_text(updated)
-          print(new)
-          PY
-          )"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock
-          git commit -m "Bump version to ${new}"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
-          echo "version=${new}" >> "$GITHUB_OUTPUT"
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Create draft release
+      - name: Check that this version can be released
+        id: version
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.bump.outputs.version }}
-          SHA: ${{ steps.bump.outputs.sha }}
-          BUMP: ${{ inputs.bump }}
         run: |
-          set -euo pipefail
-          if [ "$BUMP" = "finish" ]; then
-            exit 0
+          version="$(python3 scripts/bump-version.py "$BUMP")"
+          draft="$(gh release list --limit 100 --json tagName,isDraft \
+            --jq ".[] | select(.tagName == \"v${version}\") | .isDraft")"
+          if [ "$BUMP" = finish ] && [ "$draft" != true ]; then
+            echo "::error::There is no draft of v${version} to finish."
+            exit 1
           fi
-          gh release create "v${VERSION}" \
-            --target "$SHA" \
-            --title "v${VERSION}" \
-            --draft \
-            --notes "Token Usage ${VERSION}. Release downloads are being prepared."
+          if [ "$draft" = false ]; then
+            echo "::error::v${version} is already released."
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+  # Rust 1.97.1 matches the pin in mise.toml, here and in both builds.
+  test:
+    name: Test (${{ matrix.os }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev libxdo-dev libxkbcommon-x11-dev
+      - run: cargo test --locked
+      - name: Clippy
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked --all-targets -- -D warnings
 
   windows:
-    name: Windows
-    needs: bump
+    name: Build for Windows
+    needs: version
     runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.bump.outputs.sha }}
-      - name: Check version
-        shell: pwsh
-        env:
-          VERSION: ${{ needs.bump.outputs.version }}
-        run: |
-          $found = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
-          if ($found -ne $env:VERSION) { throw "Cargo.toml version is $found, expected $env:VERSION" }
-      # Matches the Rust pin in mise.toml.
       - uses: dtolnay/rust-toolchain@1.97.1
-      - name: Build release
-        run: cargo build --release
-      - name: Package
-        run: target/release/package.exe --skip-build
-      - name: Prepare Windows exe
-        shell: pwsh
-        env:
-          VERSION: ${{ needs.bump.outputs.version }}
-        run: |
-          Copy-Item "dist\Token Usage-windows\Token Usage.exe" "token-usage-$env:VERSION.exe"
-          # Already-installed clients select this exact name.
-          Copy-Item "token-usage-$env:VERSION.exe" "token-usage.exe"
-      - name: Upload release asset
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: v${{ needs.bump.outputs.version }}
-          VERSION: ${{ needs.bump.outputs.version }}
-        run: gh release upload "$env:TAG" "token-usage-$env:VERSION.exe" token-usage.exe --clobber
+      - name: Set version
+        run: test "$(python scripts/bump-version.py "$BUMP" | tr -d '\r')" = "$VERSION"
+      - name: Build
+        run: cargo build --release --locked --bin token-usage
+      - name: Name the download
+        run: cp target/release/token-usage.exe "token-usage-${VERSION}.exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: token-usage-*.exe
+          if-no-files-found: error
+          retention-days: 1
 
   macos:
-    name: macOS (Apple Silicon)
-    needs: bump
+    name: Build for macOS (Apple Silicon)
+    needs: version
     runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.bump.outputs.sha }}
-      - name: Check version
-        env:
-          VERSION: ${{ needs.bump.outputs.version }}
-        run: |
-          set -euo pipefail
-          found="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
-          test "$found" = "$VERSION"
-      # Matches the Rust pin in mise.toml.
       - uses: dtolnay/rust-toolchain@1.97.1
-      # macOS grep -q exits at the first match. Under pipefail that SIGPIPE is exit 141.
-      - name: Verify Apple Silicon toolchain
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = "arm64"
-          rustc -vV > rustc-version.txt
-          grep -qx 'host: aarch64-apple-darwin' rustc-version.txt
+      - name: Set version
+        run: test "$(python3 scripts/bump-version.py "$BUMP")" = "$VERSION"
       - name: Verify update helper
         run: sh tests/macos-update.sh src/update/macos-replace.sh
-      - name: Build release
-        run: cargo build --release
+      - name: Build
+        run: cargo build --release --locked
       - name: Package
         run: target/release/package --skip-build
       - name: Build Mac disk image
-        env:
-          VERSION: ${{ needs.bump.outputs.version }}
         run: |
-          set -euo pipefail
-          test -d "dist/Token Usage.app"
           test "$(lipo -archs 'dist/Token Usage.app/Contents/MacOS/token-usage')" = "arm64"
           sh tests/macos-dmg.sh "dist/Token Usage.app" "token-usage-${VERSION}.dmg"
-          # Already-installed clients select this exact name.
-          cp "token-usage-${VERSION}.dmg" token-usage.dmg
-      - name: Upload release asset
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: v${{ needs.bump.outputs.version }}
-          VERSION: ${{ needs.bump.outputs.version }}
-        run: gh release upload "$TAG" "token-usage-${VERSION}.dmg" token-usage.dmg --clobber
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: token-usage-*.dmg
+          if-no-files-found: error
+          retention-days: 1
 
   publish:
     name: Publish
-    needs: [bump, windows, macos]
+    needs: [version, test, windows, macos]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: v${{ needs.version.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          path: downloads
+          merge-multiple: true
+      - name: Prepare downloads
+        working-directory: downloads
+        run: |
+          # Already-installed clients select the names without a version.
+          cp "token-usage-${VERSION}.exe" token-usage.exe
+          cp "token-usage-${VERSION}.dmg" token-usage.dmg
+          ls -l
+      - name: Commit the version
+        if: inputs.bump != 'finish'
+        run: |
+          test "$(python3 scripts/bump-version.py "$BUMP")" = "$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Bump version to ${VERSION}" Cargo.toml Cargo.lock
+          git tag built
+          # Keep anything that was pushed while this release was building.
+          git fetch origin "$GITHUB_REF_NAME"
+          git merge --no-edit FETCH_HEAD
+          git push origin "HEAD:${GITHUB_REF_NAME}"
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v${{ needs.bump.outputs.version }}
-          VERSION: ${{ needs.bump.outputs.version }}
         run: |
-          set -euo pipefail
-          assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
-          printf '%s\n' "$assets"
-          printf '%s\n' "$assets" > release-assets.txt
-          grep -Fx "token-usage-${VERSION}.exe" release-assets.txt
-          grep -Fx "token-usage-${VERSION}.dmg" release-assets.txt
-          grep -qx "token-usage.exe" release-assets.txt
-          grep -qx "token-usage.dmg" release-assets.txt
+          # A draft is already there after finish, or after a retry of this job.
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --draft --title "$TAG" \
+              --target "$(git rev-parse built)" \
+              --notes "Token Usage ${VERSION}. Release downloads are being prepared."
+          fi
+          gh release upload "$TAG" downloads/* --clobber
           gh release edit "$TAG" --draft=false \
             --notes "Token Usage ${VERSION}. Downloads: token-usage-${VERSION}.exe and token-usage-${VERSION}.dmg.
 
