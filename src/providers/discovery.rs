@@ -46,10 +46,7 @@ pub fn detect(provider: Provider, homes: &[PathBuf], env: &Environment) -> Vec<S
             "crew/config.json",
             "User/globalStorage/state.vscdb",
         ],
-        Provider::Antigravity => &[
-            "conversations",
-            "User/globalStorage/state.vscdb",
-        ],
+        Provider::Antigravity => &["conversations", "User/globalStorage/state.vscdb"],
         Provider::OpenCode => &[
             "auth.json",
             "opencode.db",
