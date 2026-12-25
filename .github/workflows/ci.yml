@@ -53,15 +53,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The runner's temp folder is on a much faster drive than the home folder,
-      # which matters for unpacking hundreds of small packages. Rust's bundled
-      # linker is quicker than Microsoft's; Release still ships with Microsoft's.
-      - name: Speed up Windows
+      # which matters for unpacking hundreds of small packages.
+      - name: Keep Rust on the faster Windows drive
         if: runner.os == 'Windows'
         shell: bash
         run: |
           echo "CARGO_HOME=$RUNNER_TEMP\\cargo" >> "$GITHUB_ENV"
           echo "RUSTUP_HOME=$RUNNER_TEMP\\rustup" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld" >> "$GITHUB_ENV"
       - *linux-libraries
       - uses: dtolnay/rust-toolchain@1.97.1
       - *cache
