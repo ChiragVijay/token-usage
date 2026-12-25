@@ -241,10 +241,8 @@ pub fn collect_with(
         match event {
             Event::Accounts(provider, fingerprint, result) => {
                 let status = &mut snapshot.providers[provider.index()];
-                if matches!(
-                    provider,
-                    Provider::Kiro | Provider::Antigravity | Provider::OpenCode
-                ) && (fingerprint.is_none() || status.account_fingerprint != fingerprint)
+                if matches!(provider, Provider::Kiro | Provider::OpenCode)
+                    && (fingerprint.is_none() || status.account_fingerprint != fingerprint)
                 {
                     status.limits.clear();
                     status.plan = None;

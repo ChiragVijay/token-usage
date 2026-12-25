@@ -48,7 +48,6 @@ pub fn detect(provider: Provider, homes: &[PathBuf], env: &Environment) -> Vec<S
         ],
         Provider::Antigravity => &[
             "conversations",
-            "antigravity-oauth-token",
             "User/globalStorage/state.vscdb",
         ],
         Provider::OpenCode => &[

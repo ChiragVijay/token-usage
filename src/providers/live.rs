@@ -19,7 +19,6 @@ pub struct LiveData {
 pub(super) fn fingerprint(provider: Provider, homes: &[PathBuf]) -> Result<Option<String>> {
     match provider {
         Provider::Kiro => super::kiro::fingerprint(homes),
-        Provider::Antigravity => super::antigravity::fingerprint(homes),
         Provider::OpenCode => super::opencode::fingerprint(homes),
         _ => Ok(None),
     }
@@ -37,7 +36,7 @@ pub fn fetch(provider: Provider, homes: &[PathBuf], history: bool) -> Result<Liv
         Provider::Claude => super::claude::fetch(&client, homes),
         Provider::Cursor => super::cursor::fetch(&client, homes, history),
         Provider::Kiro => super::kiro::fetch(&client, homes),
-        Provider::Antigravity => super::antigravity::fetch(&client, homes),
+        Provider::Antigravity => super::antigravity::fetch(),
         Provider::OpenCode => super::opencode::fetch(&client, homes),
     }
 }

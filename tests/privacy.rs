@@ -113,3 +113,38 @@ fn offline_cli_does_not_fetch_missing_or_stale_prices() {
         "Offline must not fetch model rates or check accounts"
     );
 }
+
+/// Google's Antigravity terms keep its sign-in for its own software. Neither the
+/// sign-in nor Google's own client identity may come back into the app.
+#[test]
+fn antigravitys_google_sign_in_is_never_used() {
+    let mut folders = vec![std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src"
+    ))];
+    let mut read = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|kind| kind != "rs") {
+                continue;
+            }
+            read += 1;
+            let source = std::fs::read_to_string(&path).unwrap();
+            for banned in [
+                "googleapis.com",
+                "googleusercontent.com",
+                "GOCSPX",
+                "antigravityUnifiedStateSync",
+                "antigravity-oauth-token",
+            ] {
+                assert!(!source.contains(banned), "{banned} in {}", path.display());
+            }
+        }
+    }
+    assert!(read > 20);
+}
