@@ -1619,7 +1619,7 @@ impl Dashboard {
     fn totals_row(&self, totals: &Totals, cost: bool, width: f32) -> Div {
         let theme = self.theme();
         let tokens = totals.tokens.total();
-        let per = |value: f64, count: usize| (count > 0).then(|| value / count as f64);
+        let per = |value: f64, count: usize| (count > 0).then_some(value / count as f64);
         let stats: Vec<(&str, String, Option<u32>)> = if cost {
             let spend = totals.spend().unwrap_or(0.);
             // Only split reported from estimated when both are there.
