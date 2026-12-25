@@ -268,29 +268,19 @@ fn opencode_usage_percent_is_used_and_placeholder_reset_is_removed_only_for_sess
 }
 
 #[test]
-fn antigravity_shared_summary_buckets_are_exact_and_missing_stays_unknown() {
-    let body = json!({"response":{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.75},{"bucketId":"gemini-weekly","remainingFraction":0.5},{"bucketId":"3p-5h","remainingFraction":0.2},{"bucketId":"3p-weekly"},{"bucketId":"gemini-image-5h","remainingFraction":0.1},{"bucketId":"gemini-5h","remainingFraction":0.01}]}]}});
-    let limits = antigravity::summary(&body).unwrap();
+fn antigravity_buckets_are_exact_and_missing_stays_unknown() {
+    let printed = |status: &str, groups: serde_json::Value| {
+        antigravity::limits(&json!({"status":status,"command":{"data":{"groups":groups}}}))
+    };
+    let groups = json!([{"buckets":[{"id":"gemini-5h","remaining_fraction":0.75},{"id":"gemini-weekly","remaining_fraction":0.5},{"id":"3p-5h","remaining_fraction":0.2},{"id":"3p-weekly"},{"id":"gemini-image-5h","remaining_fraction":0.1},{"id":"gemini-5h","remaining_fraction":0.01}]}]);
+    let limits = printed("SUCCESS", groups.clone()).unwrap();
     assert_eq!(limits.len(), 3);
     assert_eq!(limits[0].remaining(), 75.);
     assert_eq!(limits[1].remaining(), 50.);
     assert_eq!(limits[2].remaining(), 20.);
-    assert!(
-        antigravity::summary(&json!({"groups":[]}))
-            .unwrap()
-            .is_empty()
-    );
-    assert!(antigravity::summary(&json!({"other":[]})).is_none());
-}
-
-#[test]
-fn antigravity_legacy_quotas_merge_each_pool_by_worst_remaining() {
-    let limits = antigravity::legacy(
-        &json!({"models":{"gemini-pro":{"quotaInfo":{"remainingFraction":0.9}},"gemini-flash":{"quotaInfo":{"remainingFraction":0.4}},"claude-sonnet":{"quotaInfo":{"remainingFraction":0.2}},"gpt-oss":{"quotaInfo":{"remainingFraction":0.6}},"claude-missing":{},"gemini-internal":{"isInternal":true,"quotaInfo":{"remainingFraction":0.01}}}}),
-    );
-    assert_eq!(limits.len(), 2);
-    assert_eq!(limits[0].remaining(), 40.);
-    assert_eq!(limits[1].remaining(), 20.);
+    assert!(printed("SUCCESS", json!([])).unwrap().is_empty());
+    assert!(printed("ERROR", groups).is_none());
+    assert!(antigravity::limits(&json!({"status":"SUCCESS"})).is_none());
 }
 
 fn varint(mut value: u64) -> Vec<u8> {

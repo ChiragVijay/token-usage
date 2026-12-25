@@ -1,19 +1,14 @@
 //! Antigravity quotas and measured generation history, following OpenUsage's adapters.
 mod history;
 mod quota;
-use crate::model::Provider;
 use crate::providers::{
-    http::response,
     live::LiveData,
-    process,
-    tool::{self, Tool},
+    tool::{self, SignedOut, Tool},
 };
 use anyhow::{Result, bail};
 pub use history::{databases, generation, history, history_with_warnings};
-use quota::plan;
-pub use quota::{command, legacy, summary};
-use reqwest::blocking::Client;
-use serde_json::{Value, json};
+pub use quota::limits;
+use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
@@ -41,88 +36,45 @@ fn read(program: &Path) -> Option<LiveData> {
         let ask = ["-p", "/quota", "--output-format", "json"];
         run(&[&ask[..], &["--log-file", nowhere]].concat(), 90)?
     };
-    let limits = command(&serde_json::from_str::<Value>(&output.text).ok()?)?;
+    let limits = limits(&serde_json::from_str::<Value>(&output.text).ok()?)?;
     Some(LiveData {
         limits,
         ..Default::default()
     })
 }
 
-/// Asks `agy` where it is used, else the Antigravity app that is running on this
-/// computer. Google's terms keep the login for its own software, so that login is
-/// never read here and no request goes to Google.
+/// Asks `agy` and nothing else. Google's terms keep the login for its own
+/// software and do not name the running app as something others may ask, so
+/// neither is touched here.
 pub fn fetch(homes: &[PathBuf]) -> Result<LiveData> {
     // An `agy` that cannot answer takes a long time to say so.
     static FAILED: Mutex<Option<Instant>> = Mutex::new(None);
+    let Some(program) = tool::find("agy", &[]) else {
+        bail!("Install agy, the Antigravity command-line tool, to read its limits.");
+    };
+    // Its folder appears with its first use. Asked before that, it would want a
+    // sign-in with nobody there.
     let used = homes.iter().any(|home| {
         home.file_name()
             .is_some_and(|name| name == "antigravity-cli")
             && home.is_dir()
     });
-    if used && let Some(program) = tool::find("agy", &[]) {
-        let mut failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
-        if failed.is_none_or(|at| at.elapsed() > Duration::from_secs(15 * 60)) {
-            let data = read(&program);
-            *failed = data.is_none().then(Instant::now);
-            if let Some(data) = data {
-                return Ok(data);
-            }
+    if !used {
+        bail!(SignedOut(
+            "Run agy once and sign in to read Antigravity limits"
+        ));
+    }
+    let mut failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
+    if failed.is_none_or(|at| at.elapsed() > Duration::from_secs(15 * 60)) {
+        let data = read(&program);
+        *failed = data.is_none().then(Instant::now);
+        if let Some(data) = data {
+            return Ok(data);
         }
     }
-    running()
-}
-
-fn running() -> Result<LiveData> {
-    // Self-signed certificates are allowed solely for fixed loopback requests.
-    let local_client = Client::builder()
-        .timeout(Duration::from_secs(2))
-        .connect_timeout(Duration::from_secs(1))
-        .danger_accept_invalid_certs(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .build()?;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    for server in process::servers() {
-        for port in server.ports {
-            for scheme in ["https", "http"] {
-                if Instant::now() >= deadline {
-                    break;
-                }
-                let call = |method: &str| {
-                    response(local_client.post(format!("{scheme}://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{method}")).header("Connect-Protocol-Version","1").header("x-codeium-csrf-token",&server.csrf).json(&json!({"metadata":{"ideName":"antigravity","extensionName":"antigravity","ideVersion":"unknown","locale":"en"}})),Provider::Antigravity)
-                };
-                let quotas = call("RetrieveUserQuotaSummary")
-                    .ok()
-                    .and_then(|body| summary(&body));
-                let status = call("GetUserStatus").ok();
-                if let Some(limits) = quotas {
-                    return Ok(LiveData {
-                        limits,
-                        plan: status.as_ref().and_then(plan),
-                        ..Default::default()
-                    });
-                }
-                let limits = status
-                    .as_ref()
-                    .map(legacy)
-                    .filter(|limits| !limits.is_empty())
-                    .or_else(|| {
-                        call("GetCommandModelConfigs")
-                            .ok()
-                            .map(|body| legacy(&body))
-                    })
-                    .unwrap_or_default();
-                if !limits.is_empty() {
-                    return Ok(LiveData {
-                        limits,
-                        plan: status.as_ref().and_then(plan),
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-    }
-    bail!("Antigravity is closed. Open it, then refresh to read its limits.")
+    bail!(
+        "agy could not read its limits. Check that it is signed in, then try again in 15 minutes."
+    )
 }
 
 #[cfg(all(test, unix))]

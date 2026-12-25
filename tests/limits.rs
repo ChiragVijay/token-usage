@@ -60,11 +60,11 @@ fn chatgpt_plan_keys_read_as_openai_names_them() {
 
 #[test]
 fn antigravity_skips_allowances_that_are_switched_off() {
-    let limits = antigravity::summary(&json!({"groups": [{"buckets": [
-        {"bucketId": "gemini-5h", "remainingFraction": 1, "disabled": true},
-        {"bucketId": "gemini-weekly", "remainingFraction": 0.25, "resetTime": "1970-01-01T00:00:00Z"},
-        {"bucketId": "gemini-argon-wtu-weekly", "remainingFraction": 0.5, "resetTime": "2026-12-28T00:00:00Z"}
-    ]}]}))
+    let limits = antigravity::limits(&json!({"status": "SUCCESS", "command": {"data": {"groups": [{"buckets": [
+        {"id": "gemini-5h", "remaining_fraction": 1, "disabled": true},
+        {"id": "gemini-weekly", "remaining_fraction": 0.25, "reset_time": "1970-01-01T00:00:00Z"},
+        {"id": "gemini-argon-wtu-weekly", "remaining_fraction": 0.5, "reset_time": "2026-12-28T00:00:00Z"}
+    ]}]}}}))
     .unwrap();
     assert_eq!(limits.len(), 2);
     assert_eq!(limits[0].used_percent, 75.);

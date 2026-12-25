@@ -142,6 +142,8 @@ fn sign_ins_kept_for_a_companys_own_software_are_never_used() {
                 "GOCSPX",
                 "antigravityUnifiedStateSync",
                 "antigravity-oauth-token",
+                "LanguageServerService",
+                "csrf_token",
                 "api.anthropic.com",
                 "claudeAiOauth",
                 "Claude Code-credentials",

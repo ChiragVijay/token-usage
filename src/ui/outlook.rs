@@ -32,8 +32,6 @@ pub enum Gap {
     /// Online checks are off in Settings.
     Offline,
     SignIn,
-    /// The tool only answers while it is open.
-    Closed,
     /// The tool's own command is missing or too old to be asked.
     Tool,
     /// The check failed for another reason; it is tried again on refresh.
@@ -90,8 +88,6 @@ impl LimitRow {
                 Gap::NoLimit
             } else if checking {
                 Gap::Checking
-            } else if detail.contains("is closed") {
-                Gap::Closed
             } else if detail.contains("command-line tool") {
                 Gap::Tool
             } else if detail.contains("could not") || detail.contains("returned") {
@@ -185,10 +181,6 @@ impl LimitRow {
                 (Gap::SignIn, false) => {
                     format!("Signed out. Sign in with {}.", sign_in(self.provider))
                 }
-                (Gap::Closed, true) => "Not open".into(),
-                (Gap::Closed, false) => {
-                    format!("Open {} to see its limits, then refresh.", self.name())
-                }
                 (Gap::Tool, true) => "Needs setup".into(),
                 (Gap::Tool, false) => format!(
                     "Install or update the {} command-line tool, then refresh.",
@@ -213,9 +205,7 @@ impl LimitRow {
     pub fn group(&self, now: DateTime<Utc>) -> Group {
         match self.state(now) {
             State::Spent { .. } | State::Runs { .. } => Group::Early,
-            State::Gap(Gap::SignIn | Gap::Closed | Gap::Tool | Gap::Failed | Gap::Offline) => {
-                Group::Needs
-            }
+            State::Gap(Gap::SignIn | Gap::Tool | Gap::Failed | Gap::Offline) => Group::Needs,
             State::Gap(Gap::NoLimit) => Group::Free,
             _ => Group::Room,
         }
@@ -226,7 +216,7 @@ impl LimitRow {
             self.state(now),
             State::Spent { .. }
                 | State::Runs { .. }
-                | State::Gap(Gap::SignIn | Gap::Closed | Gap::Tool | Gap::Failed)
+                | State::Gap(Gap::SignIn | Gap::Tool | Gap::Failed)
         )
     }
     /// The numbers inside an open band.
@@ -467,7 +457,7 @@ pub fn sign_in(provider: Provider) -> &'static str {
         Provider::Claude => "Claude Code",
         Provider::Cursor => "Cursor",
         Provider::Kiro => "Kiro",
-        Provider::Antigravity => "Antigravity",
+        Provider::Antigravity => "agy, its command-line tool",
         Provider::OpenCode => "OpenCode",
     }
 }
@@ -700,11 +690,6 @@ mod tests {
             status.detail = "Update the Codex command-line tool to read its limits.".into()
         });
         assert_eq!(old.state(noon()), State::Gap(Gap::Tool));
-        let closed = state(|status, _| {
-            status.detail =
-                "Antigravity is closed. Open it, then refresh to read its limits.".into()
-        });
-        assert_eq!(closed.state(noon()), State::Gap(Gap::Closed));
         let offline = state(|_, config| config.online = false);
         assert_eq!(offline.state(noon()), State::Gap(Gap::Offline));
         let none = state(|status, _| {

@@ -242,6 +242,22 @@ impl Tool {
     }
 }
 
+/// Where Windows keeps its own programs, wherever PATH points.
+#[cfg(windows)]
+fn system_folder() -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut directory = [0_u16; 260];
+    // SAFETY: the buffer is writable for the size passed to the Windows API.
+    let length =
+        unsafe { GetSystemDirectoryW(directory.as_mut_ptr(), directory.len() as u32) } as usize;
+    if length == 0 || length >= directory.len() {
+        return None;
+    }
+    String::from_utf16(&directory[..length])
+        .ok()
+        .map(std::path::PathBuf::from)
+}
+
 /// Stops the tool and anything it started.
 fn stop(child: &mut Child) {
     #[cfg(unix)]
@@ -251,7 +267,7 @@ fn stop(child: &mut Child) {
         .stderr(Stdio::null())
         .status();
     #[cfg(windows)]
-    if let Some(system) = super::process::system_folder() {
+    if let Some(system) = system_folder() {
         use std::os::windows::process::CommandExt;
         let _ = Command::new(system.join("taskkill.exe"))
             .args(["/T", "/F", "/PID", &child.id().to_string()])

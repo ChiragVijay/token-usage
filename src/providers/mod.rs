@@ -9,7 +9,6 @@ pub mod kiro;
 pub mod live;
 mod local;
 pub mod opencode;
-mod process;
 mod proto;
 mod scan;
 mod tool;

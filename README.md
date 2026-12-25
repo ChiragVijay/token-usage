@@ -33,16 +33,16 @@ Provider data varies. Kiro reports credits separately from tokens and dollars.
 
 ### How limits are read
 
-Token Usage asks each provider's own tool for your limits where the provider offers a way to do that, so that tool keeps its own sign-in.
+Token Usage asks each provider's own tool for your limits where the provider offers a way to do that, so that tool keeps its own sign-in. Cursor is the exception.
 
 | Provider | Where limits come from |
 | --- | --- |
 | Claude Code | Its `/usage` report, through the `claude` command (2.1.317 or later) |
 | ChatGPT / Codex | The Codex app server, through the `codex` command or the copy inside OpenAI's Mac apps |
 | Kiro | The `/usage` report of `kiro-cli`, at most every 15 minutes because each one leaves an empty chat in Kiro. Without the command, the credits the Kiro app last showed |
-| Antigravity | The `agy` command, else the Antigravity app while it is open |
+| Antigravity | The `agy` command, once you have signed in there |
 | OpenCode Go | OpenCode's documented usage address, with your Go key |
-| Cursor | Cursor's account services, with your saved Cursor sign-in. Cursor offers no documented way to do this on personal plans; importing its CSV export is the alternative |
+| Cursor | Cursor's account services, with your saved Cursor sign-in. This is not something Cursor documents or has approved for other apps. Importing its CSV export is the alternative for history |
 
 None of these asks a model or uses up your allowance. Local history is read from files on this computer.
 
