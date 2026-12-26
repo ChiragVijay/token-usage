@@ -1,12 +1,13 @@
 //! Compares this build with the latest stable GitHub release and applies it.
 use serde::Deserialize;
 #[cfg(any(test, windows, target_os = "macos"))]
+use std::io::{self, Read, Write};
+#[cfg(any(test, windows, target_os = "macos"))]
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 #[cfg(any(windows, target_os = "macos"))]
 use std::{
     fs::{self, File},
-    io,
     process::{Command, Stdio},
 };
 
@@ -21,6 +22,15 @@ const OPENED: &str =
 pub struct Offer {
     pub version: String,
     pub url: String,
+    /// What GitHub says the file is, to check the download against.
+    file: Expected,
+}
+
+/// The size and SHA-256 GitHub lists beside a release file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Expected {
+    size: Option<u64>,
+    sha256: Option<String>,
 }
 
 #[derive(Debug)]
@@ -177,6 +187,14 @@ pub(crate) fn decide(body: &str, current: &str, asset: &str) -> Result<Check, St
     Ok(Check::Available(Offer {
         version,
         url: asset.browser_download_url.clone(),
+        file: Expected {
+            size: asset.size,
+            sha256: asset
+                .digest
+                .as_deref()
+                .and_then(|digest| digest.strip_prefix("sha256:"))
+                .map(str::to_ascii_lowercase),
+        },
     }))
 }
 
@@ -220,12 +238,12 @@ fn client() -> Result<reqwest::blocking::Client, String> {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn download(url: &str, dest: &Path) -> Result<(), String> {
+fn download(offer: &Offer, dest: &Path) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|_| "The update folder could not be created.")?;
     }
     let mut response = client()?
-        .get(url)
+        .get(&offer.url)
         .send()
         .map_err(|_| "The update could not be downloaded.")?;
     if !response.status().is_success() {
@@ -233,10 +251,51 @@ fn download(url: &str, dest: &Path) -> Result<(), String> {
     }
     let partial = dest.with_extension("partial");
     let mut file = File::create(&partial).map_err(|_| "The update could not be saved.")?;
-    io::copy(&mut response, &mut file).map_err(|_| "The update could not be saved.")?;
+    let saved = save(&mut response, &mut file, &offer.file);
     file.sync_all().ok();
     drop(file);
+    if saved.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    saved?;
     fs::rename(&partial, dest).map_err(|_| "The update could not be saved.")?;
+    Ok(())
+}
+
+/// Far above any release, for one whose size is not listed.
+#[cfg(any(test, windows, target_os = "macos"))]
+const LARGEST: u64 = 1024 * 1024 * 1024;
+
+/// Copies the download and checks that it is the file GitHub listed. A damaged
+/// one would replace a working app with one that does not start.
+#[cfg(any(test, windows, target_os = "macos"))]
+fn save(from: impl Read, to: &mut impl Write, expected: &Expected) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut size = 0_u64;
+    let mut from = from.take(expected.size.unwrap_or(LARGEST).saturating_add(1));
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let count = match from.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("The update could not be downloaded.".into()),
+        };
+        to.write_all(&buffer[..count])
+            .map_err(|_| "The update could not be saved.")?;
+        hash.update(&buffer[..count]);
+        size += count as u64;
+    }
+    let hash = hash.finalize();
+    let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    if expected
+        .size
+        .map_or(size > LARGEST, |listed| size != listed)
+        || expected.sha256.as_ref().is_some_and(|sha| *sha != hash)
+    {
+        return Err("The download was damaged, so nothing was changed. Try again.".into());
+    }
     Ok(())
 }
 
@@ -342,7 +401,7 @@ fn install_windows(offer: &Offer) -> Result<Install, String> {
         update_dir()?
     };
     let (source, destination) = windows_update_files(&exe, parent_writable, &updates);
-    download(&offer.url, &source)?;
+    download(offer, &source)?;
     if !directory_writable(exe.parent().unwrap_or(Path::new("."))) {
         return opened(&source);
     }
@@ -391,7 +450,7 @@ fn install_macos(offer: &Offer) -> Result<Install, String> {
     use std::os::unix::process::CommandExt;
     let dir = update_dir()?;
     let dmg = dir.join(MAC_ASSET);
-    download(&offer.url, &dmg)?;
+    download(offer, &dmg)?;
     let Some(bundle) = std::env::current_exe()
         .ok()
         .as_deref()
@@ -500,6 +559,10 @@ struct GithubRelease {
 struct GithubAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 #[cfg(test)]
@@ -525,6 +588,37 @@ mod tests {
         assert!(parse_version("0.10.0") > parse_version("0.9.0"));
         assert_eq!(parse_version("0.2.0-beta"), None);
         assert_eq!(parse_version("v1"), None);
+    }
+
+    #[test]
+    fn a_damaged_download_is_refused() {
+        let body = r#"{"tag_name":"v1.0.0","assets":[{"name":"token-usage-1.0.0.exe","size":9,
+            "digest":"sha256:EB0A2EB2E3C3E9F3F4B9A0B7F0A5F8F1D7B0C0D0E0F0A0B0C0D0E0F0A0B0C0D0",
+            "browser_download_url":"https://github.com/ChiragVijay/token-usage/releases/download/v1.0.0/token-usage-1.0.0.exe"}]}"#;
+        let Check::Available(offer) = decide(body, "0.4.0", WINDOWS_ASSET).unwrap() else {
+            panic!("expected 1.0.0 to be offered to 0.4.0");
+        };
+        assert_eq!(offer.version, "1.0.0");
+        assert_eq!(offer.file.size, Some(9));
+        assert!(offer.file.sha256.unwrap().starts_with("eb0a2eb2"));
+
+        let good = Expected {
+            size: Some(3),
+            sha256: Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into()),
+        };
+        let mut saved = vec![];
+        assert!(save(&b"abc"[..], &mut saved, &good).is_ok());
+        assert_eq!(saved, b"abc");
+        for wrong in [&b"abd"[..], b"ab", b"abcd", b""] {
+            assert!(save(wrong, &mut vec![], &good).is_err());
+        }
+        // A release without a listed hash still has its size checked.
+        let bare = Expected {
+            size: Some(3),
+            sha256: None,
+        };
+        assert!(save(&b"abc"[..], &mut vec![], &bare).is_ok());
+        assert!(save(&b"ab"[..], &mut vec![], &bare).is_err());
     }
 
     #[test]
