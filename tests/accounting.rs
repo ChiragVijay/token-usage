@@ -80,6 +80,41 @@ fn model_sessions_count_unique_sessions_per_account_and_model() {
 }
 
 #[test]
+fn averages_leave_out_usage_that_has_no_session_or_no_price() {
+    let row = |id: &str, session: &str, input, cost| UsageRecord {
+        id: id.into(),
+        session: session.into(),
+        tokens: Tokens {
+            input,
+            ..Default::default()
+        },
+        reported_cost: cost,
+        ..record("unknown-model")
+    };
+    let snapshot = Snapshot {
+        records: vec![
+            row("one", "first", 1_000_000, Some(2.)),
+            row("two", "second", 3_000_000, Some(4.)),
+            // As Cursor's own history reads: a cost, and no session.
+            row("account", "", 1_000_000, Some(90.)),
+            row("unpriced", "second", 5_000_000, None),
+        ],
+        ..Default::default()
+    };
+    let totals =
+        analytics::analyze(&snapshot, &Config::default(), Period::Day, None, Utc::now()).totals;
+    assert_eq!(totals.spend(), Some(96.));
+    assert_eq!(totals.cost_per_session(), Some(3.));
+    assert_eq!(totals.tokens_per_session(), Some(4_500_000));
+    assert_eq!(totals.cost_per_million(), Some(96. / 5.));
+    assert_eq!(totals.unpriced_tokens(), 5_000_000);
+    let none = analytics::Totals::default();
+    assert_eq!(none.cost_per_session(), None);
+    assert_eq!(none.tokens_per_session(), None);
+    assert_eq!(none.cost_per_million(), None);
+}
+
+#[test]
 fn insights_group_projects_mix_and_local_hours() {
     let first = record("model-a");
     let mut other = record("model-b");

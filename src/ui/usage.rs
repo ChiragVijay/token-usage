@@ -1587,10 +1587,7 @@ impl Dashboard {
 
     fn totals_row(&self, totals: &Totals, cost: bool, width: f32) -> Div {
         let theme = self.theme();
-        let tokens = totals.tokens.total();
-        let per = |value: f64, count: usize| (count > 0).then_some(value / count as f64);
         let stats: Vec<(&str, String, Option<u32>)> = if cost {
-            let spend = totals.spend().unwrap_or(0.);
             // Only split reported from estimated when both are there.
             let split = totals.reported_rows > 0 && totals.estimated_rows > 0;
             let mut stats = vec![];
@@ -1602,18 +1599,18 @@ impl Dashboard {
                 ("Sessions", self.count(totals.sessions), None),
                 (
                     "Per session",
-                    per(spend, totals.sessions)
+                    totals
+                        .cost_per_session()
                         .map(|v| self.money(v))
                         .unwrap_or_else(|| analytics::empty_value().into()),
                     None,
                 ),
                 (
                     "Per million tokens",
-                    if tokens > 0 {
-                        self.money(spend / tokens as f64 * 1e6)
-                    } else {
-                        analytics::empty_value().into()
-                    },
+                    totals
+                        .cost_per_million()
+                        .map(|v| self.money(v))
+                        .unwrap_or_else(|| analytics::empty_value().into()),
                     None,
                 ),
             ]);
@@ -1626,8 +1623,9 @@ impl Dashboard {
                 ("Requests", self.count(totals.events), None),
                 (
                     "Per session",
-                    per(tokens as f64, totals.sessions)
-                        .map(|v| self.number(v as u64))
+                    totals
+                        .tokens_per_session()
+                        .map(|v| self.number(v))
                         .unwrap_or_else(|| analytics::empty_value().into()),
                     None,
                 ),

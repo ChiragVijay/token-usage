@@ -149,8 +149,30 @@ pub struct Totals {
     pub estimated_rows: usize,
     pub events: usize,
     pub sessions: usize,
+    /// Tokens of the rows that have a cost. The rest have no known price.
+    pub priced_tokens: u64,
+    /// Usage that names its session. Cursor's account history mostly does not.
+    pub session_tokens: u64,
+    pub session_cost: f64,
 }
 impl Totals {
+    /// Tokens the cost says nothing about.
+    pub fn unpriced_tokens(&self) -> u64 {
+        self.tokens.total().saturating_sub(self.priced_tokens)
+    }
+    /// Cost of an average session, leaving out usage that belongs to none.
+    pub fn cost_per_session(&self) -> Option<f64> {
+        (self.sessions > 0 && self.spend().is_some())
+            .then(|| self.session_cost / self.sessions as f64)
+    }
+    pub fn tokens_per_session(&self) -> Option<u64> {
+        self.session_tokens.checked_div(self.sessions as u64)
+    }
+    /// Cost of a million tokens, over the tokens that have a price.
+    pub fn cost_per_million(&self) -> Option<f64> {
+        (self.priced_tokens > 0)
+            .then(|| (self.reported + self.estimated) / self.priced_tokens as f64 * 1e6)
+    }
     /// Reported account cost only. None means the provider sent no dollar amount.
     pub fn reported_spend(&self) -> Option<f64> {
         (self.reported_rows > 0).then_some(self.reported)
@@ -206,7 +228,16 @@ pub fn record_cost(record: &UsageRecord) -> Option<(f64, bool)> {
 fn add(totals: &mut Totals, record: &UsageRecord) {
     totals.tokens.add(&record.tokens);
     totals.events += 1;
+    let tokens = record.tokens.total();
+    let in_session = !record.session.is_empty();
+    if in_session {
+        totals.session_tokens = totals.session_tokens.saturating_add(tokens);
+    }
     if let Some((cost, estimated)) = record_cost(record) {
+        totals.priced_tokens = totals.priced_tokens.saturating_add(tokens);
+        if in_session {
+            totals.session_cost += cost;
+        }
         if estimated {
             totals.estimated += cost;
             totals.estimated_rows += 1;
