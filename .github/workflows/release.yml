@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Version bump, or finish to publish the current draft
+        description: Version bump, or finish to publish the current version
         required: true
         type: choice
         options:
@@ -44,10 +44,6 @@ jobs:
           version="$(python3 scripts/bump-version.py "$BUMP")"
           draft="$(gh release list --limit 100 --json tagName,isDraft \
             --jq ".[] | select(.tagName == \"v${version}\") | .isDraft")"
-          if [ "$BUMP" = finish ] && [ "$draft" != true ]; then
-            echo "::error::There is no draft of v${version} to finish."
-            exit 1
-          fi
           if [ "$draft" = false ]; then
             echo "::error::v${version} is already released."
             exit 1
@@ -186,14 +182,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A draft is already there after finish, or after a retry of this job.
+          # The commit the files were built from. "finish" makes no commit of its own.
+          built="$(git rev-parse --verify --quiet refs/tags/built || git rev-parse HEAD)"
+          # A draft can be there already after finish, or after a retry of this job.
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             gh release create "$TAG" --draft --title "$TAG" \
-              --target "$(git rev-parse built)" \
+              --target "$built" \
               --notes "Token Usage ${VERSION}. Release downloads are being prepared."
           fi
           gh release upload "$TAG" downloads/* --clobber
-          gh release edit "$TAG" --draft=false \
+          gh release edit "$TAG" --draft=false --target "$built" \
             --notes "Token Usage ${VERSION}. Downloads: token-usage-${VERSION}.exe and token-usage-${VERSION}.dmg.
 
           macOS: This free build is ad-hoc signed and is not notarized by Apple. If macOS blocks the DMG, attempt to open it, then go to System Settings > Privacy & Security > Open Anyway and confirm. After mounting, drag Token Usage.app into Applications. If the app is also blocked, repeat Open Anyway for the installed app. Only approve downloads you trust from this repository.

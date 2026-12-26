@@ -58,13 +58,13 @@ The app ships Figtree (`assets/fonts`, SIL Open Font License in `docs/licenses/F
 The **Release** workflow is the only one. Pushes and pull requests start no checks, so run the commands under [Development](#development) before you push.
 
 1. Open **Actions → Release → Run workflow** and select `main`.
-2. Choose a `patch`, `minor`, or `major` version bump. Choose `finish` only to publish a draft that an earlier run left behind; it keeps the current version.
+2. Choose a `patch`, `minor`, or `major` version bump. Choose `finish` only when an earlier run committed the version and did not publish it; it builds and publishes the current version.
 3. Run the workflow. These jobs run side by side from the commit you started it on, with the new version set in each build:
    - The tests run on Linux, macOS and Windows. Linux also checks formatting and the license notices, and runs Clippy.
    - The Windows job builds `token-usage-X.Y.Z.exe`.
    - The Apple Silicon Mac job tests the update helper, builds the app, checks that it is ARM64, and builds `token-usage-X.Y.Z.dmg`. It then verifies and mounts the disk image. The app is ad-hoc signed; the DMG container is unsigned.
 4. When every job has passed, the publish job commits the version to `Cargo.toml` and `Cargo.lock` on the selected branch, together with anything pushed in the meantime. It uploads both files to a draft release, plus identical `token-usage.exe` and `token-usage.dmg` copies for updaters that require fixed filenames. It adds the macOS first-launch instructions to the release notes and publishes the release, which creates the `vX.Y.Z` tag, so desktop update checks can discover it.
 
-If a test or a build fails, nothing is committed or published. Fix it and start the workflow again. If only the publish job fails, use **Re-run failed jobs** within a day, while the built files are kept. After that, choose `finish` if the draft is there.
+If a test or a build fails, nothing is committed or published. Fix it and start the workflow again. If only the publish job fails, use **Re-run failed jobs** within a day, while the built files are kept. After that, choose `finish`, whether or not the draft is there.
 
 The workflow needs permission to push the version commit and write releases; branch rules must allow that push.
