@@ -548,6 +548,8 @@ impl Dashboard {
             "A new version is available.".to_owned()
         };
         div()
+            // Clicks stay on the bar instead of reaching what it covers.
+            .occlude()
             .absolute()
             .top(px(0.))
             .left(px(0.))
