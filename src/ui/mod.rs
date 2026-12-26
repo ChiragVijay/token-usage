@@ -212,6 +212,8 @@ pub struct Dashboard {
     /// `None` shows as many rows as fit in the window.
     activity_rows: Option<usize>,
     detail: Option<String>,
+    /// One file dialog at a time: it does not block the window behind it.
+    dialog_open: bool,
     update_offer: Option<token_usage::update::Offer>,
     /// The version put off with Delay. The next launch asks again.
     update_delayed: Option<String>,
@@ -231,6 +233,9 @@ pub struct Dashboard {
     _activation: Subscription,
 }
 
+/// The app cannot be reached while a system dialog or menu runs its own loop
+/// inside one of its calls. That passes, so messages wait this long and try again.
+const BUSY_WAIT: Duration = Duration::from_millis(100);
 /// How long checks wait after a start with the computer.
 const STARTUP_WAIT: Duration = Duration::from_secs(30);
 
@@ -376,6 +381,7 @@ impl Dashboard {
             _input_subscriptions: input_subscriptions,
             activity_rows: None,
             detail: None,
+            dialog_open: false,
             update_offer: None,
             update_delayed: None,
             update_next: token_usage::update::NextLook::after(
@@ -415,11 +421,14 @@ impl Dashboard {
             use futures::StreamExt;
             while woken.next().await.is_some() {
                 while woken.try_recv().is_ok() {}
-                if cx
+                while cx
                     .update(|window, cx| view.update(cx, |view, cx| view.drain(window, cx)))
                     .is_err()
                 {
-                    break;
+                    if view.upgrade().is_none() {
+                        return;
+                    }
+                    cx.background_executor().timer(BUSY_WAIT).await;
                 }
             }
         })
@@ -428,9 +437,11 @@ impl Dashboard {
         // pass is a few comparisons and repaints only when something changed.
         cx.spawn_in(window, async move |view, cx| {
             loop {
+                // A look that finds the app busy is skipped; the next one catches up.
                 if cx
                     .update(|window, cx| view.update(cx, |view, cx| view.housekeep(window, cx)))
                     .is_err()
+                    && view.upgrade().is_none()
                 {
                     break;
                 }
@@ -1071,6 +1082,29 @@ impl Dashboard {
             }
         }
     }
+    /// Goes on with the path once a file dialog is answered. The dialog is never
+    /// waited for inside a click: on Windows and macOS it keeps handling the
+    /// app's own events, which would then find the app locked by that click.
+    fn after_dialog(
+        &mut self,
+        dialog: impl AsyncFnOnce() -> Option<rfd::FileHandle> + 'static,
+        then: impl FnOnce(&mut Self, std::path::PathBuf, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if std::mem::replace(&mut self.dialog_open, true) {
+            return;
+        }
+        cx.spawn(async move |view, cx| {
+            let picked = dialog().await;
+            let _ = view.update(cx, |view, cx| {
+                view.dialog_open = false;
+                if let Some(file) = picked {
+                    then(view, file.path().to_path_buf(), cx);
+                }
+            });
+        })
+        .detach();
+    }
     fn perform(&mut self, action: UiAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             UiAction::Noop => {}
@@ -1123,44 +1157,51 @@ impl Dashboard {
                 }
             }
             UiAction::Export => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("CSV", &["csv"])
-                    .set_file_name("usage.csv")
-                    .save_file()
-                {
-                    // Writing can take a while for long histories; do it off the UI thread.
-                    let activity = (self.page == Page::Activity)
-                        .then(|| self.derived.activity.value())
-                        .flatten();
-                    let (data, config) = (self.live.clone(), self.listed_config());
-                    let (period, provider) = (self.period, self.provider);
-                    self.message("Exporting...", cx);
-                    cx.spawn(async move |view, cx| {
-                        let result = cx
-                            .background_executor()
-                            .spawn(async move {
-                                let filtered = activity.map(|activity| Snapshot {
-                                    records: activity.records().cloned().collect(),
-                                    ..Default::default()
-                                });
-                                analytics::export_csv(
-                                    &path,
-                                    filtered.as_ref().unwrap_or(&data),
-                                    &config,
-                                    period,
-                                    provider,
-                                )
-                            })
-                            .await;
-                        let _ = view.update(cx, |view, cx| match result {
-                            Ok(count) => {
-                                view.message(format!("Exported {count} usage records"), cx)
-                            }
-                            Err(error) => view.message(error.to_string(), cx),
-                        });
-                    })
-                    .detach();
-                }
+                // Writing can take a while for long histories; do it off the UI thread.
+                let activity = (self.page == Page::Activity)
+                    .then(|| self.derived.activity.value())
+                    .flatten();
+                let (data, config) = (self.live.clone(), self.listed_config());
+                let (period, provider) = (self.period, self.provider);
+                let dialog = async || {
+                    rfd::AsyncFileDialog::new()
+                        .add_filter("CSV", &["csv"])
+                        .set_file_name("usage.csv")
+                        .save_file()
+                        .await
+                };
+                self.after_dialog(
+                    dialog,
+                    move |view, path, cx| {
+                        view.message("Exporting...", cx);
+                        cx.spawn(async move |view, cx| {
+                            let result = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let filtered = activity.map(|activity| Snapshot {
+                                        records: activity.records().cloned().collect(),
+                                        ..Default::default()
+                                    });
+                                    analytics::export_csv(
+                                        &path,
+                                        filtered.as_ref().unwrap_or(&data),
+                                        &config,
+                                        period,
+                                        provider,
+                                    )
+                                })
+                                .await;
+                            let _ = view.update(cx, |view, cx| match result {
+                                Ok(count) => {
+                                    view.message(format!("Exported {count} usage records"), cx)
+                                }
+                                Err(error) => view.message(error.to_string(), cx),
+                            });
+                        })
+                        .detach();
+                    },
+                    cx,
+                );
             }
             UiAction::Online => {
                 self.config.online = !self.config.online;
@@ -1244,27 +1285,45 @@ impl Dashboard {
                 if hint.is_some() {
                     self.revise_connections(provider, |choice| choice.hint = None, cx);
                 } else if provider == Provider::Cursor {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Cursor usage export", &["csv"])
-                        .pick_file()
-                    {
-                        self.message("Reading Cursor export...", cx);
-                        self.revise_connections(
-                            provider,
-                            move |choice| {
-                                choice.hint = Some(token_usage::connections::Hint::Export(path));
-                            },
-                            cx,
-                        );
-                    }
-                } else if let Some(path) = rfd::FileDialog::new()
-                    .set_title(format!("Choose {} data folder", provider.name()))
-                    .pick_folder()
-                {
-                    self.revise_connections(
-                        provider,
-                        move |choice| {
-                            choice.hint = Some(token_usage::connections::Hint::Folder(path));
+                    let dialog = async || {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("Cursor usage export", &["csv"])
+                            .pick_file()
+                            .await
+                    };
+                    self.after_dialog(
+                        dialog,
+                        move |view, path, cx| {
+                            view.message("Reading Cursor export...", cx);
+                            view.revise_connections(
+                                provider,
+                                move |choice| {
+                                    choice.hint =
+                                        Some(token_usage::connections::Hint::Export(path));
+                                },
+                                cx,
+                            );
+                        },
+                        cx,
+                    );
+                } else {
+                    let dialog = async move || {
+                        rfd::AsyncFileDialog::new()
+                            .set_title(format!("Choose {} data folder", provider.name()))
+                            .pick_folder()
+                            .await
+                    };
+                    self.after_dialog(
+                        dialog,
+                        move |view, path, cx| {
+                            view.revise_connections(
+                                provider,
+                                move |choice| {
+                                    choice.hint =
+                                        Some(token_usage::connections::Hint::Folder(path));
+                                },
+                                cx,
+                            );
                         },
                         cx,
                     );
