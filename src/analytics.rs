@@ -492,9 +492,10 @@ fn csv_text(value: &str) -> String {
     }
 }
 pub fn compact(value: u64) -> String {
-    if value >= 1_000_000_000 {
+    // Each unit starts where the one below would round up to a thousand of itself.
+    if value >= 999_995_000 {
         format!("{:.2}B", value as f64 / 1e9)
-    } else if value >= 1_000_000 {
+    } else if value >= 999_950 {
         format!("{:.2}M", value as f64 / 1e6)
     } else if value >= 1_000 {
         format!("{:.1}K", value as f64 / 1e3)
@@ -524,7 +525,21 @@ pub fn hidden_value() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{csv_text, empty_value, hidden_value, separator};
+    use super::{compact, csv_text, empty_value, hidden_value, separator};
+
+    #[test]
+    fn a_count_that_rounds_up_moves_to_the_next_unit() {
+        for (value, text) in [
+            (999, "999"),
+            (1_000, "1.0K"),
+            (999_949, "999.9K"),
+            (999_950, "1.00M"),
+            (999_994_999, "999.99M"),
+            (999_995_000, "1.00B"),
+        ] {
+            assert_eq!(compact(value), text);
+        }
+    }
 
     #[test]
     fn csv_text_cannot_start_a_spreadsheet_formula() {
