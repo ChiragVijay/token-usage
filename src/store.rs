@@ -4,7 +4,7 @@ use crate::{
     providers::history::Fork,
 };
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use std::path::Path;
 
 /// ChatGPT and Claude records changed IDs. A file that cannot be read in full
@@ -35,6 +35,27 @@ impl Store {
         Self::at(&private_data_dir()?.join("usage.db"))
     }
     pub fn at(path: &Path) -> Result<Self> {
+        let damaged = |error: &anyhow::Error| {
+            error
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code)
+                .is_some_and(|code| {
+                    matches!(code, ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+                })
+        };
+        match Self::connect(path) {
+            // It only holds what the next refresh reads again, so a damaged file
+            // is replaced instead of failing every refresh from then on.
+            Err(error) if damaged(&error) => {
+                for suffix in ["", "-wal", "-shm"] {
+                    let _ = std::fs::remove_file(format!("{}{suffix}", path.to_string_lossy()));
+                }
+                Self::connect(path)
+            }
+            result => result,
+        }
+    }
+    fn connect(path: &Path) -> Result<Self> {
         let connection = Connection::open(path)?;
         connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
             CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id=1), json TEXT NOT NULL);

@@ -102,7 +102,8 @@ fn complete(records: Vec<UsageRecord>) -> history::Parsed {
 }
 
 /// Cache only complete parses of sources that stayed unchanged throughout the read.
-/// The lock covers storage access, never parsing an agent-owned source.
+/// The lock covers storage access, never parsing an agent-owned source. A cache
+/// that cannot be used costs time, never the usage itself.
 fn read_cached(
     path: &Path,
     store: &Mutex<Store>,
@@ -112,7 +113,9 @@ fn read_cached(
     if let Some((records, fork)) = store
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
-        .cached(path, size, modified)?
+        .cached(path, size, modified)
+        .ok()
+        .flatten()
     {
         return Ok(history::Parsed {
             records,
@@ -123,10 +126,10 @@ fn read_cached(
     let parsed = parse()?;
     if parsed.skipped == 0 && local::fingerprint(path).is_ok_and(|after| after == (size, modified))
     {
-        store
+        let _ = store
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .cache(path, size, modified, &parsed.records, parsed.fork.as_ref())?;
+            .cache(path, size, modified, &parsed.records, parsed.fork.as_ref());
     }
     Ok(parsed)
 }
@@ -423,6 +426,24 @@ mod tests {
         for (size, modified) in [first_fingerprint, local::fingerprint(&path).unwrap()] {
             assert!(store.cached(&path, size, modified).unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn a_cache_that_cannot_be_used_does_not_lose_usage() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("history.jsonl");
+        fs::write(&path, b"first").unwrap();
+        let database = dir.path().join("cache.db");
+        let store = Mutex::new(Store::at(&database).unwrap());
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch("DROP TABLE files;")
+            .unwrap();
+        let parsed = read_cached(&path, &store, || {
+            Ok(complete(vec![record(&path, "read", Provider::Claude, 10)]))
+        })
+        .unwrap();
+        assert_eq!(parsed.records[0].id, "read");
     }
 
     #[test]

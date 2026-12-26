@@ -99,3 +99,24 @@ fn limits_read_before_checks_were_turned_off_are_not_live() {
     // The reading itself is kept.
     assert_eq!(status["limits"][0]["used_percent"], json!(40.));
 }
+
+#[test]
+fn a_damaged_cache_is_replaced_instead_of_failing_every_refresh() {
+    let home = TempDir::new().unwrap();
+    let session = home.path().join("claude/projects/atlas/one.jsonl");
+    fs::create_dir_all(session.parent().unwrap()).unwrap();
+    let line = json!({"type":"assistant","sessionId":"one","requestId":"req",
+        "timestamp":Utc::now().to_rfc3339(),
+        "message":{"id":"message","model":"claude","usage":{"input_tokens":100,"output_tokens":20}}});
+    fs::write(&session, format!("{line}\n")).unwrap();
+    fs::create_dir_all(home.path().join("data")).unwrap();
+    let database = home.path().join("data/usage.db");
+    fs::write(&database, "cut short by a crash, so not a database").unwrap();
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 100);
+    // Damage inside a file that still opens as a database.
+    let mut bytes = fs::read(&database).unwrap();
+    let length = bytes.len();
+    bytes[100..length].fill(0x5a);
+    fs::write(&database, bytes).unwrap();
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 100);
+}
