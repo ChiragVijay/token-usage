@@ -438,5 +438,6 @@ fn opencode_forks_do_not_count_their_parents_messages_again() {
         .iter()
         .find(|record| record.session == "through")
         .unwrap();
-    assert_eq!(child.project, "/work/through");
+    // The folder's name, as every other tool's projects read.
+    assert_eq!(child.project, "through");
 }

@@ -1,7 +1,7 @@
 use super::auth::openai_credential;
 use crate::model::{Provider, Tokens, UsageRecord};
 use crate::providers::{
-    history::{hash, uint},
+    history::{hash, project, uint},
     http::token,
     local,
 };
@@ -88,7 +88,7 @@ fn history_for(path: &Path, codex: bool) -> Result<Vec<UsageRecord>> {
             ))
         })? {
             let (id, directory) = row?;
-            projects.insert(id, directory);
+            projects.insert(id, project(&directory));
         }
     }
     let copies = copied_messages(&connection)?;
