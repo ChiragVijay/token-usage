@@ -167,6 +167,13 @@ pub fn collect_with(
                 .retain(|record| record.provider != provider);
         }
     }
+    // Usage from a CSV goes when its CSV is no longer chosen. Without a sign-in
+    // nothing else would replace it.
+    if config.cursor_imports.is_empty() {
+        snapshot.records.retain(|record| {
+            record.provider != Provider::Cursor || record.source == cursor::ACCOUNT
+        });
+    }
 
     enum Event {
         Accounts(Provider, Option<String>, Result<live::LiveData>),

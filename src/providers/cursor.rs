@@ -17,6 +17,9 @@ use std::{
 
 mod auth;
 
+/// Where usage read from the account says it came from. Anything else is a CSV.
+pub(super) const ACCOUNT: &str = "Cursor account API";
+
 pub fn cursor_limits(body: &Value) -> Vec<LimitWindow> {
     let duration = period_minutes(body);
     let weekly = duration.is_some_and(|minutes| (6 * 1440..=8 * 1440).contains(&minutes));
@@ -434,7 +437,7 @@ pub fn parse_cursor_events(events: &[Value], account: &str) -> Result<Vec<UsageR
             tokens,
             speed: None,
             reported_cost,
-            source: "Cursor account API".into(),
+            source: ACCOUNT.into(),
         });
     }
     Ok(records)
