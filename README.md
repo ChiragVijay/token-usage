@@ -70,7 +70,7 @@ History and settings stay local. No telemetry; prompts and conversations are nev
 
 Costs use provider-reported amounts when available, otherwise public API-rate estimates. Estimates price each request the way the API would, including one-hour cache writes, long prompts and faster processing. They exclude subscription fees and are **not your subscription bill**. Unknown prices display **-**.
 
-Network requests check provider usage, fetch model prices, and check releases. Update checks run even when provider online refresh is off; app downloads start only after you choose **Update now**. Display privacy hides on-screen figures; CSV exports retain actual values.
+Network requests check provider usage, fetch model prices, and check releases. The app checks for updates when it starts and once a day while it runs, even when provider online refresh is off; app downloads start only after you choose **Update now**. Display privacy hides on-screen figures; CSV exports retain actual values.
 
 ## Build and CLI
 

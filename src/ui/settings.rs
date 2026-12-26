@@ -433,10 +433,10 @@ impl Dashboard {
                 "About",
                 Some("Nothing is installed until you choose to."),
                 self.card().child({
-                    let note = if let Some(version) = &self.config.update_delayed {
+                    let note = if let Some(version) = &self.update_delayed {
                         format!("{version} delayed. The next launch asks again.")
                     } else {
-                        "Checks the latest stable release on GitHub".into()
+                        "Looks for a new release on GitHub once a day".into()
                     };
                     self.setting_row(
                         &format!("Token Usage {}", token_usage::update::current_version()),

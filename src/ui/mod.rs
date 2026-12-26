@@ -213,10 +213,10 @@ pub struct Dashboard {
     activity_rows: Option<usize>,
     detail: Option<String>,
     update_offer: Option<token_usage::update::Offer>,
-    /// The launch prompt is shown at most once. Delay does not clear this.
-    update_asked: bool,
-    /// When to look for a new version without being asked, once per launch.
-    update_auto: Option<Instant>,
+    /// The version put off with Delay. The next launch asks again.
+    update_delayed: Option<String>,
+    /// When to look for a new version without being asked: at launch, then daily.
+    update_next: token_usage::update::NextLook,
     update_checking: bool,
     update_busy: bool,
     /// Last paint of the connections page. `open` fills discovered homes off the UI thread.
@@ -233,8 +233,6 @@ pub struct Dashboard {
 
 /// How long checks wait after a start with the computer.
 const STARTUP_WAIT: Duration = Duration::from_secs(30);
-/// How soon a failed look for a new version is repeated.
-const UPDATE_RETRY: Duration = Duration::from_secs(1800);
 
 impl Dashboard {
     /// `in_tray` starts without the window, which then waits to be asked for.
@@ -379,8 +377,10 @@ impl Dashboard {
             activity_rows: None,
             detail: None,
             update_offer: None,
-            update_asked: false,
-            update_auto: Some(start_at),
+            update_delayed: None,
+            update_next: token_usage::update::NextLook::after(
+                start_at.saturating_duration_since(Instant::now()),
+            ),
             update_checking: false,
             update_busy: false,
             connections_view: None,
@@ -709,8 +709,7 @@ impl Dashboard {
                 }
             }
         }
-        if self.update_auto.is_some_and(|at| at <= Instant::now()) {
-            self.update_auto = None;
+        if self.update_next.due() {
             self.check_update(false, cx);
         }
         if token_usage::pricing::take_updated() {
@@ -815,21 +814,26 @@ impl Dashboard {
                 RefreshMsg::Message(text) => self.message(text, cx),
                 RefreshMsg::UpdateChecked { manual, result } => {
                     self.update_checking = false;
+                    // A look the person asked for counts as the day's look too.
+                    self.update_next = token_usage::update::NextLook::after(if result.is_ok() {
+                        token_usage::update::LOOK_AGAIN
+                    } else {
+                        token_usage::update::LOOK_RETRY
+                    });
                     match result {
                         Ok(token_usage::update::Check::Available(offer)) => {
                             let show = manual
-                                || token_usage::update::prompt_on_launch(
+                                || token_usage::update::offer_unasked(
                                     &offer.version,
                                     token_usage::update::current_version(),
-                                    self.update_asked,
+                                    self.update_delayed.as_deref(),
                                 );
                             if show {
-                                self.update_asked = true;
+                                self.update_delayed = None;
                                 self.update_offer = Some(offer);
                             }
                         }
                         Ok(token_usage::update::Check::Current) => {
-                            self.update_asked = true;
                             self.update_offer = None;
                             if manual {
                                 self.message("Token Usage is up to date.", cx);
@@ -854,8 +858,6 @@ impl Dashboard {
                         Err(error) => {
                             if manual {
                                 self.message(error, cx);
-                            } else {
-                                self.update_auto = Some(Instant::now() + UPDATE_RETRY);
                             }
                         }
                     }
@@ -1216,8 +1218,7 @@ impl Dashboard {
             UiAction::UpdateNow => self.install_update(cx),
             UiAction::UpdateDelay => {
                 if let Some(offer) = self.update_offer.take() {
-                    self.config.update_delayed = Some(offer.version);
-                    self.save(cx);
+                    self.update_delayed = Some(offer.version);
                     self.message("Update delayed. The next launch asks again.", cx);
                 }
             }

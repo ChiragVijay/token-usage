@@ -21,8 +21,6 @@ pub struct Config {
     pub refresh_seconds: u64,
     /// Send a notification when a limit is set to run out early, or is back.
     pub alerts: bool,
-    /// Version postponed with Delay. The next launch asks again.
-    pub update_delayed: Option<String>,
     #[serde(deserialize_with = "custom_homes")]
     pub custom_homes: [Vec<PathBuf>; Provider::COUNT],
     pub cursor_imports: Vec<PathBuf>,
@@ -37,7 +35,6 @@ impl Default for Config {
             privacy: false,
             refresh_seconds: DEFAULT_REFRESH_SECONDS,
             alerts: false,
-            update_delayed: None,
             custom_homes: Default::default(),
             cursor_imports: vec![],
         }

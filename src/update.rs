@@ -2,7 +2,7 @@
 use serde::Deserialize;
 #[cfg(any(test, windows, target_os = "macos"))]
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 #[cfg(any(windows, target_os = "macos"))]
 use std::{
     fs::{self, File},
@@ -58,14 +58,47 @@ fn asset_for(os: &str, arch: &str) -> Option<&'static str> {
     }
 }
 
-/// Ask on a launch when a newer stable version exists. A delay is not a skip:
-/// the saved choice is ignored here, so the next launch asks again.
-pub fn prompt_on_launch(latest: &str, current: &str, already_asked: bool) -> bool {
-    if already_asked {
-        return false;
+/// How long after a look for a new version the next one follows.
+pub const LOOK_AGAIN: Duration = Duration::from_secs(24 * 60 * 60);
+/// How soon a failed look is repeated.
+pub const LOOK_RETRY: Duration = Duration::from_secs(30 * 60);
+
+/// When to look for a new version next. Some systems stop the timer while the
+/// computer sleeps, and the clock can be set back, so whichever gets there
+/// first counts.
+#[derive(Clone, Copy, Debug)]
+pub struct NextLook {
+    timer: Instant,
+    clock: SystemTime,
+}
+impl NextLook {
+    pub fn after(wait: Duration) -> Self {
+        Self::from(wait, Instant::now(), SystemTime::now())
     }
+    pub fn due(&self) -> bool {
+        self.due_at(Instant::now(), SystemTime::now())
+    }
+    fn from(wait: Duration, timer: Instant, clock: SystemTime) -> Self {
+        Self {
+            timer: timer + wait,
+            clock: clock + wait,
+        }
+    }
+    fn due_at(&self, timer: Instant, clock: SystemTime) -> bool {
+        timer >= self.timer || clock >= self.clock
+    }
+}
+
+/// Whether to offer a version nobody asked for. A version put off with Delay
+/// stays away while the app runs. A newer one, or the next launch, asks again.
+pub fn offer_unasked(latest: &str, current: &str, delayed: Option<&str>) -> bool {
     match (parse_version(latest), parse_version(current)) {
-        (Some(latest), Some(current)) => latest > current,
+        (Some(latest), Some(current)) => {
+            latest > current
+                && delayed
+                    .and_then(parse_version)
+                    .is_none_or(|put| latest > put)
+        }
         _ => false,
     }
 }
@@ -495,26 +528,29 @@ mod tests {
     }
 
     #[test]
-    fn delay_does_not_skip_a_version_on_the_next_launch() {
-        assert!(prompt_on_launch("0.3.0", "0.2.0", false));
-        assert!(prompt_on_launch("v0.3.0", "0.2.0", false));
-        assert!(!prompt_on_launch("0.3.0", "0.2.0", true));
-        assert!(!prompt_on_launch("0.2.0", "0.2.0", false));
-        assert!(!prompt_on_launch("0.1.9", "0.2.0", false));
-        let config = crate::config::Config {
-            update_delayed: Some("0.3.0".into()),
-            ..Default::default()
-        };
-        let loaded: crate::config::Config =
-            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
-        assert_eq!(loaded.update_delayed.as_deref(), Some("0.3.0"));
-        let fresh: crate::config::Config = serde_json::from_str("{}").unwrap();
-        assert_eq!(fresh.update_delayed, None);
-        assert!(prompt_on_launch(
-            loaded.update_delayed.as_deref().unwrap(),
-            "0.2.0",
-            false
-        ));
+    fn a_delayed_version_waits_for_a_newer_one_or_the_next_launch() {
+        assert!(offer_unasked("0.3.0", "0.2.0", None));
+        assert!(offer_unasked("v0.3.0", "0.2.0", None));
+        assert!(!offer_unasked("0.2.0", "0.2.0", None));
+        assert!(!offer_unasked("0.1.9", "0.2.0", None));
+        assert!(!offer_unasked("0.3.0", "0.2.0", Some("0.3.0")));
+        assert!(!offer_unasked("0.2.9", "0.2.0", Some("0.3.0")));
+        assert!(offer_unasked("0.3.1", "0.2.0", Some("0.3.0")));
+        assert!(offer_unasked("0.10.0", "0.2.0", Some("0.9.0")));
+    }
+
+    #[test]
+    fn a_running_app_looks_again_after_a_day() {
+        let (timer, clock) = (Instant::now(), SystemTime::now());
+        let next = NextLook::from(LOOK_AGAIN, timer, clock);
+        let second = Duration::from_secs(1);
+        assert!(!next.due_at(timer, clock));
+        assert!(!next.due_at(timer + LOOK_AGAIN - second, clock + LOOK_AGAIN - second));
+        assert!(next.due_at(timer + LOOK_AGAIN, clock + LOOK_AGAIN));
+        // The computer slept through the day, and its timer stood still.
+        assert!(next.due_at(timer + second, clock + LOOK_AGAIN));
+        // The clock was set back a week.
+        assert!(next.due_at(timer + LOOK_AGAIN, clock - 7 * LOOK_AGAIN));
     }
 
     #[test]
