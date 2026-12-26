@@ -65,9 +65,7 @@ impl Store {
         if version < 5 {
             let transaction = connection.unchecked_transaction()?;
             transaction.execute_batch("DROP TABLE IF EXISTS files;")?;
-            if version < 4 {
-                forget_renamed_records(&transaction)?;
-            }
+            forget_renamed_records(&transaction)?;
             transaction.execute_batch("PRAGMA user_version=5;")?;
             transaction.commit()?;
         }

@@ -187,6 +187,8 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
     let mut identified = false;
     let mut speed: Option<String> = None;
     let mut claude = Unique::default();
+    // When each reply without a request ID was first written.
+    let mut first_written = HashMap::<String, DateTime<Utc>>::new();
     // Paginated rollouts report each response in token_usage_record. Older
     // rollouts only emit cumulative token_count snapshots. A file can carry
     // both for the same responses, so the two sets are never added together.
@@ -398,6 +400,13 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
             } else if message_id.starts_with("msg_") && message_id.len() >= 20 {
                 // Forks and side conversations repeat a reply under a new request ID.
                 hash(&format!("claude:{message_id}"))
+            } else if !message_id.is_empty() && text(value, "requestId").is_empty() {
+                // Some gateways give replies in separate sessions the same ID. A
+                // copy of a session keeps the times too, so those tell them apart.
+                let first = *first_written
+                    .entry(message_id.to_owned())
+                    .or_insert(timestamp);
+                hash(&format!("claude:{message_id}:{first}"))
             } else {
                 hash(&format!("claude:{identity}:{}", text(value, "requestId")))
             };

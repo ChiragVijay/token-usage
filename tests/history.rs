@@ -80,6 +80,29 @@ fn claude_copied_replies_count_once_whatever_their_request() {
 }
 
 #[test]
+fn claude_replies_from_a_gateway_that_reuses_ids_all_count() {
+    let reply = |session: &str, minutes: i64, output: u64| {
+        json!({"type":"assistant","sessionId":session,"timestamp":ago(minutes),
+            "message":{"id":"reply","model":"some-model","usage":{"input_tokens":100,"output_tokens":output}}})
+    };
+    let dir = TempDir::new().unwrap();
+    let project = dir.path().join("projects/atlas");
+    // One reply in two blocks, the same in a copy of its session, and another
+    // session's own reply.
+    let first = [reply("one", 30, 5), reply("one", 29, 20)];
+    let mut copy = first.clone();
+    for line in &mut copy {
+        line["sessionId"] = json!("copy");
+    }
+    write(&project.join("one.jsonl"), &first);
+    write(&project.join("copy.jsonl"), &copy);
+    write(&project.join("two.jsonl"), &[reply("two", 10, 7)]);
+    let tokens = scan(Provider::Claude, dir.path());
+    assert_eq!(tokens["input"], 200);
+    assert_eq!(tokens["output"], 27);
+}
+
+#[test]
 fn claude_advisor_usage_counts_under_the_advisor_model() {
     let usage = json!({"input_tokens":100,"output_tokens":20,"iterations":[
         {"type":"message","input_tokens":100,"output_tokens":20},
