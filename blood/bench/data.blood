@@ -1,0 +1,105 @@
+/// Writes a made-up history for Claude Code, Codex and OpenCode, always the same for the same size.
+/// usage: data FOLDER MEGABYTES. Point both versions at it with TOKEN_USAGE_CLAUDE_HOME=FOLDER/claude,
+/// TOKEN_USAGE_CODEX_HOME=FOLDER/codex and TOKEN_USAGE_OPENCODE_HOME=FOLDER/opencode.
+namespace token_usage.bench.data
+
+const WORDS: [str; 12] = [
+    "the", "function", "reads", "a \\\"quoted\\\" path", "and returns", "é", "\\n    let value = 3;"
+    "tests", "0x1f", "because", "the window", "refresh\\t"
+]
+const CLAUDE: [str; 4] = ["claude-opus-4-8", "claude-sonnet-5", "claude-sonnet-5", "claude-haiku-4-5"]
+const CODEX: [str; 2] = ["gpt-5.6-codex", "gpt-5.6-codex-mini"]
+
+struct Random { state: u64 }
+fn Random.below(mut r: Random, n: u64) -> u64 {
+    r.state = r.state ^ (r.state << 13)
+    r.state = r.state ^ (r.state >> 7)
+    r.state = r.state ^ (r.state << 17)
+    r.state % n
+}
+/// Filler like the conversation text that makes up nearly all of a real history.
+fn prose(mut out: std.bytes.Bytes, mut r: Random, bytes: u64) {
+    let stop = out.len() + bytes
+    while out.len() < stop { out.push_str(WORDS[r.below(12)]); out.push_byte(' ') }
+}
+fn time(at: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: at * 1_000_000_000 }) }
+
+fn claude(mut out: std.bytes.Bytes, mut r: Random, file: u64, start: i64, bytes: u64) {
+    let at = start
+    let n: u64 = 0
+    while out.len() < bytes {
+        at += r.below(240).to_i64() + 1
+        let when = time(at)
+        out.push_str("{\"parentUuid\":\"p$n\",\"isSidechain\":false,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"")
+        let size = 200 + r.below(9000)
+        prose(mut out, mut r, size)
+        out.push_str("\"}]},\"uuid\":\"u$file-$n\",\"timestamp\":\"$when\",\"cwd\":\"/home/me/project-${file % 9}\",\"sessionId\":\"session-$file\",\"version\":\"2.1.358\"}\n")
+        // A reply is written once per content block, with the same usage each time.
+        let blocks = 1 + r.below(3)
+        let (input, cache, write, output) = (r.below(40), 9000 + r.below(150000), r.below(6000), 20 + r.below(2500))
+        let model = CLAUDE[r.below(4)]
+        for b in 0..blocks {
+            out.push_str("{\"parentUuid\":\"u$file-$n\",\"isSidechain\":false,\"message\":{\"model\":\"$model\",\"id\":\"msg_01${file}x${n}abcdefghijklmnop\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"")
+            let size = 100 + r.below(1500)
+            prose(mut out, mut r, size)
+            out.push_str("\"}],\"stop_reason\":null,\"usage\":{\"input_tokens\":$input,\"cache_creation_input_tokens\":$write,\"cache_read_input_tokens\":$cache,\"cache_creation\":{\"ephemeral_5m_input_tokens\":$write,\"ephemeral_1h_input_tokens\":0},\"output_tokens\":$output,\"service_tier\":\"standard\"}},\"requestId\":\"req_$n\",\"type\":\"assistant\",\"uuid\":\"a$file-$n-$b\",\"timestamp\":\"$when\",\"cwd\":\"/home/me/project-${file % 9}\",\"sessionId\":\"session-$file\",\"version\":\"2.1.358\"}\n")
+        }
+        n += 1
+    }
+}
+fn codex(mut out: std.bytes.Bytes, mut r: Random, file: u64, start: i64, bytes: u64) {
+    let at = start
+    let model = CODEX[r.below(2)]
+    out.push_str("{\"timestamp\":\"${time(at)}\",\"type\":\"session_meta\",\"payload\":{\"id\":\"thread-$file\",\"cwd\":\"/home/me/project-${file % 7}\",\"cli_version\":\"0.180.0\"}}\n")
+    out.push_str("{\"timestamp\":\"${time(at)}\",\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/home/me/project-${file % 7}\",\"model\":\"$model\"}}\n")
+    let (input, cached, output): (u64, u64, u64) = (0, 0, 0)
+    while out.len() < bytes {
+        at += r.below(200).to_i64() + 1
+        let when = time(at)
+        out.push_str("{\"timestamp\":\"$when\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"c$at\",\"output\":\"")
+        let size = 200 + r.below(8000)
+        prose(mut out, mut r, size)
+        let (i, c, o) = (4000 + r.below(90000), r.below(4000), 30 + r.below(3000))
+        input += i
+        cached += c
+        output += o
+        out.push_str("\"}}\n{\"timestamp\":\"$when\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":$input,\"cached_input_tokens\":$cached,\"output_tokens\":$output,\"reasoning_output_tokens\":10,\"total_tokens\":${input + output}},\"last_token_usage\":{\"input_tokens\":$i,\"cached_input_tokens\":$c,\"output_tokens\":$o,\"reasoning_output_tokens\":10,\"total_tokens\":${i + o}},\"model_context_window\":272000},\"rate_limits\":null}}\n")
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host, token_usage.native.Native } {
+        let args = std.os.args()
+        if args.len() != 2 { std.sys.Stdio.eprintln("usage: data FOLDER MEGABYTES"); return }
+        let megabytes = std.num.parse_u64(args[1])?
+        let r = Random { state: 88172645463325252 }
+        let today = std.sys.Clock.wall().ns / 1_000_000_000
+        let written: u64 = 0
+        let file: u64 = 0
+        while written < megabytes * 1_000_000 {
+            // Most sessions are short and a few are very long, over the last 120 days.
+            let size = if r.below(12) == 0 { 2_000_000 + r.below(6_000_000) } else { 20_000 + r.below(900_000) }
+            let start = today - (r.below(120 * 86400) + 7200).to_i64()
+            let out = std.bytes.Bytes.with_capacity(size + 20_000)
+            let folder = if file % 3 < 2 { "${args[0]}/claude/projects/-home-me-project-${file % 9}" } else { "${args[0]}/codex/sessions/2026/${file % 12}" }
+            if file % 3 < 2 { claude(mut out, mut r, file, start, size) } else { codex(mut out, mut r, file, start, size) }
+            std.sys.Fs.make_dir_all(folder)?
+            written += out.len()
+            std.sys.Fs.write("$folder/session-$file.jsonl", std.bytes.Bytes.into_vec(move out))?
+            file += 1
+        }
+        std.sys.Fs.make_dir_all("${args[0]}/opencode")?
+        let db = token_usage.native.Native.db_open("${args[0]}/opencode/opencode.db", 0, 1000)
+        let sql = std.bytes.Bytes.new()
+        sql.push_str("PRAGMA journal_mode=WAL; CREATE TABLE session(id TEXT PRIMARY KEY, directory TEXT); CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT); BEGIN;")
+        for s in 0..(megabytes / 2 + 3) { sql.push_str("INSERT INTO session VALUES('ses_$s','/home/me/project-${s % 5}');") }
+        for m in 0..(megabytes * 40) {
+            let at = (today - r.below(100 * 86400).to_i64()) * 1000
+            sql.push_str("INSERT INTO message VALUES('msg_$m','ses_${m % (megabytes / 2 + 3)}',$at,'{\"role\":\"assistant\",\"time\":{\"created\":$at,\"completed\":${at + 900}},\"modelID\":\"kimi-k3\",\"providerID\":\"opencode-go\",\"cost\":0.0${1 + r.below(9)},\"tokens\":{\"input\":${r.below(9000)},\"output\":${1 + r.below(900)},\"reasoning\":3,\"cache\":{\"read\":${r.below(50000)},\"write\":0}}}');")
+        }
+        sql.push_str("COMMIT;")
+        let ok = token_usage.native.Native.db_run(db, sql.view_of())
+        token_usage.native.Native.db_close(db)
+        std.sys.Stdio.eprintln("$file files, ${written / 1_000_000} MB, ${megabytes * 40} database rows (${if ok == 1 { "ok" } else { "failed" }})")
+    }
+}

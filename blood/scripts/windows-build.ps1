@@ -8,7 +8,7 @@ function Step($name, [scriptblock]$what) {
 }
 Step fetch { blood pkg fetch }
 Step check { blood check }
-Step probe { blood build token_usage.probe.main -o out/probe.exe }
+Step probe { blood build token_usage.bench.probe.main -o out/probe.exe }
 Step cli { blood build token_usage.cli.main -o out/usage.exe }
 Step app { blood build token_usage.app.main -o out/token-usage.exe }
 Get-ChildItem out | Format-Table Name, Length | Out-String | Write-Host

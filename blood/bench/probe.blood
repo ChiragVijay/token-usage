@@ -1,5 +1,5 @@
 /// Tries every part of the system the app depends on, outside the window. For porting only.
-namespace token_usage.probe
+namespace token_usage.bench.probe
 
 fn say(what: str, ok: bool) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("${if ok { "ok  " } else { "FAIL" }} $what")
