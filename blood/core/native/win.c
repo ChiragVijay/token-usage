@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
@@ -333,6 +334,57 @@ uint64_t tu_place(int32_t *rect, size_t len) {
 uint64_t tu_on_screen(int32_t x, int32_t y, int32_t w, int32_t h) {
     RECT r = {x, y, x + w, y + h};
     return MonitorFromRect(&r, MONITOR_DEFAULTTONULL) != NULL;
+}
+
+// ---- choosing a file or folder, on a thread of its own so the window keeps drawing
+
+typedef struct Pick {
+    int32_t id;
+    uint32_t kind;
+    wchar_t *title, *name;
+} Pick;
+static DWORD WINAPI pick_thread(void *data) {
+    Pick *pick = data;
+    char answer[4096] = "";
+    IFileDialog *dialog = NULL;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    bool save = pick->kind == 2;
+    if (SUCCEEDED(CoCreateInstance(save ? &CLSID_FileSaveDialog : &CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER,
+                                   &IID_IFileDialog, (void **)&dialog))) {
+        COMDLG_FILTERSPEC csv = {L"CSV", L"*.csv"};
+        FILEOPENDIALOGOPTIONS options = 0;
+        dialog->lpVtbl->GetOptions(dialog, &options);
+        dialog->lpVtbl->SetOptions(dialog, options | FOS_FORCEFILESYSTEM | (pick->kind ? 0 : FOS_PICKFOLDERS));
+        if (pick->title[0]) dialog->lpVtbl->SetTitle(dialog, pick->title);
+        if (pick->kind) dialog->lpVtbl->SetFileTypes(dialog, 1, &csv);
+        if (save) {
+            dialog->lpVtbl->SetDefaultExtension(dialog, L"csv");
+            dialog->lpVtbl->SetFileName(dialog, pick->name);
+        }
+        IShellItem *item = NULL;
+        wchar_t *path = NULL;
+        if (SUCCEEDED(dialog->lpVtbl->Show(dialog, find_window(true))) && SUCCEEDED(dialog->lpVtbl->GetResult(dialog, &item)) &&
+            SUCCEEDED(item->lpVtbl->GetDisplayName(item, SIGDN_FILESYSPATH, &path))) {
+            int64_t n = narrow(path, (uint8_t *)answer, sizeof answer - 1);
+            answer[n > 0 ? n : 0] = 0;
+        }
+        CoTaskMemFree(path);
+        if (item) item->lpVtbl->Release(item);
+        dialog->lpVtbl->Release(dialog);
+    }
+    CoUninitialize();
+    tu_push(TU_PICKED, pick->id, 0, 0, 0, answer);
+    free(pick->title);
+    free(pick->name);
+    free(pick);
+    return 0;
+}
+uint64_t tu_pick(int32_t id, uint32_t kind, const uint8_t *title, size_t title_len, const uint8_t *name, size_t name_len) {
+    Pick *pick = calloc(1, sizeof *pick);
+    *pick = (Pick){id, kind, wide(title, title_len), wide(name, name_len)};
+    HANDLE thread = CreateThread(NULL, 0, pick_thread, pick, 0, NULL);
+    if (thread) CloseHandle(thread);
+    return thread != NULL;
 }
 
 // ---- notifications. The name and icon come from the registry, so no shortcut has to carry them.

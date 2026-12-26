@@ -11,6 +11,7 @@ enum {
     TU_TRAY_CLICK = 2,  // a, b, c, d: the icon's rectangle in physical pixels, 0 when unknown
     TU_ALERT_OPENED = 3,
     TU_ALERT_FAILED = 4, // text: the reason
+    TU_PICKED = 6,       // a: the request's number, text: the chosen file or folder, empty when cancelled
     TU_WORK = 5,         // the app's own background work has something to say
 };
 
@@ -36,6 +37,9 @@ uint64_t tu_light_taskbar(void);
 uint64_t tu_notify(const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len,
                    const uint8_t *icon, size_t icon_len);
 uint64_t tu_notify_blocked(void); // may take a moment
+// Asks for a file or folder and returns at once; the answer is an event with the same `id`.
+// kind: 0 a folder, 1 a CSV file to read, 2 a CSV file to write, with `name` as its suggested name.
+uint64_t tu_pick(int32_t id, uint32_t kind, const uint8_t *title, size_t title_len, const uint8_t *name, size_t name_len);
 // the main window
 uint64_t tu_title_bar(uint32_t background, uint32_t text, uint64_t dark);
 uint64_t tu_only_copy(uint64_t in_tray); // 0: another copy runs and has been shown

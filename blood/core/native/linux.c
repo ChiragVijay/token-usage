@@ -158,6 +158,39 @@ uint64_t tu_notify(const uint8_t *title, size_t title_len, const uint8_t *body, 
 }
 uint64_t tu_notify_blocked(void) { return 0; }
 
+// ---- choosing a file or folder
+
+typedef struct Pick {
+    int32_t id;
+    uint32_t kind;
+    char *title, *name;
+} Pick;
+static gboolean pick(gpointer data) {
+    Pick *p = data;
+    GtkFileChooserAction action = p->kind == 0 ? GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER
+                                : p->kind == 1 ? GTK_FILE_CHOOSER_ACTION_OPEN : GTK_FILE_CHOOSER_ACTION_SAVE;
+    GtkFileChooserNative *dialog = gtk_file_chooser_native_new(p->title[0] ? p->title : NULL, NULL, action, NULL, NULL);
+    if (p->kind == 2) {
+        gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog), p->name);
+        gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dialog), TRUE);
+    }
+    g_autofree char *path = gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT
+                                ? gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog)) : NULL;
+    g_object_unref(dialog);
+    tu_push(TU_PICKED, p->id, 0, 0, 0, path);
+    g_free(p->title);
+    g_free(p->name);
+    g_free(p);
+    return G_SOURCE_REMOVE;
+}
+uint64_t tu_pick(int32_t id, uint32_t kind, const uint8_t *title, size_t title_len, const uint8_t *name, size_t name_len) {
+    if (started != 1) return 0;
+    Pick *p = g_new0(Pick, 1);
+    *p = (Pick){id, kind, g_strndup((const char *)title, title_len), g_strndup((const char *)name, name_len)};
+    g_idle_add(pick, p);
+    return 1;
+}
+
 // ---- what only Windows has
 
 uint64_t tu_title_bar(uint32_t background, uint32_t text, uint64_t dark) { return (void)background, (void)text, (void)dark, 0; }

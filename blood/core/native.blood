@@ -16,6 +16,7 @@ pub const TRAY_CLICK: u32 = 2
 pub const ALERT_OPENED: u32 = 3
 pub const ALERT_FAILED: u32 = 4
 pub const WORK: u32 = 5
+pub const PICKED: u32 = 6
 
 pub extern service Native {
     fn next(mut out: Event, mut text: [u8]) -> u64 = "tu_next"
@@ -26,6 +27,7 @@ pub extern service Native {
     fn light_taskbar() -> u64 = "tu_light_taskbar"
     fn notify(title: [u8], body: [u8], icon: [u8]) -> u64 = "tu_notify"
     fn notify_blocked() -> u64 = "tu_notify_blocked"
+    fn pick(id: i32, kind: u32, title: [u8], name: [u8]) -> u64 = "tu_pick"
     fn title_bar(background: u32, text: u32, dark: u64) -> u64 = "tu_title_bar"
     fn only_copy(in_tray: u64) -> u64 = "tu_only_copy"
     fn place(mut rect: [i32]) -> u64 = "tu_place"
