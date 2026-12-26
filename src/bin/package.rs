@@ -1,6 +1,7 @@
 //! Package the host platform into dist/.
 use anyhow::{Context, Result, bail};
 use std::{fs, path::PathBuf, process::Command};
+use token_usage::licenses;
 
 fn main() {
     if let Err(error) = run() {
@@ -33,14 +34,7 @@ fn run() -> Result<()> {
         "windows" => {
             let portable = output.join("Token Usage-windows");
             fs::create_dir_all(&portable)?;
-            fs::copy(
-                root.join("docs/licenses/OpenUsage-MIT.txt"),
-                portable.join("OpenUsage-MIT.txt"),
-            )?;
-            fs::copy(
-                root.join("docs/licenses/OpenUsage-Windows-MIT.txt"),
-                portable.join("OpenUsage-Windows-MIT.txt"),
-            )?;
+            fs::write(portable.join(licenses::FILE), licenses::TEXT)?;
             fs::copy(
                 root.join("target/release/token-usage.exe"),
                 portable.join("Token Usage.exe"),
@@ -58,14 +52,7 @@ fn run() -> Result<()> {
             let resources = contents.join("Resources");
             fs::create_dir_all(&binaries)?;
             fs::create_dir_all(&resources)?;
-            fs::copy(
-                root.join("docs/licenses/OpenUsage-MIT.txt"),
-                resources.join("OpenUsage-MIT.txt"),
-            )?;
-            fs::copy(
-                root.join("docs/licenses/OpenUsage-Windows-MIT.txt"),
-                resources.join("OpenUsage-Windows-MIT.txt"),
-            )?;
+            fs::write(resources.join(licenses::FILE), licenses::TEXT)?;
             let executable = binaries.join("token-usage");
             fs::copy(root.join("target/release/token-usage"), &executable)?;
             fs::copy(
@@ -114,12 +101,7 @@ fn run() -> Result<()> {
         "linux" => {
             let folder = output.join("token-usage-linux");
             fs::create_dir_all(&folder)?;
-            for license in ["OpenUsage-MIT.txt", "OpenUsage-Windows-MIT.txt"] {
-                fs::copy(
-                    root.join("docs/licenses").join(license),
-                    folder.join(license),
-                )?;
-            }
+            fs::write(folder.join(licenses::FILE), licenses::TEXT)?;
             fs::copy(
                 root.join("target/release/token-usage"),
                 folder.join("token-usage"),

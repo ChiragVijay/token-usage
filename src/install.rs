@@ -179,7 +179,13 @@ pub fn install_and_handoff() {
     let destination_locked =
         check_running && (running_pid.is_some() || sharing_violation(&installed));
     match decide(&current, &installed, running_pid, destination_locked) {
-        Action::Run => {}
+        Action::Run => {
+            if same_location(&current, &installed)
+                && let Some(folder) = installed.parent()
+            {
+                crate::licenses::keep_in(folder);
+            }
+        }
         Action::Install => {
             if let Err(error) = copy_into_place(&current, &installed) {
                 let pid = running_pid.or_else(|| process_id(&installed));

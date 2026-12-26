@@ -5,6 +5,7 @@ pub mod connections;
 mod input;
 #[cfg(any(windows, test))]
 pub mod install;
+pub mod licenses;
 pub mod model;
 pub mod pricing;
 pub mod providers;

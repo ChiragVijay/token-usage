@@ -103,4 +103,8 @@ Use `--offline --refresh` for local history and cached allowances. See `--help` 
 
 Built with [GPUI](https://gpui.rs/) and [gpui-component](https://github.com/longbridge/gpui-component). Integrations and design draw on [OpenUsage](https://github.com/robinebers/openusage), its [Windows fork](https://github.com/mesomya/openusage-windows), [ai-usagebar](https://github.com/akitaonrails/ai-usagebar), and [t3code](https://github.com/pingdotgg/t3code). History formats were checked against [ccusage](https://github.com/ryoppippi/ccusage) and [CodexBar](https://github.com/steipete/CodexBar).
 
-Provider icons come from OpenUsage and its Windows fork. Their [MIT notice](docs/licenses/OpenUsage-MIT.txt) and [Windows-fork notice](docs/licenses/OpenUsage-Windows-MIT.txt) ship with packaged builds.
+Provider icons come from OpenUsage and its Windows fork.
+
+## License
+
+Token Usage is available under the [MIT license](LICENSE). The software inside it keeps its own licenses, listed in the [third-party notices](docs/licenses/THIRD-PARTY.txt). Every build comes with both in `Licenses.txt`.
