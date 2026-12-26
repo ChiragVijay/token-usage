@@ -532,11 +532,17 @@ const WINDOWS_REPLACE: &str = r#"param([string]$ProcessId, [string]$Source, [str
 $ErrorActionPreference = "Stop"
 Wait-Process -Id ([int]$ProcessId) -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500
+$Previous = "$Destination.previous"
+Remove-Item -LiteralPath $Previous -Force -ErrorAction SilentlyContinue
 try {
+  if (Test-Path -LiteralPath $Destination) { Move-Item -LiteralPath $Destination -Destination $Previous -Force }
   Move-Item -LiteralPath $Source -Destination $Destination -Force
   Start-Process -FilePath $Destination
+  Remove-Item -LiteralPath $Previous -Force -ErrorAction SilentlyContinue
 } catch {
-  Start-Process -FilePath $Source
+  # The working copy comes back when the new one is in its place and does not start.
+  if (Test-Path -LiteralPath $Previous) { Move-Item -LiteralPath $Previous -Destination $Destination -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath $Source) { Start-Process -FilePath $Source } else { Start-Process -FilePath $Destination }
 }
 Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
 "#;
