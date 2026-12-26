@@ -1,7 +1,66 @@
-use gpui::{App, Window};
+use gpui::{App, Bounds, DisplayId, Pixels, Window, point, px, size};
 
 /// Native window title. The Windows single-instance lookup uses this exact text.
 pub const WINDOW_TITLE: &str = "Token Usage";
+
+/// Room for the title bar above the window's content, and for a taskbar below.
+const TITLE_BAR: f32 = 32.;
+const TASKBAR: f32 = 48.;
+/// The size of a first start, on a screen that has room for it.
+const FIRST_SIZE: (f32, f32) = (1280., 860.);
+
+/// Where the window opens: where it was last left, if that spot is still on a
+/// screen, otherwise centered on the main display.
+pub fn opening_place(cx: &App) -> (Bounds<Pixels>, Option<DisplayId>) {
+    let saved = token_usage::config::Placement::load()
+        .map(|p| Bounds::new(point(px(p.x), px(p.y)), size(px(p.width), px(p.height))));
+    let screens = cx
+        .displays()
+        .into_iter()
+        .map(|display| (display.bounds(), display.id()))
+        .collect::<Vec<_>>();
+    if let Some((bounds, display)) = saved.and_then(|saved| {
+        let grip = Bounds::new(
+            saved.origin + point(px(40.), px(10.)),
+            size(px(120.), px(40.)),
+        );
+        let (screen, id) = screens
+            .iter()
+            .find(|(screen, _)| screen.intersects(&grip))?;
+        Some((reachable(saved, *screen), *id))
+    }) {
+        // Windows puts a window on its main display unless told which one.
+        return (bounds, cfg!(windows).then_some(display));
+    }
+    let screen = cx.primary_display().map_or_else(
+        || Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.))),
+        |display| display.bounds(),
+    );
+    (centered(screen), None)
+}
+
+/// The room a screen has for the window's content.
+fn room(screen: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(
+        screen.origin + point(px(0.), px(TITLE_BAR)),
+        size(
+            screen.size.width,
+            screen.size.height - px(TITLE_BAR + TASKBAR),
+        ),
+    )
+}
+fn centered(screen: Bounds<Pixels>) -> Bounds<Pixels> {
+    let room = room(screen);
+    let wanted = size(px(FIRST_SIZE.0), px(FIRST_SIZE.1));
+    Bounds::centered_at(room.center(), wanted.min(&room.size))
+}
+/// The same place, with the title bar on the screen and no larger than it.
+fn reachable(mut window: Bounds<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
+    let room = room(screen);
+    window.size = window.size.min(&room.size);
+    window.origin.y = window.origin.y.max(room.origin.y);
+    window
+}
 
 /// Switch to a menu-bar app only after its tray icon is available.
 pub fn configure_tray_app() {
@@ -348,7 +407,41 @@ fn colorref(rgb: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{WINDOW_TITLE, single_instance_action};
+    use super::{WINDOW_TITLE, centered, reachable, single_instance_action};
+    use gpui::{Bounds, Pixels, point, px, size};
+
+    fn area(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    #[test]
+    fn a_first_start_shows_the_title_bar_on_every_screen() {
+        // Full HD at 100, 125 and 150 percent, and an old laptop.
+        for (width, height) in [(1920., 1080.), (1536., 864.), (1280., 720.), (1366., 768.)] {
+            let window = centered(area(0., 0., width, height));
+            assert!(window.top() >= px(32.), "{width}x{height}: {window:?}");
+            assert!(
+                window.bottom() <= px(height),
+                "{width}x{height}: {window:?}"
+            );
+            assert!(window.left() >= px(0.) && window.right() <= px(width));
+        }
+        assert_eq!(
+            centered(area(0., 0., 1920., 1080.)).size,
+            size(px(1280.), px(860.))
+        );
+    }
+
+    #[test]
+    fn a_window_left_on_a_larger_screen_stays_within_reach() {
+        let screen = area(1920., 0., 1280., 720.);
+        assert_eq!(
+            reachable(area(2000., 2., 1600., 900.), screen),
+            area(2000., 32., 1280., 640.)
+        );
+        let fine = area(2000., 60., 800., 600.);
+        assert_eq!(reachable(fine, screen), fine);
+    }
 
     #[test]
     fn window_title_is_the_single_instance_lookup_text() {

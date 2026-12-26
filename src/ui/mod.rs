@@ -16,9 +16,9 @@ mod usage;
 mod views;
 mod window;
 
-pub(crate) use window::WINDOW_TITLE;
 #[cfg(windows)]
 pub(crate) use window::claim_single_instance;
+pub(crate) use window::{WINDOW_TITLE, opening_place};
 
 use chrono::Utc;
 use gpui::{div, prelude::*, px, rgb, *};
