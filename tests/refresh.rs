@@ -76,3 +76,26 @@ fn usage_from_a_csv_goes_with_the_csv() {
         assert_eq!(refresh(home.path(), online)["tokens"]["input"], 30);
     }
 }
+
+#[test]
+fn limits_read_before_checks_were_turned_off_are_not_live() {
+    let home = TempDir::new().unwrap();
+    let mut snapshot = Snapshot::default();
+    let status = &mut snapshot.providers[Provider::Claude.index()];
+    status.connected = true;
+    status.stale = false;
+    status.checked_at = Some(Utc::now() - Duration::hours(9));
+    status.limits = vec![LimitWindow {
+        label: "Weekly".into(),
+        used_percent: 40.,
+        resets_at: Some(Utc::now() + Duration::days(3)),
+        duration_minutes: Some(10080),
+        credits: None,
+    }];
+    save(home.path(), &snapshot);
+    let status = refresh(home.path(), false)["accounts"][0]["status"].clone();
+    assert_eq!(status["stale"], json!(true));
+    assert_ne!(status["detail"], json!("Live account limits"));
+    // The reading itself is kept.
+    assert_eq!(status["limits"][0]["used_percent"], json!(40.));
+}

@@ -162,6 +162,7 @@ pub fn collect_with(
         let status = &mut snapshot.providers[provider.index()];
         if !config.enabled[provider.index()] {
             status.detail = "Paused in Connections".into();
+            status.stale = true;
             snapshot
                 .records
                 .retain(|record| record.provider != provider);
@@ -191,6 +192,10 @@ pub fn collect_with(
                 || snapshot.providers[provider.index()].connected
                 || snapshot.providers[provider.index()].checked_at.is_some()
                 || !discovery::detect(provider, &directories, &environment).is_empty());
+        // Limits that nobody checks any more are an older reading.
+        if !check_account {
+            snapshot.providers[provider.index()].stale = true;
+        }
         if check_account {
             pending += 1;
             let sender = sender.clone();
