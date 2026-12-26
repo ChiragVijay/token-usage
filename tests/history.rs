@@ -368,6 +368,10 @@ fn antigravity_effort_labels_map_to_the_model_that_has_a_price() {
         ("Gemini 3.8 Flash (Medium)", "gemini-3.8-flash"),
         ("gemini-3.8-flash-medium", "gemini-3.8-flash"),
         ("gemini-3.1-pro-low", "gemini-3.1-pro"),
+        ("gemini-3.5-flash-extra-low", "gemini-3.5-flash"),
+        ("gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"),
+        ("gemini-3-flash-agent", "gemini-3.5-flash"),
+        ("gemini-pro-agent", "gemini-3.1-pro"),
         ("Claude Opus 4.6 (Thinking)", "claude-opus-4-6"),
         ("claude-opus-4-6-thinking", "claude-opus-4-6"),
     ] {

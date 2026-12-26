@@ -72,13 +72,31 @@ fn model_name(model: &str) -> String {
     };
     if key.starts_with("gemini-") || key.starts_with("claude-") {
         let mut name = key.as_str();
-        while let Some(shorter) = ["-thinking", "-xhigh", "-high", "-medium", "-low"]
-            .iter()
-            .find_map(|suffix| name.strip_suffix(suffix))
+        while let Some(shorter) = [
+            "-thinking",
+            "-xhigh",
+            "-high",
+            "-medium",
+            "-extra-low",
+            "-low",
+            "-tiered",
+        ]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
         {
             name = shorter;
         }
-        return name.to_owned();
+        // Antigravity's own names for its agent models, as ccusage maps them.
+        return match name {
+            "gemini-3-flash-agent"
+            | "gemini-3-flash-agent-a"
+            | "gemini-3-flash-agent-b"
+            | "gemini-3-flash-a"
+            | "gemini-3-flash-b" => "gemini-3.5-flash",
+            "gemini-pro-agent" | "gemini-pro-default" => "gemini-3.1-pro",
+            name => name,
+        }
+        .to_owned();
     }
     model.to_owned()
 }

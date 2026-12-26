@@ -41,11 +41,13 @@ impl Store {
             ")?;
         // Re-read normalized history when parser semantics change, preserving the account snapshot.
         let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version < 4 {
+        if version < 5 {
             let transaction = connection.unchecked_transaction()?;
             transaction.execute_batch("DROP TABLE IF EXISTS files;")?;
-            forget_renamed_records(&transaction)?;
-            transaction.execute_batch("PRAGMA user_version=4;")?;
+            if version < 4 {
+                forget_renamed_records(&transaction)?;
+            }
+            transaction.execute_batch("PRAGMA user_version=5;")?;
             transaction.commit()?;
         }
         connection.execute_batch(
