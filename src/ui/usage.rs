@@ -111,7 +111,7 @@ impl Columns {
 /// A model or project: its name, value, figure, and value by tool.
 type Split = (String, f64, String, Vec<(Provider, f64)>);
 
-/// One thick bar: a fill with a firm edge, words on it, and marks over it.
+/// One thick bar: a fill with a firm edge, words on it, and a line over it.
 struct Bar {
     provider: Provider,
     /// 0 to 1.
@@ -120,8 +120,8 @@ struct Bar {
     width: f32,
     text: String,
     alarm: bool,
-    end: Option<String>,
-    even: Option<f32>,
+    /// Where the dotted line goes, 0 to 1.
+    line: Option<f32>,
     stacked: bool,
 }
 /// A bar fills its column, or its own line in a narrow window.
@@ -473,77 +473,12 @@ impl Dashboard {
     }
 
     fn limits_body(&self, columns: Columns, cx: &Context<Self>) -> Div {
-        let theme = self.theme();
-        let now = self.now;
         let rows = self.limit_rows();
-        let mut keyed = self.config.privacy;
-        let mut body = div().flex().flex_col().gap(px(18.));
-        for group in outlook::Group::ALL {
-            let hidden = self.config.privacy;
-            let list = rows
-                .iter()
-                .filter(|row| {
-                    if hidden {
-                        group == outlook::Group::Room
-                    } else {
-                        row.group(now) == group
-                    }
-                })
-                .collect::<Vec<_>>();
-            let Some(first) = list.first() else {
-                continue;
-            };
-            // The dashed line is named once, over the first band that has one.
-            let even = first.even(now).filter(|_| !keyed && columns.bar >= 400.);
-            keyed |= even.is_some();
-            let title = div()
-                .text_size(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(theme.muted))
-                .whitespace_nowrap()
-                .child(if hidden { "Tools" } else { group.title() });
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(SPACE_2XS))
-                    .child(
-                        div()
-                            .h(px(22.))
-                            .px(px(ROW_PAD + 2.))
-                            .flex()
-                            .items_center()
-                            .gap(px(columns.gap))
-                            .child(div().w(px(columns.name)).flex_shrink_0().child(title))
-                            .when_some(even, |row, even| {
-                                let at = even as f32 / 100.;
-                                let note = div()
-                                    .absolute()
-                                    .top_0()
-                                    .h_full()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(TYPE_CAPTION))
-                                    .text_color(rgb(theme.muted))
-                                    .whitespace_nowrap()
-                                    .child("Even pace: used up exactly at the reset");
-                                row.child(div().relative().flex_1().h_full().child(if at < 0.6 {
-                                    note.left(relative(at))
-                                } else {
-                                    note.right(relative(1. - at))
-                                }))
-                                .child(div().flex_shrink_0().w(px(columns.figure
-                                    + columns.side
-                                    + CHEVRON
-                                    + columns.gap * 2.)))
-                            }),
-                    )
-                    .children(
-                        list.into_iter()
-                            .map(|row| self.limit_band(row, columns, cx)),
-                    ),
-            );
-        }
+        let bands = div()
+            .flex()
+            .flex_col()
+            .children(rows.iter().map(|row| self.limit_band(row, columns, cx)));
+        let body = div().flex().flex_col().gap(px(18.)).child(bands);
         body.children(self.spend_strip(columns, cx))
     }
 
@@ -554,10 +489,13 @@ impl Dashboard {
         let open = self.open == Some(provider);
         let hidden = self.config.privacy;
         let left = row.left(now).filter(|_| !hidden);
+        // The pointer wins over the keyboard, so only one band shows its details.
+        let pointed = self.spotlight.or(self.band_focused) == Some(provider) && !hidden;
+        let height = if columns.stacked { 40. } else { 54. };
         let bar = self.bar(Bar {
             provider,
             share: left.unwrap_or(0.) as f32 / 100.,
-            height: if columns.stacked { 40. } else { 54. },
+            height,
             width: columns.bar,
             text: if hidden {
                 "Hidden".into()
@@ -565,12 +503,20 @@ impl Dashboard {
                 row.says(now, false)
             },
             alarm: !hidden && row.alarm(now),
-            end: row.back(now).filter(|_| !hidden),
-            even: row
-                .even(now)
-                .filter(|_| !hidden)
-                .map(|even| even as f32 / 100.),
+            line: row
+                .time_left(now)
+                .filter(|_| pointed || open && !hidden)
+                .map(|left| left as f32 / 100.),
             stacked: columns.stacked,
+        });
+        // An open band already shows these.
+        let details = if pointed && !open {
+            row.details(now)
+        } else {
+            vec![]
+        };
+        let bar = bar.when(!details.is_empty(), |bar| {
+            bar.child(self.detail_card(details, height))
         });
         let figure = tabular(div())
             .flex()
@@ -621,7 +567,10 @@ impl Dashboard {
             .px(px(ROW_PAD))
             .rounded(px(16.))
             .cursor_pointer()
+            .track_focus(&self.band_focus[provider.index()])
+            .when(pointed, |line| line.bg(rgb(theme.wash)))
             .hover(|s| s.bg(rgb(theme.wash)))
+            .on_hover(self.spot(provider, cx))
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.perform(UiAction::Open(provider), window, cx)
             }))
@@ -663,6 +612,58 @@ impl Dashboard {
             .when(open, |band| band.bg(rgb(theme.open)))
             .child(line)
             .when(open, |band| band.child(self.limit_facts(row, columns)))
+    }
+
+    /// Notes which tool the pointer is on.
+    fn spot(
+        &self,
+        provider: Provider,
+        cx: &Context<Self>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        cx.listener(move |view, hovered: &bool, _, cx| {
+            let next = hovered.then_some(provider);
+            if (*hovered || view.spotlight == Some(provider)) && view.spotlight != next {
+                view.spotlight = next;
+                cx.notify();
+            }
+        })
+    }
+
+    /// The numbers behind a band's phrase. It hangs under the bar, or stands on
+    /// it when the window ends there, and the pointer goes through it.
+    fn detail_card(&self, details: Vec<Fact>, bar: f32) -> Div {
+        let theme = self.theme();
+        let card = div()
+            .w(px(332.))
+            .px(px(SPACE_M))
+            .py(px(SPACE_S))
+            .flex()
+            .flex_col()
+            .gap(px(SPACE_2XS))
+            .rounded(px(PANEL_RADIUS))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.panel))
+            .shadow_lg()
+            .text_size(px(14.))
+            .children(details.into_iter().map(|fact| {
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap(px(SPACE_M))
+                    .whitespace_nowrap()
+                    .child(div().text_color(rgb(theme.muted)).child(fact.name))
+                    .child(
+                        tabular(div())
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(fact.value),
+                    )
+            }));
+        div().absolute().top_0().left_0().child(deferred(
+            anchored()
+                .offset(point(px(0.), px(bar)))
+                .child(div().py(px(SPACE_2XS)).child(card)),
+        ))
     }
 
     /// "Max 5x, weekly", or when an older reading was taken.
@@ -811,12 +812,11 @@ impl Dashboard {
         let share = bar.share.clamp(0., 1.);
         let radius = px(if bar.height > 30. { 12. } else { 6. });
         let filled = share * bar.width;
-        let need = bar.text.len() as f32 * 7.4 + if bar.alarm { 46. } else { 28. };
+        // About how wide the words are, with the space before them.
+        let words = bar.text.len() as f32 * if bar.alarm { 7.4 } else { 6.6 } + 16.;
+        let need = words + 14.;
         let room = bar.width - filled;
         let after = share < 0.55 && room >= need || room > filled.max(need);
-        let end = bar
-            .end
-            .filter(|_| (if after { room } else { bar.width }) - need > 130.);
         div()
             .relative()
             .map(|track| bar_place(track, bar.stacked))
@@ -849,15 +849,15 @@ impl Dashboard {
                         }),
                 )
             })
-            .when_some(bar.even, |track, even| {
-                let even = even.clamp(0., 1.);
+            .when_some(bar.line, |track, at| {
+                let at = at.clamp(0., 1.);
                 // Words are never struck through: the line parts around them.
                 let start = if after && share > 0. { filled } else { 0. };
-                let behind = (start..start + need).contains(&(even * bar.width));
+                let behind = (start..start + words).contains(&(at * bar.width));
                 let line = || {
                     div()
                         .absolute()
-                        .left(relative(even))
+                        .left(relative(at))
                         .border_l_2()
                         .border_dashed()
                         .border_color(alpha(theme.ink, 0.72))
@@ -885,34 +885,12 @@ impl Dashboard {
                     })
                     .flex()
                     .items_center()
-                    .gap(px(7.))
                     .whitespace_nowrap()
                     .text_size(px(TYPE_BODY))
                     .text_color(rgb(if bar.alarm { theme.danger } else { theme.ink }))
-                    .when(bar.alarm, |text| {
-                        text.font_weight(FontWeight::SEMIBOLD).child(
-                            icon("alert", theme)
-                                .size(px(16.))
-                                .text_color(rgb(theme.danger)),
-                        )
-                    })
+                    .when(bar.alarm, |text| text.font_weight(FontWeight::SEMIBOLD))
                     .child(bar.text),
             )
-            .when_some(end, |track, end| {
-                track.child(
-                    tabular(div())
-                        .absolute()
-                        .top_0()
-                        .h_full()
-                        .right(px(16.))
-                        .flex()
-                        .items_center()
-                        .whitespace_nowrap()
-                        .text_size(px(TYPE_BODY))
-                        .text_color(rgb(theme.muted))
-                        .child(end),
-                )
-            })
     }
 
     /// Cost and tokens in one quiet line under the limits, and the way to them.
@@ -1183,8 +1161,7 @@ impl Dashboard {
                 width: columns.bar,
                 text: self.share_words(totals, cost, share),
                 alarm: false,
-                end: None,
-                even: None,
+                line: None,
                 stacked: columns.stacked,
             });
             let line = self.flow_line(
@@ -1208,15 +1185,7 @@ impl Dashboard {
                         .rounded(px(16.))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(theme.wash)))
-                        .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
-                            let next = hovered.then_some(provider);
-                            if (*hovered || view.spotlight == Some(provider))
-                                && view.spotlight != next
-                            {
-                                view.spotlight = next;
-                                cx.notify();
-                            }
-                        }))
+                        .on_hover(self.spot(provider, cx))
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.perform(UiAction::Open(provider), window, cx)
                         }))

@@ -24,7 +24,7 @@ Mac builds are not notarized. If macOS blocks the download or app, open **System
 
 Sign in through your provider’s app or CLI, then open Token Usage. It finds the tools you use and their local history. Use **Settings** to add folders or import a Cursor CSV.
 
-- See what is left of each tool's limit, when it runs out at your pace, and when it resets.
+- See what is left of each tool's limit, when it runs out at your pace, and when it resets. Point at a tool for the details.
 - Switch the same view to cost or tokens, by tool, model, project, and day.
 - Search activity, filter results, and export CSV.
 - Switch between light and dark themes, hide figures with display privacy, or check usage from the tray.

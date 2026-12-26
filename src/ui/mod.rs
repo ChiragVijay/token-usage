@@ -154,8 +154,13 @@ pub struct Dashboard {
     plot_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The main window's last saved position.
     placement: Option<token_usage::config::Placement>,
-    /// The tool under the pointer in a list; the chart dims the others.
+    /// The tool under the pointer in a list. The chart dims the others, and a
+    /// limit shows its details.
     spotlight: Option<Provider>,
+    /// Keyboard focus of each limit's band, which shows the same details.
+    band_focus: [FocusHandle; Provider::COUNT],
+    /// The band the keyboard is on, read at the start of each render.
+    band_focused: Option<Provider>,
     refreshing: bool,
     pending_refresh: bool,
     tray_attempted: bool,
@@ -307,6 +312,8 @@ impl Dashboard {
             plot_bounds: Default::default(),
             placement: None,
             spotlight: None,
+            band_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
+            band_focused: None,
             refreshing: false,
             pending_refresh: false,
             tray_attempted: false,
@@ -910,7 +917,7 @@ impl Dashboard {
         let first = self
             .limit_rows()
             .into_iter()
-            .filter_map(|row| row.out_at.map(|at| (at, row.provider)))
+            .filter_map(|row| row.out_at().map(|at| (at, row.provider)))
             .min();
         let tooltip = match first {
             Some((at, provider)) if !self.config.privacy => format!(
@@ -1180,6 +1187,10 @@ impl Render for Dashboard {
         let started = timing::start();
         // Starts background work for anything out of date; renders what is ready.
         self.ensure_derived(cx);
+        self.band_focused = Provider::ALL
+            .into_iter()
+            .find(|provider| self.band_focus[provider.index()].is_focused(window))
+            .filter(|_| self.keyboard);
         let theme = self.theme();
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);

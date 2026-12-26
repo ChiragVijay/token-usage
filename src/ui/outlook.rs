@@ -6,7 +6,7 @@ use token_usage::{
     analytics,
     config::Config,
     model::{LimitWindow, Provider, ProviderStatus},
-    runway,
+    runway::{self, Forecast},
 };
 
 /// One tool's limits, ready to draw.
@@ -18,7 +18,7 @@ pub struct LimitRow {
     pub main: Option<LimitWindow>,
     /// Every other window the tool reports, such as a weekly limit for one model.
     pub more: Vec<LimitWindow>,
-    pub out_at: Option<DateTime<Utc>>,
+    pub forecast: Forecast,
     /// When the numbers were read, if that was not in the last refresh.
     pub old: Option<DateTime<Utc>>,
     pub gap: Option<Gap>,
@@ -49,7 +49,16 @@ pub enum State {
         out: DateTime<Utc>,
         back: DateTime<Utc>,
     },
+    /// Runs out so shortly before the reset that it might last after all.
+    Close {
+        out: DateTime<Utc>,
+        reset: DateTime<Utc>,
+    },
     Lasts {
+        reset: DateTime<Utc>,
+    },
+    /// Not known yet, or not knowable, whether it lasts.
+    Unsure {
         reset: DateTime<Utc>,
     },
     /// The reset has passed since the last check.
@@ -79,7 +88,9 @@ impl LimitRow {
             })
             .cloned()
             .collect();
-        let out_at = main.as_ref().and_then(|limit| runway::runs_out(limit, now));
+        let forecast = main
+            .as_ref()
+            .map_or(Forecast::Unknown, |limit| runway::forecast(limit, now));
         let gap = main.is_none().then(|| {
             let detail = status.detail.to_lowercase();
             if !config.online {
@@ -106,7 +117,7 @@ impl LimitRow {
             session,
             main,
             more,
-            out_at,
+            forecast,
             old,
             gap,
         }
@@ -114,16 +125,25 @@ impl LimitRow {
     pub fn name(&self) -> &'static str {
         self.provider.account_name()
     }
+    /// When the main allowance runs out, if that is before its reset.
+    pub fn out_at(&self) -> Option<DateTime<Utc>> {
+        match self.forecast {
+            Forecast::RunsOut(at) => Some(at),
+            _ => None,
+        }
+    }
     pub fn state(&self, now: DateTime<Utc>) -> State {
         let Some(limit) = &self.main else {
             return State::Gap(self.gap.unwrap_or(Gap::NoLimit));
         };
-        match (limit.resets_at, self.out_at) {
-            (Some(reset), _) if reset <= now => State::Reset,
-            (Some(back), Some(_)) if limit.remaining() <= 0. => State::Spent { back },
-            (Some(back), Some(out)) => State::Runs { out, back },
-            (Some(reset), None) => State::Lasts { reset },
+        match (limit.resets_at, self.forecast) {
             (None, _) => State::NoDate,
+            (Some(reset), _) if reset <= now => State::Reset,
+            (Some(back), Forecast::RunsOut(_)) if limit.remaining() <= 0. => State::Spent { back },
+            (Some(back), Forecast::RunsOut(out)) => State::Runs { out, back },
+            (Some(reset), Forecast::Close(out)) => State::Close { out, reset },
+            (Some(reset), Forecast::Lasts) => State::Lasts { reset },
+            (Some(reset), Forecast::TooEarly | Forecast::Unknown) => State::Unsure { reset },
         }
     }
     /// How much of the main allowance is left, 0 to 100. Full once it has reset.
@@ -136,8 +156,9 @@ impl LimitRow {
             }
         })
     }
-    /// What would be left at a pace that uses the allowance up exactly at the reset.
-    pub fn even(&self, now: DateTime<Utc>) -> Option<f64> {
+    /// How much of the window is still to come, 0 to 100. Over a bar this is the
+    /// dotted line: a fill that stops short of it runs out before the reset.
+    pub fn time_left(&self, now: DateTime<Utc>) -> Option<f64> {
         let limit = self.main.as_ref().filter(|limit| limit.remaining() > 0.)?;
         let (reset, minutes) = (limit.resets_at?, limit.duration_minutes?);
         let share = (reset - now).num_seconds() as f64 / (minutes as f64 * 60.) * 100.;
@@ -163,13 +184,21 @@ impl LimitRow {
             (false, true) => self.plan.clone(),
         }
     }
-    /// The words on the band. `short` is for the quick view.
+    /// The one phrase on the band. `short` is for the quick view.
     pub fn says(&self, now: DateTime<Utc>, short: bool) -> String {
         match self.state(now) {
-            State::Spent { .. } => "Used up".into(),
-            State::Runs { out, .. } if short => format!("Out {}", about(out, now)),
-            State::Runs { out, .. } => format!("Runs out {}", about(out, now)),
-            State::Lasts { reset } => format!("Resets {}", when(reset, now)),
+            State::Spent { back } => format!("Used up, resets {}", day_or_time(back, now)),
+            State::Runs { out, .. } if short => {
+                format!("Runs out {}", day_or_time(rounded(out, now), now))
+            }
+            State::Runs { out, back } => runs_out_and_resets(rounded(out, now), back, now),
+            State::Close { .. } if short => "Might just last".into(),
+            State::Close { reset, .. } => {
+                format!("Might just last, resets {}", days_to(reset, now))
+            }
+            State::Lasts { reset } if short => format!("Lasts, resets {}", days_to(reset, now)),
+            State::Lasts { reset } => format!("Lasts until it resets {}", days_to(reset, now)),
+            State::Unsure { reset } => format!("Resets {}", days_to(reset, now)),
             State::Reset if short => "Just reset".into(),
             State::Reset => "Reset since the last check".into(),
             State::NoDate => "No reset date".into(),
@@ -193,15 +222,6 @@ impl LimitRow {
             },
         }
     }
-    /// "Back Thu 00:34" for an allowance that will be gone before it resets.
-    pub fn back(&self, now: DateTime<Utc>) -> Option<String> {
-        match self.state(now) {
-            State::Spent { back } | State::Runs { back, .. } => {
-                Some(format!("Back {}", when(back, now)))
-            }
-            _ => None,
-        }
-    }
     pub fn group(&self, now: DateTime<Utc>) -> Group {
         match self.state(now) {
             State::Spent { .. } | State::Runs { .. } => Group::Early,
@@ -210,7 +230,7 @@ impl LimitRow {
             _ => Group::Room,
         }
     }
-    /// A state that wants attention, drawn with a warning mark.
+    /// A state that wants attention, drawn in the warning color.
     pub fn alarm(&self, now: DateTime<Utc>) -> bool {
         matches!(
             self.state(now),
@@ -219,52 +239,65 @@ impl LimitRow {
                 | State::Gap(Gap::SignIn | Gap::Tool | Gap::Failed)
         )
     }
-    /// The numbers inside an open band.
-    pub fn facts(&self, now: DateTime<Utc>) -> Vec<Fact> {
+    /// The numbers behind the phrase, for the card on a band and inside an open one.
+    pub fn details(&self, now: DateTime<Utc>) -> Vec<Fact> {
         let mut facts = vec![];
-        if let Some(limit) = self.main.as_ref().filter(|limit| !limit.expired(now)) {
-            facts.push(match self.even(now) {
-                Some(even) => fact(
-                    "Used so far",
-                    percent(limit.used_percent.clamp(0., 100.)),
-                    format!("An even pace would be {}", percent(100. - even)),
-                ),
-                None => fact(
-                    "Used so far",
-                    percent(limit.used_percent.clamp(0., 100.)),
-                    "",
-                ),
-            });
-            if let Some(credits) = &limit.credits {
-                facts.push(fact(
-                    "Credits left",
-                    format!(
-                        "{} of {}",
-                        amount((credits.limit - credits.used).max(0.)),
-                        amount(credits.limit)
-                    ),
-                    "",
-                ));
-            }
-            match (self.state(now), daily(limit, now)) {
-                (State::Runs { .. }, Some((can, been))) => facts.push(fact(
-                    "To last until the reset",
-                    format!("{} a day", rate(can)),
-                    format!("You have used {} a day", rate(been)),
-                )),
-                (State::Lasts { reset }, _) => facts.push(fact(
-                    "Resets",
-                    when(reset, now),
-                    format!("In {}", span(now, reset)),
-                )),
-                (State::Spent { back }, _) => facts.push(fact(
-                    "Back",
-                    when(back, now),
-                    format!("In {}", span(now, back)),
-                )),
-                _ => {}
-            }
+        let Some(limit) = self.main.as_ref().filter(|limit| !limit.expired(now)) else {
+            return facts;
+        };
+        if let Some(left) = self.time_left(now) {
+            let kind = period(limit.duration_minutes);
+            facts.push(fact(
+                "Dotted line, time left",
+                format!("{} of the {kind}", percent(left)),
+                "",
+            ));
         }
+        if let Some(credits) = &limit.credits {
+            facts.push(fact(
+                "Credits left",
+                format!(
+                    "{} of {}",
+                    amount((credits.limit - credits.used).max(0.)),
+                    amount(credits.limit)
+                ),
+                "",
+            ));
+        }
+        let state = self.state(now);
+        if let State::Runs { out, .. } | State::Close { out, .. } = state {
+            let out = rounded(out, now);
+            let about = if days(out, now) == 0 {
+                local(out, "About %H:%M today")
+            } else {
+                format!("About {}", exact(out, now))
+            };
+            let name = if matches!(state, State::Close { .. }) {
+                "Might run out"
+            } else {
+                "Runs out"
+            };
+            facts.push(fact(name, about, ""));
+        }
+        if let Some(reset) = limit.resets_at {
+            facts.push(fact("Resets", exact(reset, now), ""));
+        }
+        if self.forecast == Forecast::TooEarly {
+            facts.push(fact("Will it last?", "Too early to tell", ""));
+        }
+        if matches!(
+            state,
+            State::Runs { .. } | State::Close { .. } | State::Lasts { .. }
+        ) && let Some((can, been)) = pace(limit, now)
+        {
+            facts.push(fact("To last until the reset", can, ""));
+            facts.push(fact("Used so far", been, ""));
+        }
+        facts
+    }
+    /// Everything inside an open band: the details, then the other windows.
+    pub fn facts(&self, now: DateTime<Utc>) -> Vec<Fact> {
+        let mut facts = self.details(now);
         for limit in self.more.iter().chain(&self.session) {
             facts.push(fact(
                 limit_name(&limit.label),
@@ -284,24 +317,17 @@ impl LimitRow {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// The order of the bands.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Group {
+    /// Runs out before it resets.
     Early,
+    /// Waits for the person to do something.
     Needs,
+    /// Has something left, and no warning.
     Room,
     /// Tools that report usage but no limit.
     Free,
-}
-impl Group {
-    pub const ALL: [Self; 4] = [Self::Early, Self::Needs, Self::Room, Self::Free];
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Early => "Runs out before it resets",
-            Self::Needs => "Needs you",
-            Self::Room => "Room to spare",
-            Self::Free => "Without a limit",
-        }
-    }
 }
 
 pub struct Fact {
@@ -320,13 +346,9 @@ fn fact(name: impl Into<String>, value: impl Into<String>, note: impl Into<Strin
 /// Soonest to run out first, then tools that need something, then the least left.
 pub fn sort(rows: &mut [LimitRow], now: DateTime<Utc>) {
     let key = |row: &LimitRow| {
-        let group = Group::ALL
-            .iter()
-            .position(|group| *group == row.group(now))
-            .unwrap_or(0);
         (
-            group,
-            row.out_at.map_or(i64::MAX, |at| at.timestamp()),
+            row.group(now),
+            row.out_at().map_or(i64::MAX, |at| at.timestamp()),
             row.left(now).unwrap_or(100.) as i64,
         )
     };
@@ -345,7 +367,7 @@ pub fn headline(rows: &[LimitRow], now: DateTime<Utc>) -> (String, String) {
     for row in rows {
         match row.state(now) {
             State::Spent { back } => spent.push((row, back)),
-            State::Runs { out, back } => early.push((row, out, back)),
+            State::Runs { out, back } => early.push((row, rounded(out, now), back)),
             _ => {}
         }
     }
@@ -354,8 +376,10 @@ pub fn headline(rows: &[LimitRow], now: DateTime<Utc>) -> (String, String) {
     let room = rows
         .iter()
         .filter(|row| {
-            matches!(row.state(now), State::Lasts { .. } | State::Reset)
-                && row.paused(now).is_none()
+            matches!(
+                row.state(now),
+                State::Lasts { .. } | State::Unsure { .. } | State::Reset
+            ) && row.paused(now).is_none()
         })
         .max_by(|a, b| {
             a.left(now)
@@ -372,11 +396,11 @@ pub fn headline(rows: &[LimitRow], now: DateTime<Utc>) -> (String, String) {
     let mut notes = vec![];
     let title = if let Some((row, back)) = spent.first() {
         if spent.len() == 1 {
-            notes.push(format!("It is back {}.", when(*back, now)));
+            notes.push(format!("It resets {}.", when(*back, now)));
             format!("{} is used up", row.name())
         } else {
             notes.push(format!(
-                "{} is back first, {}.",
+                "{} resets first, {}.",
                 row.name(),
                 when(*back, now)
             ));
@@ -392,53 +416,64 @@ pub fn headline(rows: &[LimitRow], now: DateTime<Utc>) -> (String, String) {
             row.name(),
             when(back, now).replace("today ", "")
         )
-    } else if let Some((row, out, back)) = early.first().copied() {
+    } else if !early.is_empty() {
+        let (row, out, back) = early.remove(0);
         if day(out) == day(now) {
-            notes.push(format!("It is back {}.", when(back, now)));
-            early.remove(0);
-            format!(
-                "{} runs out {}",
-                row.name(),
-                about(out, now).replace("today ", "today at ")
-            )
-        } else {
-            let title = format!(
-                "{} {} out early",
-                names(early.iter().map(|(row, _, _)| row.name())),
-                if early.len() == 1 { "runs" } else { "run" }
-            );
-            let lasts = early
-                .iter()
-                .enumerate()
-                .map(|(index, (row, out, _))| {
-                    format!(
-                        "{}{} until {}",
-                        row.name(),
-                        if index == 0 { " lasts" } else { "" },
-                        about(*out, now)
-                    )
-                })
-                .take(2)
-                .collect::<Vec<_>>();
-            notes.push(format!("{}.", lasts.join(", ")));
-            early.clear();
-            title
+            notes.push(format!("It resets {}.", when(back, now)));
         }
-    } else if rows
-        .iter()
-        .any(|row| matches!(row.state(now), State::Lasts { .. } | State::Reset))
-    {
-        "Everything lasts until it resets".into()
-    } else if rows.iter().any(|row| row.main.is_some()) {
-        "Nothing is about to run out".into()
+        format!("{} runs out {}", row.name(), on_day(out, now))
     } else {
-        "No limits to show yet".into()
+        quiet_title(rows, now, &mut notes)
     };
-    if let Some((row, out, _)) = early.first() {
-        notes.push(format!("{} lasts until {}.", row.name(), about(*out, now)));
+    match early.as_slice() {
+        [] => {}
+        [(row, out, _)] => notes.push(format!("{} runs out {}.", row.name(), on_day(*out, now))),
+        more => notes.push(format!(
+            "{} also run out early.",
+            names(more.iter().map(|(row, _, _)| row.name()))
+        )),
     }
     notes.extend(room);
     (title, notes.join(" "))
+}
+
+/// The headline when nothing is running out. It only says that something lasts
+/// when that is known.
+fn quiet_title(rows: &[LimitRow], now: DateTime<Utc>, notes: &mut Vec<String>) -> String {
+    let lasts = |row: &&LimitRow| matches!(row.state(now), State::Lasts { .. } | State::Reset);
+    let known = rows.iter().filter(lasts).count();
+    let all = rows.iter().filter(|row| row.main.is_some()).count();
+    let close = rows
+        .iter()
+        .filter(|row| matches!(row.state(now), State::Close { .. }))
+        .map(|row| row.name())
+        .collect::<Vec<_>>();
+    let early = rows
+        .iter()
+        .filter(|row| {
+            row.forecast == Forecast::TooEarly && matches!(row.state(now), State::Unsure { .. })
+        })
+        .map(|row| row.name())
+        .collect::<Vec<_>>();
+    if all == 0 {
+        "No limits to show yet".into()
+    } else if known == all {
+        "Everything lasts until it resets".into()
+    } else if early.len() == all {
+        "Too early to tell what will last".into()
+    } else {
+        if !early.is_empty() {
+            notes.push(format!(
+                "It is too early to tell for {}.",
+                names(early.into_iter())
+            ));
+        }
+        if close.is_empty() {
+            "Nothing is on track to run out".into()
+        } else {
+            format!("{} might just last", names(close.into_iter()))
+        }
+    }
 }
 
 fn names<'a>(names: impl Iterator<Item = &'a str>) -> String {
@@ -483,26 +518,103 @@ fn lower_first(text: &str) -> String {
 fn day(at: DateTime<Utc>) -> chrono::NaiveDate {
     at.with_timezone(&Local).date_naive()
 }
+/// Days from today to that day on the calendar, in local time.
+fn days(at: DateTime<Utc>, now: DateTime<Utc>) -> i64 {
+    (day(at) - day(now)).num_days()
+}
+fn local(at: DateTime<Utc>, format: &str) -> String {
+    at.with_timezone(&Local).format(format).to_string()
+}
+/// "Sun" within the next six days, "Dec 24" otherwise. The same weekday a week
+/// from now is a date, so it cannot be read as today.
+fn short_day(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    local(
+        at,
+        if (1..7).contains(&days(at, now)) {
+            "%a"
+        } else {
+            "%b %-d"
+        },
+    )
+}
 /// "today 15:01", "Sun 08:20", or "Dec 24" past a week, in local time.
 pub fn when(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    let local = at.with_timezone(&Local);
-    if day(at) == day(now) {
-        local.format("today %H:%M").to_string()
-    } else if at - now < Duration::days(7) && at > now {
-        local.format("%a %H:%M").to_string()
+    if (0..7).contains(&days(at, now)) {
+        exact(at, now)
     } else {
-        local.format("%b %-d").to_string()
+        short_day(at, now)
     }
 }
-/// [`when`] for an estimate: to ten minutes, once it is more than an hour off.
-pub fn about(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+/// [`when`], and the time however far off it is.
+fn exact(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let day = if days(at, now) == 0 {
+        "today".into()
+    } else {
+        short_day(at, now)
+    };
+    format!("{day} {}", local(at, "%H:%M"))
+}
+/// "today 15:01", "Sun" or "Dec 24".
+fn day_or_time(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    if days(at, now) == 0 {
+        exact(at, now)
+    } else {
+        short_day(at, now)
+    }
+}
+/// "today at 15:01", "Sunday" or "on Dec 24", for the headline.
+fn on_day(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    match days(at, now) {
+        0 => local(at, "today at %H:%M"),
+        1..7 => local(at, "%A"),
+        _ => local(at, "on %b %-d"),
+    }
+}
+/// "today at 18:00", "tomorrow" or "in 6 days".
+fn days_to(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    match days(at, now) {
+        ..=0 => local(at, "today at %H:%M"),
+        1 => "tomorrow".into(),
+        days => format!("in {days} days"),
+    }
+}
+/// "Runs out Sat, resets Wed", with the times when both are on one day.
+fn runs_out_and_resets(out: DateTime<Utc>, back: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    if day(out) == day(back) {
+        format!(
+            "Runs out {}, resets {}",
+            exact(out, now),
+            local(back, "%H:%M")
+        )
+    } else {
+        format!(
+            "Runs out {}, resets {}",
+            day_or_time(out, now),
+            day_or_time(back, now)
+        )
+    }
+}
+/// An estimate to ten minutes, once it is more than an hour off.
+fn rounded(at: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc> {
     let step = 600;
-    let at = if at - now > Duration::hours(1) {
+    if at - now > Duration::hours(1) {
         DateTime::from_timestamp((at.timestamp() + step / 2) / step * step, 0).unwrap_or(at)
     } else {
         at
-    };
-    when(at, now)
+    }
+}
+/// [`when`] for an estimate.
+pub fn about(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    when(rounded(at, now), now)
+}
+/// What to call a window of this length in a sentence.
+fn period(minutes: Option<u64>) -> &'static str {
+    match minutes.map(|minutes| minutes / 1440) {
+        Some(1) => "day",
+        Some(7) => "week",
+        Some(28..=31) => "month",
+        _ => "time",
+    }
 }
 /// "3h 1m", "2d 4h", "12m".
 pub fn span(from: DateTime<Utc>, to: DateTime<Utc>) -> String {
@@ -540,12 +652,34 @@ fn amount(value: f64) -> String {
         format!("{value:.1}")
     }
 }
-/// Percent a day that would last until the reset, and percent a day used so far.
-fn daily(limit: &LimitWindow, now: DateTime<Utc>) -> Option<(f64, f64)> {
-    let (reset, minutes) = (limit.resets_at?, limit.duration_minutes?);
-    let ahead = (reset - now).num_seconds() as f64 / 86400.;
-    let gone = minutes as f64 / 1440. - ahead;
-    (ahead > 0. && gone > 0.).then(|| (limit.remaining() / ahead, limit.used_percent / gone))
+/// What can be used until the reset, and what was used so far: "5.6% a day", or
+/// "about 35 a day" for credits. Under a day of either is not stretched to one.
+fn pace(limit: &LimitWindow, now: DateTime<Utc>) -> Option<(String, String)> {
+    let reset = limit.resets_at?;
+    let start = reset - Duration::minutes(i64::try_from(limit.duration_minutes?).ok()?);
+    let words = |percent: f64, from: DateTime<Utc>, to: DateTime<Utc>| {
+        let days = (to - from).num_seconds() as f64 / 86400.;
+        let share = |value: f64| match &limit.credits {
+            Some(credits) => {
+                let count = value / 100. * credits.limit;
+                amount(if count < 10. { count } else { count.round() })
+            }
+            None => rate(value),
+        };
+        if days <= 0. || percent <= 0. {
+            None
+        } else if days < 1. {
+            Some(format!("{} in {}", share(percent), span(from, to)))
+        } else if limit.credits.is_some() {
+            Some(format!("About {} a day", share(percent / days)))
+        } else {
+            Some(format!("{} a day", share(percent / days)))
+        }
+    };
+    Some((
+        words(limit.remaining(), now, reset)?,
+        words(limit.used_percent, start, now).unwrap_or_else(|| "Nothing yet".into()),
+    ))
 }
 
 #[cfg(test)]
@@ -588,37 +722,41 @@ mod tests {
             weekly(Provider::Cursor, 92.),
             weekly(Provider::Codex, 78.),
         ];
-        assert_eq!(rows[0].out_at.map(|at| (at - noon()).num_hours()), Some(20));
+        assert_eq!(
+            rows[0].out_at().map(|at| (at - noon()).num_hours()),
+            Some(20)
+        );
         assert_eq!(
             headline(&rows, noon()),
             (
-                "Claude Code runs out early".into(),
-                "Claude Code lasts until Sun 08:00. Cursor has the most room, 92% left.".into()
+                "Claude Code runs out Sunday".into(),
+                "Cursor has the most room, 92% left.".into()
             )
         );
-        assert_eq!(rows[0].says(noon(), false), "Runs out Sun 08:00");
-        assert_eq!(rows[0].back(noon()).as_deref(), Some("Back Thu 00:00"));
+        assert_eq!(rows[0].says(noon(), false), "Runs out Sun, resets Thu");
+        assert_eq!(rows[0].says(noon(), true), "Runs out Sun");
         assert_eq!(rows[0].terms(), "Pro, weekly");
     }
 
     #[test]
-    fn two_tools_share_the_headline_and_more_are_counted() {
+    fn the_first_to_run_out_leads_and_the_others_follow() {
         let mut rows = vec![weekly(Provider::Claude, 25.), weekly(Provider::Kiro, 30.)];
-        let (title, note) = headline(&rows, noon());
-        assert_eq!(title, "Claude Code and Kiro run out early");
         assert_eq!(
-            note,
-            "Claude Code lasts until Sun 08:00, Kiro until Sun 13:40."
+            headline(&rows, noon()),
+            (
+                "Claude Code runs out Sunday".into(),
+                "Kiro runs out Sunday.".into()
+            )
         );
         rows.push(weekly(Provider::Codex, 40.));
         assert_eq!(
-            headline(&rows, noon()).0,
-            "Claude Code and 2 others run out early"
+            headline(&rows, noon()).1,
+            "Kiro and ChatGPT also run out early."
         );
     }
 
     #[test]
-    fn running_out_today_says_the_time_and_the_way_back() {
+    fn running_out_today_says_the_time() {
         let rows = [weekly(Provider::Claude, 3.), weekly(Provider::Cursor, 92.)];
         let (title, note) = headline(&rows, noon());
         assert!(
@@ -627,7 +765,7 @@ mod tests {
         );
         assert_eq!(
             note,
-            "It is back Thu 00:00. Cursor has the most room, 92% left."
+            "It resets Thu 00:00. Cursor has the most room, 92% left."
         );
     }
 
@@ -638,9 +776,9 @@ mod tests {
         assert_eq!(title, "Claude Code is used up");
         assert_eq!(
             note,
-            "It is back Thu 00:00. ChatGPT has the most room, 78% left."
+            "It resets Thu 00:00. ChatGPT has the most room, 78% left."
         );
-        assert_eq!(rows[0].says(noon(), false), "Used up");
+        assert_eq!(rows[0].says(noon(), false), "Used up, resets Thu");
         assert_eq!(rows[0].group(noon()), Group::Early);
     }
 
@@ -700,14 +838,222 @@ mod tests {
         assert_eq!(none.group(noon()), Group::Free);
     }
 
+    /// A week that started two hours ago, with 11% used.
+    fn just_started(provider: Provider) -> LimitRow {
+        row(provider, vec![window("Weekly", 89., 166., 10080)])
+    }
+    fn listed(facts: &[Fact]) -> Vec<(&str, &str)> {
+        facts
+            .iter()
+            .map(|fact| (fact.name.as_str(), fact.value.as_str()))
+            .collect()
+    }
+
     #[test]
-    fn an_open_band_says_the_daily_pace_that_lasts() {
-        let facts = weekly(Provider::Claude, 25.).facts(noon());
-        assert_eq!(facts[0].value, "75%");
-        assert_eq!(facts[0].note, "An even pace would be 36%");
-        assert_eq!(facts[1].name, "To last until the reset");
-        assert_eq!(facts[1].value, "5.6% a day");
-        assert_eq!(facts[1].note, "You have used 30% a day");
+    fn a_week_that_just_started_gets_no_warning_and_no_promise() {
+        let fresh = just_started(Provider::Codex);
+        assert_eq!(fresh.out_at(), None);
+        assert!(!fresh.alarm(noon()));
+        assert_eq!(fresh.group(noon()), Group::Room);
+        for short in [true, false] {
+            assert_eq!(fresh.says(noon(), short), "Resets in 7 days");
+        }
+        assert_eq!(
+            listed(&fresh.details(noon())),
+            [
+                ("Dotted line, time left", "99% of the week"),
+                // The same weekday as today, so it is a date.
+                ("Resets", "Dec 12 10:00"),
+                ("Will it last?", "Too early to tell"),
+            ]
+        );
+        // Alone, beside one that lasts, and beside one that runs out.
+        assert_eq!(
+            headline(&[just_started(Provider::Codex)], noon()),
+            (
+                "Too early to tell what will last".into(),
+                "ChatGPT has the most room, 89% left.".into()
+            )
+        );
+        let mixed = [fresh.clone(), weekly(Provider::Kiro, 70.)];
+        assert_eq!(
+            headline(&mixed, noon()),
+            (
+                "Nothing is on track to run out".into(),
+                "It is too early to tell for ChatGPT. ChatGPT has the most room, 89% left.".into()
+            )
+        );
+        let warned = [weekly(Provider::Claude, 25.), fresh];
+        assert_eq!(
+            headline(&warned, noon()),
+            (
+                "Claude Code runs out Sunday".into(),
+                "ChatGPT has the most room, 89% left.".into()
+            )
+        );
+    }
+
+    #[test]
+    fn a_close_call_is_calm() {
+        // 52% used at the middle of a week runs out 6 hours before the reset.
+        let close = row(Provider::Kiro, vec![window("Weekly", 48., 84., 10080)]);
+        assert_eq!(
+            close.says(noon(), false),
+            "Might just last, resets in 4 days"
+        );
+        assert_eq!(close.says(noon(), true), "Might just last");
+        assert!(!close.alarm(noon()));
+        assert_eq!(close.out_at(), None);
+        assert_eq!(close.group(noon()), Group::Room);
+        assert_eq!(
+            listed(&close.details(noon())),
+            [
+                ("Dotted line, time left", "50% of the week"),
+                ("Might run out", "About Tue 17:30"),
+                ("Resets", "Wed 00:00"),
+                ("To last until the reset", "14% a day"),
+                ("Used so far", "15% a day"),
+            ]
+        );
+        // It leads only when nothing really runs out, and is never the roomiest.
+        assert_eq!(
+            headline(std::slice::from_ref(&close), noon()),
+            ("Kiro might just last".into(), String::new())
+        );
+        let fresh = just_started(Provider::Codex);
+        assert_eq!(
+            headline(&[close.clone(), fresh], noon()),
+            (
+                "Kiro might just last".into(),
+                "It is too early to tell for ChatGPT. ChatGPT has the most room, 89% left.".into()
+            )
+        );
+        let warned = [
+            weekly(Provider::Claude, 25.),
+            close,
+            weekly(Provider::Cursor, 92.),
+        ];
+        assert_eq!(
+            headline(&warned, noon()),
+            (
+                "Claude Code runs out Sunday".into(),
+                "Cursor has the most room, 92% left.".into()
+            )
+        );
+    }
+
+    #[test]
+    fn heavy_use_at_the_start_still_warns() {
+        let row = row(
+            Provider::Claude,
+            vec![window("Weekly", 45., 160., 10080)], // 55% in 8 hours
+        );
+        assert!(row.alarm(noon()));
+        assert_eq!(row.group(noon()), Group::Early);
+        let title = headline(std::slice::from_ref(&row), noon()).0;
+        assert!(
+            title.starts_with("Claude Code runs out today at 18:"),
+            "{title}"
+        );
+        // Eight hours are not stretched to a daily rate of 165%.
+        let details = row.details(noon());
+        assert!(listed(&details).contains(&("Used so far", "55% in 8h 0m")));
+        assert!(listed(&details).contains(&("Runs out", "About 18:30 today")));
+    }
+
+    #[test]
+    fn a_limit_without_a_window_length_is_not_said_to_last() {
+        let mut trial = window("Trial credits", 60., 200., 10080);
+        trial.duration_minutes = None;
+        let rows = [row(Provider::Kiro, vec![trial])];
+        assert_eq!(rows[0].says(noon(), false), "Resets in 8 days");
+        assert_eq!(headline(&rows, noon()).0, "Nothing is on track to run out");
+        assert_eq!(
+            listed(&rows[0].details(noon())),
+            [("Resets", "Dec 13 20:00")]
+        );
+    }
+
+    #[test]
+    fn the_phrase_names_days_and_adds_times_when_they_are_needed() {
+        let says = |left, hours| {
+            row(Provider::Codex, vec![window("Weekly", left, hours, 10080)]).says(noon(), false)
+        };
+        assert_eq!(says(92., 108.), "Lasts until it resets in 5 days");
+        assert_eq!(says(92., 20.), "Lasts until it resets tomorrow");
+        assert_eq!(says(92., 6.), "Lasts until it resets today at 18:00");
+        assert_eq!(says(3., 108.), "Runs out today 13:50, resets Thu");
+        // Out and back on one day.
+        assert_eq!(says(2., 8.), "Runs out today 15:20, resets 20:00");
+        assert_eq!(says(12., 34.), "Runs out Sun 06:20, resets 22:00");
+        assert_eq!(says(0., 6.), "Used up, resets today 18:00");
+        assert_eq!(
+            weekly(Provider::Codex, 92.).says(noon(), true),
+            "Lasts, resets in 5 days"
+        );
+    }
+
+    #[test]
+    fn the_details_say_what_the_line_is_and_the_daily_pace() {
+        assert_eq!(
+            listed(&weekly(Provider::Claude, 25.).details(noon())),
+            [
+                ("Dotted line, time left", "64% of the week"),
+                ("Runs out", "About Sun 08:00"),
+                ("Resets", "Thu 00:00"),
+                ("To last until the reset", "5.6% a day"),
+                ("Used so far", "30% a day"),
+            ]
+        );
+        // Used up: the line has nothing left to be compared with.
+        assert_eq!(
+            listed(&weekly(Provider::Claude, 0.).details(noon())),
+            [("Resets", "Thu 00:00")]
+        );
+        assert!(
+            listed(&weekly(Provider::Claude, 100.).details(noon()))
+                .contains(&("Used so far", "Nothing yet"))
+        );
+    }
+
+    #[test]
+    fn credits_are_counted_in_credits() {
+        let mut credits = window("Monthly credits", 21., 134., 43200);
+        credits.credits = Some(CreditBalance {
+            used: 790.,
+            limit: 1000.,
+        });
+        assert_eq!(
+            listed(&row(Provider::Kiro, vec![credits]).details(noon())),
+            [
+                ("Dotted line, time left", "19% of the month"),
+                ("Credits left", "210 of 1,000"),
+                ("Resets", "Fri 02:00"),
+                ("To last until the reset", "About 38 a day"),
+                ("Used so far", "About 32 a day"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_line_and_the_warning_agree_once_the_window_is_under_way() {
+        // A fill that stops short of the dotted line is the one that runs out.
+        for hours in (1..=151).step_by(5) {
+            for left in 1..=99 {
+                let row = row(
+                    Provider::Claude,
+                    vec![window("Weekly", f64::from(left), f64::from(hours), 10080)],
+                );
+                let line = row.time_left(noon()).unwrap();
+                if (line - f64::from(left)).abs() > 0.01 {
+                    assert_eq!(
+                        matches!(row.state(noon()), State::Runs { .. } | State::Close { .. }),
+                        f64::from(left) < line,
+                        "{left}% left, {hours} hours to go"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -745,7 +1091,7 @@ mod tests {
         let row = row(Provider::Codex, vec![window("Weekly", 20., -1., 10080)]);
         assert_eq!(row.left(noon()), Some(100.));
         assert_eq!(row.says(noon(), true), "Just reset");
-        assert_eq!(row.even(noon()), None);
+        assert_eq!(row.time_left(noon()), None);
     }
 
     #[test]
@@ -778,5 +1124,8 @@ mod tests {
         assert_eq!(percent(99.7), "99%");
         assert_eq!(percent(0.), "0%");
         assert_eq!(when(now + Duration::days(19), now), "Dec 24");
+        assert_eq!(when(now + Duration::days(6), now), "Fri 12:00");
+        // A week from now is the same weekday as today.
+        assert_eq!(when(now + Duration::hours(160), now), "Dec 12");
     }
 }

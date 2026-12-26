@@ -14,7 +14,6 @@ struct Glance {
     value: String,
     /// 0 to 1.
     share: f32,
-    even: Option<f32>,
 }
 
 impl Dashboard {
@@ -153,10 +152,6 @@ impl Dashboard {
                 None => analytics::empty_value().into(),
             },
             share: left.unwrap_or(0.) as f32 / 100.,
-            even: row
-                .even(now)
-                .filter(|_| !hidden)
-                .map(|even| even as f32 / 100.),
         }
     }
 
@@ -195,7 +190,6 @@ impl Dashboard {
                 } else {
                     (measure(totals, cost) / sum) as f32
                 },
-                even: None,
             })
             .collect();
         (
@@ -236,13 +230,7 @@ impl Dashboard {
                             .gap(px(5.))
                             .text_size(px(TYPE_CAPTION))
                             .text_color(rgb(if row.alarm { theme.danger } else { theme.muted }))
-                            .when(row.alarm, |note| {
-                                note.font_weight(FontWeight::SEMIBOLD).child(
-                                    icon("alert", theme)
-                                        .size(px(13.))
-                                        .text_color(rgb(theme.danger)),
-                                )
-                            })
+                            .when(row.alarm, |note| note.font_weight(FontWeight::SEMIBOLD))
                             .child(row.note),
                     )
                     .child(
@@ -285,18 +273,6 @@ impl Dashboard {
                                             .bg(rgb(paint.edge)),
                                     )
                                 }),
-                        )
-                    })
-                    .when_some(row.even, |track, even| {
-                        track.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .h_full()
-                                .left(relative(even.clamp(0., 1.)))
-                                .border_l_2()
-                                .border_dashed()
-                                .border_color(usage::alpha(theme.ink, 0.72)),
                         )
                     }),
             )
