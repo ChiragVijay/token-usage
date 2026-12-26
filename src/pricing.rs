@@ -380,6 +380,12 @@ fn parse_rate_table(document: &Value) -> HashMap<String, ModelRate> {
         if alias.is_empty() || alias == key || table.contains_key(alias) {
             continue;
         }
+        // Resellers disagree about Gemini, or leave out its price for cached
+        // input. Google's own listing decides wherever there is one.
+        if let Some(rate) = google_rate(&table, alias) {
+            aliases.insert(alias.to_owned(), Some(rate));
+            continue;
+        }
         match aliases.get(alias) {
             None => {
                 aliases.insert(alias.to_owned(), Some(*rate));
@@ -396,6 +402,19 @@ fn parse_rate_table(document: &Value) -> HashMap<String, ModelRate> {
         }
     }
     table
+}
+
+/// What Google itself lists for a Gemini model, released or as a preview.
+fn google_rate(table: &HashMap<String, ModelRate>, model: &str) -> Option<ModelRate> {
+    if !model.starts_with("gemini-") {
+        return None;
+    }
+    ["", "-preview"].iter().find_map(|stage| {
+        ["gemini/", "vertex_ai/", ""]
+            .iter()
+            .find_map(|seller| table.get(&format!("{seller}{model}{stage}")))
+            .copied()
+    })
 }
 
 /// Reads `input_cost_per_token{suffix}` and its companions.
@@ -587,6 +606,24 @@ mod tests {
             9.0
         );
         assert!(lookup(&table, "other-model").is_none());
+    }
+
+    #[test]
+    fn gemini_models_use_googles_own_listing_when_resellers_disagree() {
+        let table = parse_rate_table(&json!({
+            "gemini/gemini-4-argon": {"input_cost_per_token": 2.0, "output_cost_per_token": 9.0, "cache_read_input_token_cost": 0.2},
+            "vertex_ai/gemini-4-argon": {"input_cost_per_token": 2.0, "output_cost_per_token": 9.0, "cache_read_input_token_cost": 0.2},
+            "reseller/google/gemini-4-argon": {"input_cost_per_token": 3.0, "output_cost_per_token": 12.0},
+            "vertex_ai/gemini-3-pro-preview": {"input_cost_per_token": 2.0, "output_cost_per_token": 12.0, "cache_read_input_token_cost": 0.2},
+            "reseller/google/gemini-3-pro": {"input_cost_per_token": 2.0, "output_cost_per_token": 12.0}
+        }));
+        for name in ["gemini-4-argon", "gemini-3-pro"] {
+            let base = lookup(&table, name).expect(name).standard.base;
+            assert_eq!((base.input, base.cache_read), (2.0, 0.2), "{name}");
+        }
+        // A reseller's own name keeps the reseller's price.
+        let reseller = lookup(&table, "reseller/google/gemini-4-argon").unwrap();
+        assert_eq!(reseller.standard.base.input, 3.0);
     }
 
     #[test]
