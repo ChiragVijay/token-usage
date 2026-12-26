@@ -1,0 +1,60 @@
+/// Tries every part of the system the app depends on, outside the window. For porting only.
+namespace token_usage.probe
+
+fn say(what: str, ok: bool) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("${if ok { "ok  " } else { "FAIL" }} $what")
+}
+fn events(what: str) needs { token_usage.native.Native, std.sys.Stdio } {
+    let e = token_usage.native.Event {}
+    let text: Vec<u8> = Vec.filled<u8>(512, 0)
+    while token_usage.native.Native.next(mut e, mut text.items.slice_mut(0, 512)) == 1 {
+        let words = std.text.from_utf8_slice(text.view_of()[0..e.text_len.to_u64()]) ?? "?"
+        std.sys.Stdio.eprintln("     event after $what: kind ${e.kind} (${e.a} ${e.b} ${e.c} ${e.d}) $words")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, token_usage.native.Native } {
+        let key = "Software\\TokenUsageProbe"
+        let out: Vec<u8> = Vec.filled<u8>(1000, 0)
+        for which in 0..4u32 {
+            let n = token_usage.native.Native.folder(which, mut out.items.slice_mut(0, 1000))
+            say("folder $which: ${if n > 0 { std.text.from_utf8_slice(out.view_of()[0..n.to_u64()]) ?? "?" } else { "none" }}", n > 0)
+        }
+        let _ = token_usage.native.Native.reg_write(key, "Zoë", 1, "C:\\é")
+        let n = token_usage.native.Native.reg_read(key, "Zoë", 1, mut out.items.slice_mut(0, 1000))
+        say("registry text is read back", n == 5)
+        let _ = token_usage.native.Native.reg_delete(key, "Zoë")
+        say("registry value is gone", token_usage.native.Native.reg_read(key, "Zoë", 1, mut out.items.slice_mut(0, 1000)) == -1)
+        let pixels: Vec<u8> = Vec.filled<u8>(32 * 32 * 4, 200)
+        say("tray icon", token_usage.native.Native.tray_open(pixels.view_of(), 32) == 1)
+        say("tray icon changes", token_usage.native.Native.tray_show(pixels.view_of(), 32, "Token Usage\nClaude runs out") == 1)
+        say("notification sent", token_usage.native.Native.notify("A & B <1%", "It works", "") == 1)
+        say("notifications allowed", token_usage.native.Native.notify_blocked() == 0)
+        say("taskbar is light: ${token_usage.native.Native.light_taskbar()}", true)
+        let body: u64 = 0
+        let request = "GET\nhttps://api.github.com/repos/ChiragVijay/token-usage/releases/latest\n5000\n12000\n1000000\n0\nUser-Agent: TokenUsage/0.4.0\nAccept: application/vnd.github+json\n\n"
+        let status = token_usage.native.Native.http(request, "", mut body)
+        say("https to GitHub: status $status, ${token_usage.native.Native.blob_len(body)} bytes", status > 0)
+        token_usage.native.Native.blob_free(body)
+        let refused = token_usage.native.Native.http("GET\nhttp://example.com/\n5000\n9000\n1000\n0\n\n", "", mut body)
+        say("plain http is refused", refused == 0)
+        let path = "probe.db"
+        let writer = token_usage.native.Native.db_open(path, 0, 2000)
+        say("sqlite writes with a log", token_usage.native.Native.db_run(writer, "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS t(a INTEGER PRIMARY KEY, j TEXT); INSERT INTO t VALUES(1,'{\"key\":\"é\"}') ON CONFLICT(a) DO UPDATE SET j=excluded.j;") == 1)
+        let reader = token_usage.native.Native.db_open(path, 1, 2000)
+        let q = token_usage.native.Native.db_prepare(reader, "SELECT json_extract(j,'$$.key'), a, sqlite_version() FROM t WHERE json_valid(j)")
+        say("sqlite reads while the other has it open", q != 0 && token_usage.native.Native.db_step(q) == 1 && token_usage.native.Native.db_len(q, 0) == 2)
+        if q != 0 {
+            let m = token_usage.native.Native.db_bytes(q, 2, mut out.items.slice_mut(0, 100))
+            say("sqlite version ${std.text.from_utf8_slice(out.view_of()[0..m]) ?? "?"}", true)
+            token_usage.native.Native.db_finish(q)
+        }
+        token_usage.native.Native.db_close(reader)
+        token_usage.native.Native.db_close(writer)
+        std.sys.Clock.sleep(std.time.millis(3000))
+        events("the notification")
+        token_usage.native.Native.tray_close()
+        0
+    }
+}

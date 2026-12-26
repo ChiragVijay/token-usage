@@ -1,0 +1,86 @@
+/// Porting proof: a window that hides to the tray, a quick view beside it, and events from outside.
+namespace token_usage.app
+
+extern service Wake { fn window(host: u64) -> u64 = "tuw_wake_window" }
+
+@derive(Copy, Eq, Show) pub enum Win { Main, Quick }
+@derive(Copy, Eq) pub enum Msg { Add, Hide, Tick, Menu(i32), Tray { x: i32, y: i32 }, QuickClosed, QuickFocus }
+pub struct State { count: u64 = 0, visible: bool = true, quick: bool = false, ticks: u64 = 0, quick_focused: bool = false, at: ui.app.Point = ui.app.Point { x: 200.0, y: 200.0 } }
+
+fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.text("count", "${if w == .Main { "Main" } else { "Quick view" }}: ${s.count} clicks, ${s.ticks} ticks", ui.StyleId.none())
+        v.button("add", "Add one", .Add)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, token_usage.native.Native, Wake } {
+        let t0 = std.perf.now_ns()
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        let s = State {}
+        let pixels: Vec<u8> = Vec.filled<u8>(32 * 32 * 4, 200)
+        let text: Vec<u8> = Vec.filled<u8>(1024, 0)
+        let started = false
+        while r.next(mut s,
+            { (s: State, mut sh: ui.app.Shell<Win, Msg>) -> () =>
+                sh.window_with(.Main, "Token Usage", ui.app.WindowSpec { kind: .Standard {
+                    initial_size: ui.app.Size.new(1280.0, 860.0)
+                    min: .Some(ui.app.Size.new(420.0, 560.0)), visible: s.visible, close: .Hide } })
+                sh.on_close(.Hide)
+                if s.quick {
+                    sh.window_with(.Quick, "Quick view", ui.app.WindowSpec { kind: .FloatingPanel {
+                        size: ui.app.Size.new(380.0, 420.0), origin: .Some(s.at), focus: .Activating } })
+                    sh.on_change { w => if w.focused { .QuickFocus } else { .QuickClosed } }
+                }
+                sh.every("tick", std.time.millis(1000), .Tick)
+            },
+            { (w: Win, s: State, mut v: ui.View<Msg>) -> () => draw(w, s, mut v) },
+            { (mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) -> () => on(mut s, m, mut c) }) {
+            if !started {
+                started = true
+                std.sys.Stdio.eprintln("first turn after ${(std.perf.now_ns() - t0) / 1000} us")
+                let _ = Wake.window(r.window_handle(.Main))
+                std.sys.Stdio.eprintln("tray ${token_usage.native.Native.tray_open(pixels.view_of(), 32)}, title bar ${token_usage.native.Native.title_bar(0x101418, 0xffffff, 1)}")
+                let _ = token_usage.native.Native.notify("Token Usage", "Claude runs out Friday", "")
+            }
+            let e = token_usage.native.Event {}
+            while token_usage.native.Native.next(mut e, mut text.items.slice_mut(0, 1024)) == 1 {
+                std.sys.Stdio.eprintln("event ${e.kind} ${e.a} ${e.b} ${e.c} ${e.d}")
+                let m: Option<Msg> = match e.kind {
+                    1 => .Some(.Menu(e.a))
+                    2 => .Some(.Tray { x: e.a, y: e.b })
+                    3 => .Some(.Menu(0))
+                    _ => .None
+                }
+                if m is .Some(m) { let _ = r.send(mut s, .Main, m, { (mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) -> () => on(mut s, m, mut c) }) }
+            }
+            if std.sys.Env.var("PROBE_SECONDS") is .Some(_) {
+                if s.ticks == 3 && s.visible { s.visible = false; s.at = ui.app.Point { x: 700.0, y: 200.0 }; s.quick = true }
+                if s.ticks == 6 { s.visible = true; s.quick = false }
+                if s.ticks == 9 { return 0 }
+            }
+        }
+        token_usage.native.Native.tray_close()
+        0
+    }
+}
+
+fn on(mut s: State, m: Msg, mut c: ui.Cmds<Msg>) {
+    match m {
+        .Add => s.count += 1
+        .Hide => s.visible = false
+        .Tick => s.ticks += 1
+        .QuickFocus => s.quick_focused = true
+        .QuickClosed => if s.quick_focused { s.quick = false; s.quick_focused = false }
+        .Tray { x, y } => { s.at = ui.app.Point { x: x.to_f32() - 180.0, y: y.to_f32() - 430.0 }; s.quick = !s.quick }
+        .Menu(0) => s.visible = true
+        .Menu(1) => s.quick = true
+        .Menu(3) => c.quit()
+        .Menu(_) => {}
+    }
+}

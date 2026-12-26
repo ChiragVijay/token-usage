@@ -1,0 +1,57 @@
+/// The C functions in `native/`, and the safe Blood calls the app uses.
+namespace token_usage.native
+
+/// Something that happened outside the window. `kind` is one of the constants below.
+@repr(C) @derive(Copy)
+pub struct Event {
+    pub kind: u32 = 0
+    pub a: i32 = 0
+    pub b: i32 = 0
+    pub c: i32 = 0
+    pub d: i32 = 0
+    pub text_len: u32 = 0
+}
+pub const MENU: u32 = 1
+pub const TRAY_CLICK: u32 = 2
+pub const ALERT_OPENED: u32 = 3
+pub const ALERT_FAILED: u32 = 4
+pub const WORK: u32 = 5
+
+pub extern service Native {
+    fn next(mut out: Event, mut text: [u8]) -> u64 = "tu_next"
+    fn wake() -> u64 = "tu_wake"
+    fn tray_open(rgba: [u8], size: u32) -> u64 = "tu_tray_open"
+    fn tray_show(rgba: [u8], size: u32, tip: [u8]) -> u64 = "tu_tray_show"
+    fn tray_close() = "tu_tray_close"
+    fn light_taskbar() -> u64 = "tu_light_taskbar"
+    fn notify(title: [u8], body: [u8], icon: [u8]) -> u64 = "tu_notify"
+    fn notify_blocked() -> u64 = "tu_notify_blocked"
+    fn title_bar(background: u32, text: u32, dark: u64) -> u64 = "tu_title_bar"
+    fn only_copy(in_tray: u64) -> u64 = "tu_only_copy"
+    fn place(mut rect: [i32]) -> u64 = "tu_place"
+    fn on_screen(x: i32, y: i32, w: i32, h: i32) -> u64 = "tu_on_screen"
+    fn present() -> u64 = "tu_present"
+    fn reg_read(key: [u8], name: [u8], kind: u32, mut out: [u8]) -> i64 = "tu_reg_read"
+    fn reg_write(key: [u8], name: [u8], kind: u32, value: [u8]) -> i64 = "tu_reg_write"
+    fn reg_delete(key: [u8], name: [u8]) -> i64 = "tu_reg_delete"
+    fn folder(which: u32, mut out: [u8]) -> i64 = "tu_folder"
+    fn unwrap(sealed: [u8], mut out: [u8]) -> i64 = "tu_unwrap"
+    fn aes_open(key: [u8], nonce: [u8], sealed: [u8], mut out: [u8]) -> i64 = "tu_aes_open"
+    fn http(request: [u8], path: [u8], mut body: u64) -> i64 = "tu_http"
+    fn blob_len(blob: u64) -> u64 = "tu_blob_len"
+    fn blob_read(blob: u64, mut out: [u8]) -> u64 = "tu_blob_read"
+    fn blob_free(blob: u64) = "tu_blob_free"
+    fn db_open(path: [u8], read_only: u32, busy_ms: u32) -> u64 = "tu_db_open"
+    fn db_close(db: u64) = "tu_db_close"
+    fn db_run(db: u64, sql: [u8]) -> u64 = "tu_db_run"
+    fn db_prepare(db: u64, sql: [u8]) -> u64 = "tu_db_prepare"
+    fn db_finish(statement: u64) = "tu_db_finish"
+    fn db_bind_text(statement: u64, at: u32, text: [u8]) -> u64 = "tu_db_bind_text"
+    fn db_bind_int(statement: u64, at: u32, value: i64) -> u64 = "tu_db_bind_int"
+    fn db_step(statement: u64) -> i64 = "tu_db_step"
+    fn db_kind(statement: u64, column: u32) -> u32 = "tu_db_kind"
+    fn db_int(statement: u64, column: u32) -> i64 = "tu_db_int"
+    fn db_real(statement: u64, column: u32) -> f64 = "tu_db_real"
+    fn db_len(statement: u64, column: u32) -> u64 = "tu_db_len"
+    fn db_bytes(statement: u64, column: u32, mut out: [u8]) -> u64 = "tu_db_bytes"
+}

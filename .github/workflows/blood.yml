@@ -1,0 +1,46 @@
+# Builds and tries the Blood version on Windows. Only runs for pushes to the `blood` branch.
+name: Blood on Windows
+on:
+  push:
+    branches: [blood]
+    paths: ["blood/**", ".github/workflows/blood.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  BLOOD: 0.0.24
+  BLOOD_SHA256: 4ccd1918b849cb54553112a2b00e8241a4e9b2b5f195dd6adef20937a86e1ab2
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD/blood-$env:BLOOD-windows-x86_64.zip" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne $env:BLOOD_SHA256) { throw "The Blood download is not the expected file" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1
+          $exe.DirectoryName | Out-File -Append $env:GITHUB_PATH
+          "C:\Program Files\LLVM\bin" | Out-File -Append $env:GITHUB_PATH
+          & $exe.FullName --version; & "C:\Program Files\LLVM\bin\clang.exe" --version
+      - name: Check, test and build
+        shell: pwsh
+        working-directory: blood
+        run: ./scripts/windows-build.ps1
+      - name: Try it
+        shell: pwsh
+        working-directory: blood
+        run: ./scripts/windows-try.ps1
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: blood-windows
+          path: blood/out
+          retention-days: 5

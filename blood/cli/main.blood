@@ -1,0 +1,2 @@
+namespace token_usage.cli
+pub fn main() {}
