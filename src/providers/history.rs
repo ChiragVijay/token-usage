@@ -56,7 +56,8 @@ pub fn uint(value: &Value) -> u64 {
 fn text<'a>(value: &'a Value, field: &str) -> &'a str {
     value[field].as_str().unwrap_or("")
 }
-fn project(value: &str) -> String {
+/// The folder's own name, so a project reads the same whichever tool was used in it.
+pub(super) fn project(value: &str) -> String {
     value
         .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -140,6 +141,32 @@ pub struct Fork {
     pub at: DateTime<Utc>,
 }
 
+/// Reads a line that is too long to parse to its end, a piece at a time, and says
+/// whether usage is recorded in it. Quotes inside a message are escaped, so what
+/// someone wrote never looks like these.
+fn long_line_has_usage(mut piece: Vec<u8>, reader: &mut impl BufRead) -> Result<bool> {
+    const MARKS: [&[u8]; 3] = [b"\"usage\"", b"\"token_count\"", b"\"token_usage_record\""];
+    let mut found = false;
+    loop {
+        found |= MARKS
+            .iter()
+            .any(|mark| piece.windows(mark.len()).any(|window| window == *mark));
+        if piece.last() == Some(&b'\n') {
+            return Ok(found);
+        }
+        // A mark can lie across two pieces.
+        piece.drain(..piece.len().saturating_sub(32));
+        let kept = piece.len();
+        reader
+            .by_ref()
+            .take(MAX_HISTORY_LINE_BYTES)
+            .read_until(b'\n', &mut piece)?;
+        if piece.len() == kept {
+            return Ok(found);
+        }
+    }
+}
+
 const MAX_HISTORY_LINE_BYTES: u64 = 8 * 1024 * 1024;
 
 pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
@@ -177,10 +204,11 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
             break;
         }
         if line.len() as u64 > MAX_HISTORY_LINE_BYTES {
-            if line.last() != Some(&b'\n') {
-                reader.skip_until(b'\n')?;
+            // A pasted picture makes a line this long and carries no usage, so it
+            // does not make the file incomplete.
+            if long_line_has_usage(line, &mut reader)? {
+                parsed.skipped += 1;
             }
-            parsed.skipped += 1;
             continue;
         }
         let line = match String::from_utf8(line) {
@@ -563,9 +591,31 @@ mod security_tests {
         })).unwrap();
         drop(file);
         let parsed = read_jsonl(&path, Provider::Codex).unwrap();
-        assert_eq!(parsed.skipped, 1);
+        // Nothing in that line looks like usage, so the file was read in full.
+        assert_eq!(parsed.skipped, 0);
         assert_eq!(parsed.records.len(), 1);
         assert_eq!(parsed.records[0].tokens.total(), 3);
+    }
+
+    #[test]
+    fn a_long_line_counts_as_missing_only_when_it_holds_usage() {
+        let picture = "x".repeat(MAX_HISTORY_LINE_BYTES as usize * 2);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        for (line, skipped) in [
+            (
+                serde_json::json!({"type":"user","message":{"content":[picture, "\"usage\":{}"]}}),
+                0,
+            ),
+            (
+                serde_json::json!({"type":"assistant","message":{"content":picture,"usage":{"input_tokens":1}}}),
+                1,
+            ),
+        ] {
+            std::fs::write(&path, format!("{line}\n")).unwrap();
+            let parsed = read_jsonl(&path, Provider::Claude).unwrap();
+            assert_eq!(parsed.skipped, skipped);
+        }
     }
 
     fn write_rollout(path: &std::path::Path, lines: &[&str]) {

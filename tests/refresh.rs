@@ -120,3 +120,34 @@ fn a_damaged_cache_is_replaced_instead_of_failing_every_refresh() {
     fs::write(&database, bytes).unwrap();
     assert_eq!(refresh(home.path(), false)["tokens"]["input"], 100);
 }
+
+#[test]
+fn a_pasted_picture_does_not_leave_a_chatgpt_session_counted_twice() {
+    let home = TempDir::new().unwrap();
+    let session = home.path().join("codex/sessions/one.jsonl");
+    fs::create_dir_all(session.parent().unwrap()).unwrap();
+    let at = Utc::now().to_rfc3339();
+    let usage = json!({"input_tokens":100,"output_tokens":20,"total_tokens":120});
+    let mut lines = vec![
+        json!({"timestamp":at,"type":"session_meta","payload":{"id":"one","cwd":"/work/atlas"}}),
+        json!({"timestamp":at,"type":"response_item","payload":{"content":"x".repeat(9_000_000)}}),
+        json!({"timestamp":at,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":usage}}}),
+    ];
+    // The same response is then logged again in Codex's other form.
+    for next in [
+        None,
+        Some(
+            json!({"timestamp":at,"type":"token_usage_record","payload":{"response_id":"resp_1","usage":usage}}),
+        ),
+    ] {
+        lines.extend(next);
+        let text = lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        fs::write(&session, text).unwrap();
+        let report = refresh(home.path(), false);
+        assert_eq!(report["tokens"]["input"], 100);
+        assert_eq!(report["notices"], json!([]));
+    }
+}
