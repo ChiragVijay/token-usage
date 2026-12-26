@@ -327,12 +327,24 @@ pub fn version(text: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// A stand-in for a provider's tool.
+///
+/// A shell writes it, not this process. Tests run side by side, and one that
+/// starts a tool hands its child every file open here at that moment. A script
+/// still open for writing then could not be run ("Text file busy").
 #[cfg(all(test, unix))]
 pub fn script(folder: &Path, name: &str, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = folder.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let written = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf '%s' \"$2\" > \"$1\" && chmod 755 \"$1\"",
+            "sh",
+        ])
+        .arg(&path)
+        .arg(format!("#!/bin/sh\n{body}\n"))
+        .status()
+        .unwrap();
+    assert!(written.success());
     path
 }
 
