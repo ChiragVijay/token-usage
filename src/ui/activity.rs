@@ -32,7 +32,11 @@ impl Dashboard {
             .any(|record| matches!(analytics::record_cost(record), Some((_, true))));
         let columns = activity_column_widths(content_width);
         let narrow = content_width < 650.;
-        let count = if matched == 0 {
+        // How many there are is a figure too.
+        let hidden = self.config.privacy;
+        let count = if hidden {
+            format!("{} events", analytics::hidden_value())
+        } else if matched == 0 {
             if total == 0 {
                 "0 events".to_string()
             } else {
@@ -142,7 +146,12 @@ impl Dashboard {
                         self.table_footer(Table::Activity, count, estimates, cx)
                             .child(div().flex_1())
                             .when(page_count > 1, |row| {
-                                row.child(self.activity_pager(page, page_count, narrow, cx))
+                                row.child(self.activity_pager(
+                                    page,
+                                    page_count,
+                                    narrow || hidden,
+                                    cx,
+                                ))
                             }),
                     ),
             )

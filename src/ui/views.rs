@@ -14,8 +14,13 @@ pub(super) const COLUMN_GAP: f32 = SPACE_S;
 /// Panel border on each side. Header and body both sit inside it.
 pub(super) const TABLE_BORDER: f32 = 1.;
 
+/// Below this the filters and the export button need a line each.
+const FILTER_WRAP: f32 = 490.;
+
 pub(super) fn filters_height(content_width: f32) -> f32 {
-    if content_width < 650. {
+    if content_width < FILTER_WRAP {
+        CONTROL_HEIGHT * 3. + SPACE_XS * 2.
+    } else if content_width < 650. {
         CONTROL_HEIGHT * 2. + SPACE_XS
     } else {
         CONTROL_HEIGHT
@@ -275,6 +280,16 @@ impl Dashboard {
                     .child(controls)
                     .children(extras),
             )
+        } else if width < FILTER_WRAP {
+            body.child(div().flex().child(search))
+                .child(controls)
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .gap(px(SPACE_XS))
+                        .children(extras),
+                )
         } else {
             body.child(div().flex().child(search))
                 .child(controls.child(div().flex_1()).children(extras))
