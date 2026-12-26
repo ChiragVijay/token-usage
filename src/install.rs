@@ -24,9 +24,9 @@ pub(crate) enum Action {
     Run,
     /// Copy this executable into place, create the shortcut, then start it.
     Install,
-    /// The installed executable is the same program. Start it.
+    /// The installed executable is the same program or a newer one. Start it.
     StartInstalled,
-    /// The installed executable is running and differs. Replace it after exit.
+    /// The installed executable is running and older. Close it and replace it.
     ReplaceAfterExit { process_id: u32 },
 }
 
@@ -45,11 +45,13 @@ pub(crate) fn start_menu_shortcut(roaming_app_data: &Path) -> PathBuf {
 
 /// `running_pid` is the installed executable's process, when one is running.
 /// `destination_locked` means that file cannot be replaced in place.
+/// `installed_is_newer` keeps an old download from undoing an update.
 pub(crate) fn decide(
     current: &Path,
     installed: &Path,
     running_pid: Option<u32>,
     destination_locked: bool,
+    installed_is_newer: bool,
 ) -> Action {
     if same_location(current, installed) {
         return Action::Run;
@@ -57,7 +59,7 @@ pub(crate) fn decide(
     if !installed.is_file() {
         return Action::Install;
     }
-    if same_contents(current, installed) {
+    if installed_is_newer || same_contents(current, installed) {
         return Action::StartInstalled;
     }
     if let Some(process_id) = running_pid {
@@ -67,6 +69,19 @@ pub(crate) fn decide(
         return Action::Run;
     }
     Action::Install
+}
+
+type Version = (u64, u64, u64);
+
+/// Windows packs a version into two numbers, two parts in each.
+#[cfg(any(test, windows))]
+fn version_from(high: u32, low: u32) -> Version {
+    let part = |number: u32| u64::from(number & 0xffff);
+    (part(high >> 16), part(high), part(low >> 16))
+}
+/// A copy whose version cannot be read is replaced, as before.
+fn is_newer(installed: Option<Version>, this: Option<Version>) -> bool {
+    matches!((installed, this), (Some(installed), Some(this)) if installed > this)
 }
 
 pub(crate) fn same_location(left: &Path, right: &Path) -> bool {
@@ -178,7 +193,18 @@ pub fn install_and_handoff() {
     };
     let destination_locked =
         check_running && (running_pid.is_some() || sharing_violation(&installed));
-    match decide(&current, &installed, running_pid, destination_locked) {
+    let installed_is_newer = check_running
+        && is_newer(
+            file_version(&installed),
+            crate::update::parse_version(crate::update::current_version()),
+        );
+    match decide(
+        &current,
+        &installed,
+        running_pid,
+        destination_locked,
+        installed_is_newer,
+    ) {
         Action::Run => {
             if same_location(&current, &installed)
                 && let Some(folder) = installed.parent()
@@ -209,9 +235,62 @@ pub fn install_and_handoff() {
         }
         Action::ReplaceAfterExit { process_id } => {
             if schedule_replace(process_id, &current, &installed) {
+                // It would otherwise stay in the tray, and running the new
+                // version would seem to do nothing until it is quit there.
+                stop(process_id);
                 std::process::exit(0);
             }
         }
+    }
+}
+
+/// Ends the running copy. What it saves is replaced in one step, so nothing is
+/// left half written. If it cannot be ended, the helper waits until it is quit.
+#[cfg(windows)]
+fn stop(process_id: u32) {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
+    };
+    // SAFETY: the handle is checked, used here only and closed again.
+    unsafe {
+        let process = OpenProcess(PROCESS_TERMINATE, 0, process_id);
+        if !process.is_null() {
+            TerminateProcess(process, 0);
+            CloseHandle(process);
+        }
+    }
+}
+
+/// The version in a program's own details, as the build script writes it.
+#[cfg(windows)]
+fn file_version(exe: &Path) -> Option<Version> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
+    };
+    let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: the path ends in a zero, `data` has the size that was asked for,
+    // and `info` points into it while it is read.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(path.as_ptr(), std::ptr::null_mut());
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0_u8; size as usize];
+        if GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let mut info = std::ptr::null_mut();
+        let mut length = 0;
+        let root = [b'\\' as u16, 0];
+        if VerQueryValueW(data.as_ptr().cast(), root.as_ptr(), &mut info, &mut length) == 0
+            || (length as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>()
+        {
+            return None;
+        }
+        let info = info.cast::<VS_FIXEDFILEINFO>().read_unaligned();
+        Some(version_from(info.dwFileVersionMS, info.dwFileVersionLS))
     }
 }
 
@@ -342,6 +421,28 @@ mod tests {
     }
 
     #[test]
+    fn an_old_download_does_not_undo_an_update() {
+        let root = tempfile::tempdir().unwrap();
+        let download = root.path().join("token-usage-1.0.0.exe");
+        let installed = install_exe(root.path());
+        fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        fs::write(&download, b"1.0.0").unwrap();
+        fs::write(&installed, b"1.1.0").unwrap();
+        for running in [None, Some(7)] {
+            assert_eq!(
+                decide(&download, &installed, running, running.is_some(), true),
+                Action::StartInstalled
+            );
+        }
+        // How Windows stores 1.10.2.
+        assert_eq!(version_from(0x0001_000a, 0x0002_0000), (1, 10, 2));
+        assert!(is_newer(Some((1, 10, 0)), Some((1, 9, 0))));
+        assert!(!is_newer(Some((0, 4, 0)), Some((1, 0, 0))));
+        assert!(!is_newer(Some((1, 0, 0)), Some((1, 0, 0))));
+        assert!(!is_newer(None, Some((1, 0, 0))));
+    }
+
+    #[test]
     fn handoff_logic_does_not_write_a_start_menu_shortcut() {
         let root = tempfile::tempdir().unwrap();
         let current = root.path().join("Downloads").join("token-usage.exe");
@@ -350,12 +451,15 @@ mod tests {
         let installed = install_exe(&root.path().join("Local"));
         let shortcut = start_menu_shortcut(&root.path().join("Roaming"));
 
-        assert_eq!(decide(&current, &installed, None, false), Action::Install);
+        assert_eq!(
+            decide(&current, &installed, None, false, false),
+            Action::Install
+        );
         copy_into_place(&current, &installed).unwrap();
         assert_eq!(fs::read(&installed).unwrap(), b"version-two");
 
         assert_eq!(
-            decide(&current, &installed, Some(7), true),
+            decide(&current, &installed, Some(7), true, false),
             Action::StartInstalled
         );
         fs::write(&current, b"version-two-plus").unwrap();
@@ -363,20 +467,26 @@ mod tests {
         fs::write(&current, b"version-xxx").unwrap();
         assert!(!same_contents(&current, &installed));
         assert_eq!(
-            decide(&current, &installed, Some(7), true),
+            decide(&current, &installed, Some(7), true, false),
             Action::ReplaceAfterExit { process_id: 7 }
         );
         let stage = stage_replacement(&current, &installed).unwrap();
         assert_eq!(stage.file_name().unwrap(), "token-usage.update.exe");
         assert_eq!(fs::read(&stage).unwrap(), b"version-xxx");
         assert_eq!(fs::read(&installed).unwrap(), b"version-two");
-        assert_eq!(decide(&current, &installed, None, true), Action::Run);
+        assert_eq!(decide(&current, &installed, None, true, false), Action::Run);
         assert_eq!(fs::read(&installed).unwrap(), b"version-two");
 
-        assert_eq!(decide(&current, &installed, None, false), Action::Install);
+        assert_eq!(
+            decide(&current, &installed, None, false, false),
+            Action::Install
+        );
         copy_into_place(&current, &installed).unwrap();
         assert_eq!(fs::read(&installed).unwrap(), b"version-xxx");
-        assert_eq!(decide(&installed, &installed, Some(7), true), Action::Run);
+        assert_eq!(
+            decide(&installed, &installed, Some(7), true, false),
+            Action::Run
+        );
         let mut big = vec![1_u8; 70_000];
         fs::write(&current, &big).unwrap();
         big[69_999] = 2;
@@ -389,7 +499,7 @@ mod tests {
         let extended = Path::new(r"\\?\C:\Users\Ada\AppData\Local\Token Usage\token-usage.exe");
         let install = Path::new(r"C:\Users\Ada\AppData\Local\Token Usage\token-usage.exe");
         assert!(same_location(extended, install));
-        assert_eq!(decide(extended, install, Some(7), true), Action::Run);
+        assert_eq!(decide(extended, install, Some(7), true, false), Action::Run);
         assert!(!shortcut.exists());
         assert!(!shortcut.parent().unwrap().exists());
     }
