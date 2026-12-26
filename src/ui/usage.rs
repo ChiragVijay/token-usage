@@ -1022,13 +1022,7 @@ impl Dashboard {
             }
         );
         if cost {
-            note.push_str(
-                match (totals.reported_rows > 0, totals.estimated_rows > 0) {
-                    (_, false) => " Reported by your tools, not your bill.",
-                    (false, true) => " Estimated at API rates, not your bill.",
-                    (true, true) => " Partly estimated at API rates, not your bill.",
-                },
-            );
+            note.push_str(&cost_words(totals, |tokens| self.number(tokens)));
         }
         (title, note)
     }
@@ -1054,6 +1048,13 @@ impl Dashboard {
                 div()
                     .px(px(ROW_PAD + 2.))
                     .child(self.columns_chart(&analysis, cost, width, cx)),
+            )
+            // Why these figures may be missing something.
+            .children(
+                self.data()
+                    .notices
+                    .iter()
+                    .map(|notice| small(notice.clone(), self.theme()).px(px(ROW_PAD + 2.))),
             )
             .child(
                 div()
@@ -1922,6 +1923,23 @@ impl Dashboard {
     }
 }
 
+/// Where a cost comes from, and how much usage it says nothing about.
+fn cost_words(totals: &Totals, number: impl Fn(u64) -> String) -> String {
+    let source = match (totals.reported_rows > 0, totals.estimated_rows > 0) {
+        _ if totals.events == 0 => return String::new(),
+        (false, false) => return " No price is known for this usage.".into(),
+        (_, false) => " Reported by your tools, not your bill.",
+        (false, true) => " Estimated at API rates, not your bill.",
+        (true, true) => " Partly estimated at API rates, not your bill.",
+    };
+    match totals.unpriced_tokens() {
+        0 => source.into(),
+        tokens => format!(
+            "{source} Leaves out {} tokens without a known price.",
+            number(tokens)
+        ),
+    }
+}
 fn theme_muted(view: &Dashboard) -> u32 {
     view.theme().muted
 }
@@ -2020,8 +2038,35 @@ pub(super) fn meter(fraction: f32, fill: u32, track: u32, height: f32) -> Div {
 #[cfg(test)]
 mod tests {
     // Not a glob: the UI prelude brings in gpui's own `test` attribute.
-    use super::{Columns, RANGES, range_label, range_words};
-    use token_usage::analytics::Period;
+    use super::{Columns, RANGES, cost_words, range_label, range_words};
+    use token_usage::analytics::{Period, Totals, compact};
+
+    #[test]
+    fn a_cost_says_what_it_leaves_out() {
+        let mut totals = Totals {
+            events: 3,
+            estimated_rows: 2,
+            estimated: 4.,
+            priced_tokens: 1_000,
+            ..Default::default()
+        };
+        totals.tokens.input = 1_000;
+        assert_eq!(
+            cost_words(&totals, compact),
+            " Estimated at API rates, not your bill."
+        );
+        totals.tokens.input = 2_001_000;
+        assert_eq!(
+            cost_words(&totals, compact),
+            " Estimated at API rates, not your bill. Leaves out 2.00M tokens without a known price."
+        );
+        totals.estimated_rows = 0;
+        assert_eq!(
+            cost_words(&totals, compact),
+            " No price is known for this usage."
+        );
+        assert_eq!(cost_words(&Totals::default(), compact), "");
+    }
 
     #[test]
     fn ranges_are_today_through_ninety_days() {

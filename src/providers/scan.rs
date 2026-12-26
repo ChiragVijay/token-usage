@@ -325,9 +325,13 @@ pub(super) fn scan_local(
     }
     if scan.errors > 0 {
         scan.notices.push(format!(
-            "{}: {} unreadable files or incomplete rows. Refresh to retry.",
-            provider.name(),
-            scan.errors
+            "{}: {} of its history could not be read, so its usage may read too low. Refresh to retry.",
+            provider.account_name(),
+            if scan.errors == 1 {
+                "1 file or line".to_owned()
+            } else {
+                format!("{} files or lines", scan.errors)
+            }
         ));
     }
     scan
