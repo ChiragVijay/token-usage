@@ -192,8 +192,12 @@ impl Reading {
         &self.config
     }
 
-    pub fn into_config(self) -> Config {
-        self.config
+    /// Puts the reading set into `config` and leaves its other settings alone:
+    /// they may have changed while this one was at work.
+    pub fn store(self, config: &mut Config) {
+        config.enabled = self.config.enabled;
+        config.custom_homes = self.config.custom_homes;
+        config.cursor_imports = self.config.cursor_imports;
     }
 
     /// The on/off bit and the one hint each account would keep. Does not touch disk.
@@ -213,7 +217,7 @@ impl Connections for Reading {
     }
 
     fn choose(&mut self, snapshot: &Snapshot, choices: Choices) -> Result<View, Reject> {
-        validate(&choices)?;
+        validate(&choices, &self.draft())?;
         apply(&mut self.config, &choices);
         Ok(self.open(snapshot))
     }
@@ -429,11 +433,17 @@ fn plan_name(plan: &str) -> String {
         .join(" ")
 }
 
-fn validate(choices: &Choices) -> Result<(), Reject> {
+/// Only a new export is read. One that was moved since it was chosen must not
+/// keep the other tools from being changed.
+fn validate(choices: &Choices, saved: &Choices) -> Result<(), Reject> {
     for provider in Provider::ALL {
-        let Some(Hint::Export(path)) = &choices.get(provider).hint else {
+        let hint = &choices.get(provider).hint;
+        let Some(Hint::Export(path)) = hint else {
             continue;
         };
+        if *hint == saved.get(provider).hint {
+            continue;
+        }
         if provider != Provider::Cursor {
             return Err(Reject {
                 message: "A usage export is only for Cursor".into(),
@@ -596,6 +606,35 @@ mod tests {
                 assert!(!forbidden(found), "{found}");
             }
         }
+    }
+
+    #[test]
+    fn a_moved_export_does_not_block_the_other_tools() {
+        let mut app = reading(Config {
+            cursor_imports: vec![PathBuf::from("moved-away.csv")],
+            ..Default::default()
+        });
+        let mut choices = app.draft();
+        choices.opencode.on = false;
+        let view = app.choose(&Snapshot::default(), choices.clone()).unwrap();
+        assert!(!view.opencode.on);
+        // One that is chosen now still has to be readable.
+        choices.cursor.hint = Some(Hint::Export("another.csv".into()));
+        assert!(app.choose(&Snapshot::default(), choices).is_err());
+    }
+
+    #[test]
+    fn storing_the_reading_set_keeps_settings_changed_meanwhile() {
+        let mut live = Config::default();
+        let mut app = reading(live.clone());
+        let mut choices = app.draft();
+        choices.kiro.on = false;
+        app.choose(&Snapshot::default(), choices).unwrap();
+        live.privacy = true;
+        live.alerts = true;
+        app.store(&mut live);
+        assert!(live.privacy && live.alerts);
+        assert!(!live.enabled[Provider::Kiro.index()]);
     }
 
     #[test]

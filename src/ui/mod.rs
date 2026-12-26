@@ -618,7 +618,7 @@ impl Dashboard {
                         let mut reading = token_usage::connections::Reading::new(config);
                         reading
                             .choose(&snapshot, choices)
-                            .map(|painted| (reading.into_config(), painted))
+                            .map(|painted| (reading, painted))
                     }));
                     match outcome {
                         Ok(result) => result,
@@ -631,8 +631,8 @@ impl Dashboard {
             let _ = view.update(cx, |view, cx| {
                 view.connection_busy = false;
                 match result {
-                    Ok((config, painted)) => {
-                        view.config = config;
+                    Ok((reading, painted)) => {
+                        reading.store(&mut view.config);
                         if view.connection_pending.is_none() {
                             view.connections_view = Some(painted);
                         }
