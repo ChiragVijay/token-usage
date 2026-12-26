@@ -2,7 +2,7 @@
 use rusqlite::Connection;
 use serde_json::json;
 use tempfile::TempDir;
-use token_usage::providers::{antigravity, kiro, live, opencode};
+use token_usage::providers::{antigravity, history, kiro, live, opencode};
 
 #[test]
 fn claude_weekly_caps_for_one_model_are_shown_once() {
@@ -154,4 +154,17 @@ fn kiros_own_report_reads_as_credits() {
     // Some versions leave the numbers out, and a model's answer has none.
     assert!(kiro::report("Plan: KIRO POWER | 1 usage breakdowns", now).is_none());
     assert!(kiro::report("I can't look up your usage from here.", now).is_none());
+}
+
+#[test]
+fn an_opencode_month_is_as_long_as_its_calendar_month() {
+    use token_usage::runway::{Forecast, forecast};
+    let at = |text: &str| history::date(text).unwrap();
+    // Four days into a 31-day billing month, 12% used: 93% by its end.
+    let now = at("2026-12-16T09:00:00Z");
+    let window = |percent: u64| json!({"percent":percent,"resetsAt":"2027-01-12T09:00:00Z"});
+    let body = json!({"usage":{"rolling":window(0),"weekly":window(0),"monthly":window(12)}});
+    let limits = opencode::limits(&body, now).unwrap();
+    assert_eq!(limits[2].duration_minutes, Some(31 * 24 * 60));
+    assert_eq!(forecast(&limits[2], now), Forecast::Lasts);
 }
