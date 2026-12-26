@@ -28,7 +28,7 @@ use std::{
         Arc,
         mpsc::{self, Receiver, Sender},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use table::{Column, CostFilter, Sort, Table};
 use theme::*;
@@ -183,7 +183,8 @@ pub struct Dashboard {
     last_minute: Instant,
     receiver: Receiver<RefreshMsg>,
     sender: Inbox,
-    last_refresh: Instant,
+    /// By the timer and by the clock: the timer can stand still during sleep.
+    last_refresh: (Instant, SystemTime),
     focus: FocusHandle,
     toast: Option<(String, Instant)>,
     told: token_usage::alerts::Told,
@@ -361,7 +362,7 @@ impl Dashboard {
             last_minute: Instant::now(),
             receiver,
             sender,
-            last_refresh: Instant::now(),
+            last_refresh: (Instant::now(), SystemTime::now()),
             focus,
             toast: error.map(|error| (error, Instant::now())),
             told: token_usage::alerts::Told::load(),
@@ -502,7 +503,7 @@ impl Dashboard {
         }
         self.refreshing = true;
         self.pending_refresh = false;
-        self.last_refresh = Instant::now();
+        self.last_refresh = (Instant::now(), SystemTime::now());
         let config = self.config.clone();
         let previous = self.live.clone();
         let sender = self.sender.clone();
@@ -750,7 +751,11 @@ impl Dashboard {
         }
         if !self.refreshing
             && !self.loading
-            && self.last_refresh.elapsed() >= Duration::from_secs(self.config.refresh_seconds)
+            && refresh_due(
+                self.last_refresh.0.elapsed(),
+                self.last_refresh.1.elapsed().unwrap_or_default(),
+                Duration::from_secs(self.config.refresh_seconds),
+            )
         {
             self.refresh(cx);
         }
@@ -1476,6 +1481,11 @@ impl Render for Dashboard {
         root
     }
 }
+/// Whether the next check is due, by the timer or by the clock. A computer that
+/// slept through it wakes with a clock that is ahead. One set back stays at zero.
+fn refresh_due(timer: Duration, clock: Duration, every: Duration) -> bool {
+    timer >= every || clock >= every
+}
 fn startup_state() -> token_usage::startup::State {
     let state = token_usage::startup::state();
     #[cfg(target_os = "macos")]
@@ -1499,5 +1509,17 @@ pub fn assets() -> Assets {
 pub fn load_fonts(cx: &App) {
     if let Err(error) = cx.text_system().add_fonts(theme::fonts()) {
         eprintln!("The app font could not be loaded: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, refresh_due};
+    #[test]
+    fn a_check_missed_in_sleep_follows_on_waking() {
+        let (second, every) = (Duration::from_secs(1), Duration::from_secs(1800));
+        assert!(!refresh_due(second, second, every));
+        assert!(refresh_due(every, Duration::ZERO, every));
+        assert!(refresh_due(second, 16 * every, every));
     }
 }
