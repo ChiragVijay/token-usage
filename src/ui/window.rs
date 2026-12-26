@@ -74,6 +74,57 @@ pub fn configure_tray_app() {
     }
 }
 
+/// The same for Linux, where a start with the computer leaves the app in the tray
+/// and its menu entry would open a second one, with its own icon and alerts.
+///
+/// The running app holds a lock on a file in the data folder and listens beside
+/// it. The system drops the lock when the app ends, however it ends.
+#[cfg(target_os = "linux")]
+pub fn claim_single_instance(in_tray: bool) -> bool {
+    let Ok(folder) = token_usage::config::data_dir() else {
+        return true;
+    };
+    claim_in(&folder, in_tray)
+}
+#[cfg(target_os = "linux")]
+static CALLS: std::sync::Mutex<Option<std::os::unix::net::UnixListener>> =
+    std::sync::Mutex::new(None);
+#[cfg(target_os = "linux")]
+fn claim_in(folder: &std::path::Path, in_tray: bool) -> bool {
+    use std::{fs, os::unix::net};
+    let door = folder.join("instance.sock");
+    let lock =
+        fs::create_dir_all(folder).and_then(|()| fs::File::create(folder.join("instance.lock")));
+    let Ok(lock) = lock else {
+        // Opening the window is safer than exiting when there can be no lock.
+        return true;
+    };
+    match lock.try_lock() {
+        Ok(()) => {
+            // Held until this process ends.
+            std::mem::forget(lock);
+            let _ = fs::remove_file(&door);
+            *CALLS.lock().unwrap_or_else(|poison| poison.into_inner()) =
+                net::UnixListener::bind(&door).ok();
+            true
+        }
+        Err(fs::TryLockError::Error(_)) => true,
+        // Without an answer the running app cannot be shown, so this one opens.
+        Err(fs::TryLockError::WouldBlock) => !in_tray && net::UnixStream::connect(&door).is_err(),
+    }
+}
+/// Calls `show` each time the app is started again.
+#[cfg(target_os = "linux")]
+pub fn on_second_start(show: impl Fn() + Send + 'static) {
+    let calls = CALLS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take();
+    if let Some(calls) = calls {
+        std::thread::spawn(move || calls.incoming().flatten().for_each(|_| show()));
+    }
+}
+
 /// Hide the native window without minimizing it or destroying the dashboard.
 pub fn hide(window: &Window, cx: &App) {
     #[cfg(target_os = "windows")]
@@ -412,6 +463,22 @@ mod tests {
 
     fn area(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_second_start_on_linux_calls_the_first() {
+        use super::{claim_in, on_second_start};
+        let folder = tempfile::tempdir().unwrap();
+        assert!(claim_in(folder.path(), false));
+        let (shown, calls) = std::sync::mpsc::channel();
+        on_second_start(move || shown.send(()).unwrap());
+        // With the computer: nobody asked for the window.
+        assert!(!claim_in(folder.path(), true));
+        assert!(calls.try_recv().is_err());
+        assert!(!claim_in(folder.path(), false));
+        let wait = std::time::Duration::from_secs(5);
+        assert!(calls.recv_timeout(wait).is_ok());
     }
 
     #[test]

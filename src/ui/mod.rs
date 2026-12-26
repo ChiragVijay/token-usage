@@ -16,7 +16,7 @@ mod usage;
 mod views;
 mod window;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) use window::claim_single_instance;
 pub(crate) use window::{WINDOW_TITLE, opening_place};
 
@@ -123,6 +123,9 @@ enum RefreshMsg {
     UpdateInstalled(Result<token_usage::update::Install, String>),
     Menu(tray_icon::menu::MenuEvent),
     Tray(tray_icon::TrayIconEvent),
+    /// The app was started again.
+    #[cfg(target_os = "linux")]
+    Show,
     /// A notification was clicked.
     AlertOpened,
     AlertFailed(String),
@@ -255,6 +258,11 @@ impl Dashboard {
             tray_icon::TrayIconEvent::set_event_handler(Some(move |event| {
                 inbox.send(RefreshMsg::Tray(event));
             }));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let inbox = sender.clone();
+            window::on_second_start(move || inbox.send(RefreshMsg::Show));
         }
         let (config, error) = match Config::load() {
             Ok(config) => (config, None),
@@ -884,6 +892,8 @@ impl Dashboard {
                     }
                 }
                 RefreshMsg::Tray(event) => self.tray_event(event, window, cx),
+                #[cfg(target_os = "linux")]
+                RefreshMsg::Show => self.show_window(window, cx),
                 RefreshMsg::AlertOpened => {
                     self.perform(UiAction::Mode(Mode::Limits), window, cx);
                     self.show_window(window, cx);

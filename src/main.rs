@@ -9,7 +9,7 @@ fn main() {
     #[cfg(windows)]
     token_usage::install::install_and_handoff();
     let in_tray = token_usage::startup::in_tray();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if !ui::claim_single_instance(in_tray) {
         std::process::exit(0);
     }
