@@ -31,15 +31,15 @@ Sign in through your provider’s app or CLI, then open Token Usage. It finds th
 - Search activity, filter results, and export CSV.
 - Switch between light and dark themes, hide figures with display privacy, or check usage from the tray.
 - Get a notification when a tool is set to run out before it resets, and when that limit has reset.
-- Open the app at startup, in the tray. This is off until you turn it on in **Settings**.
+- Open the app at startup, in the tray. Both this and notifications are off until you turn them on in **Settings**.
 
 Provider data varies. Kiro reports credits separately from tokens and dollars.
 
 ### Alerts
 
-Alerts are on unless you turn them off in **Settings**. They work while the app is running, with or without its window. You hear once per limit period when a tool's weekly or monthly limit is set to run out early, the same case that puts a dot on the tray icon. After that, you hear when the limit has reset. Five-hour limits and close calls stay quiet. With display privacy on, a notification does not name the tool.
+Alerts are off until you turn them on in **Settings**. They work while the app is running, with or without its window. You hear once per limit period when a tool's weekly or monthly limit is set to run out early, the same case that puts a dot on the tray icon. After that, you hear when the limit has reset. Five-hour limits and close calls stay quiet. With display privacy on, a notification does not name the tool.
 
-macOS asks for permission the first time. On Linux, your desktop needs a notification service.
+macOS asks for permission when you turn them on. On Linux, your desktop needs a notification service.
 
 ### How limits are read
 

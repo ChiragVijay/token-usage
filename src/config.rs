@@ -36,7 +36,7 @@ impl Default for Config {
             dark: false,
             privacy: false,
             refresh_seconds: DEFAULT_REFRESH_SECONDS,
-            alerts: true,
+            alerts: false,
             update_delayed: None,
             custom_homes: Default::default(),
             cursor_imports: vec![],
@@ -160,11 +160,12 @@ impl Placement {
 mod placement_tests {
     use super::{Config, Placement};
     #[test]
-    fn settings_from_before_alerts_have_them_on() {
+    fn alerts_are_off_until_turned_on() {
+        assert!(!Config::default().alerts);
         let old: Config = serde_json::from_str(r#"{"online":true,"privacy":true}"#).unwrap();
-        assert!(old.alerts);
-        let off: Config = serde_json::from_str(r#"{"alerts":false}"#).unwrap();
-        assert!(!off.alerts);
+        assert!(!old.alerts);
+        let on: Config = serde_json::from_str(r#"{"alerts":true}"#).unwrap();
+        assert!(on.alerts);
     }
     #[test]
     fn placements_outside_reason_are_ignored() {

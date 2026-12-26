@@ -1031,10 +1031,12 @@ impl Dashboard {
     /// Asks the operating system for the state of the switches it owns.
     fn read_system(&self) {
         let sender = self.sender.clone();
+        // With alerts off, the system is not asked about notifications at all.
+        let alerts = self.config.alerts;
         std::thread::spawn(move || {
             sender.send(RefreshMsg::System(SystemState {
                 startup: startup_state(),
-                alerts_blocked: notify::blocked(),
+                alerts_blocked: alerts && notify::blocked(),
             }));
         });
     }
@@ -1177,6 +1179,7 @@ impl Dashboard {
                 if self.config.alerts && !self.check_alerts() {
                     self.notify(outlook::alerts_are_on());
                 }
+                self.read_system();
             }
             UiAction::Startup => {
                 use token_usage::startup::{self, State};
