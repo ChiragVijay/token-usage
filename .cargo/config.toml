@@ -1,0 +1,4 @@
+# The Windows download is a single exe, so it carries the Visual C++ runtime.
+# Without this it only starts on a PC where another program installed that.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

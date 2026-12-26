@@ -101,6 +101,12 @@ jobs:
         run: test "$(python scripts/bump-version.py "$BUMP" | tr -d '\r')" = "$VERSION"
       - name: Build
         run: cargo build --release --locked --bin token-usage
+      - name: Check that it starts without the Visual C++ runtime
+        run: |
+          if grep -aqi 'vcruntime140' target/release/token-usage.exe; then
+            echo "::error::The program needs VCRUNTIME140.dll, which a new PC does not have."
+            exit 1
+          fi
       - name: Name the download
         run: cp target/release/token-usage.exe "token-usage-${VERSION}.exe"
       - uses: actions/upload-artifact@v7
