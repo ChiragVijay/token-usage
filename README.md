@@ -20,6 +20,8 @@ Supports **ChatGPT / Codex, Claude Code, Cursor, Kiro, Antigravity, and OpenCode
 
 Mac builds are not notarized. If macOS blocks the download or app, open **System Settings → Privacy & Security → Open Anyway**, then confirm. Only do this for a download you trust. Intel Mac downloads are not available.
 
+To remove the app, turn off **Settings → Open at startup** if you use it, quit from the tray, then delete the program. On Windows it is in `%LOCALAPPDATA%\Token Usage`.
+
 ## Connect your tools
 
 Sign in through your provider’s app or CLI, then open Token Usage. It finds the tools you use and their local history. Use **Settings** to add folders or import a Cursor CSV.
@@ -28,8 +30,16 @@ Sign in through your provider’s app or CLI, then open Token Usage. It finds th
 - Switch the same view to cost or tokens, by tool, model, project, and day.
 - Search activity, filter results, and export CSV.
 - Switch between light and dark themes, hide figures with display privacy, or check usage from the tray.
+- Get a notification when a tool is set to run out before it resets, and when that limit has reset.
+- Open the app at startup, in the tray. This is off until you turn it on in **Settings**.
 
 Provider data varies. Kiro reports credits separately from tokens and dollars.
+
+### Alerts
+
+Alerts are on unless you turn them off in **Settings**. They work while the app is running, with or without its window. You hear once per limit period when a tool's weekly or monthly limit is set to run out early, the same case that puts a dot on the tray icon. After that, you hear when the limit has reset. Five-hour limits and close calls stay quiet. With display privacy on, a notification does not name the tool.
+
+macOS asks for permission the first time. On Linux, your desktop needs a notification service.
 
 ### How limits are read
 

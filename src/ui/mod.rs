@@ -4,6 +4,7 @@ mod columns;
 mod controls;
 mod derived;
 mod layout;
+mod notify;
 mod outlook;
 mod pocket;
 mod settings;
@@ -70,6 +71,9 @@ enum UiAction {
     Export,
     Privacy,
     Online,
+    Alerts,
+    /// Opens the app when the person signs in to the computer.
+    Startup,
     Dark,
     SetDark(bool),
     Compact,
@@ -119,6 +123,17 @@ enum RefreshMsg {
     UpdateInstalled(Result<token_usage::update::Install, String>),
     Menu(tray_icon::menu::MenuEvent),
     Tray(tray_icon::TrayIconEvent),
+    /// A notification was clicked.
+    AlertOpened,
+    AlertFailed(String),
+    System(SystemState),
+}
+
+/// What the operating system says about the app, read when Settings needs it.
+#[derive(Clone, Copy, PartialEq)]
+struct SystemState {
+    startup: token_usage::startup::State,
+    alerts_blocked: bool,
 }
 
 pub struct Dashboard {
@@ -171,6 +186,14 @@ pub struct Dashboard {
     last_refresh: Instant,
     focus: FocusHandle,
     toast: Option<(String, Instant)>,
+    told: token_usage::alerts::Told,
+    /// Why the last notification did not show.
+    alert_error: Option<String>,
+    system: Option<SystemState>,
+    /// The app was started into the tray and its window was not shown yet.
+    waiting: bool,
+    /// Checks wait until then. At startup the network may not be up yet.
+    start_at: Instant,
     tray: Option<tray::Tray>,
     /// The quick view popover, while it is open.
     pocket: Option<AnyWindowHandle>,
@@ -192,7 +215,8 @@ pub struct Dashboard {
     update_offer: Option<token_usage::update::Offer>,
     /// The launch prompt is shown at most once. Delay does not clear this.
     update_asked: bool,
-    update_auto: bool,
+    /// When to look for a new version without being asked, once per launch.
+    update_auto: Option<Instant>,
     update_checking: bool,
     update_busy: bool,
     /// Last paint of the connections page. `open` fills discovered homes off the UI thread.
@@ -204,10 +228,17 @@ pub struct Dashboard {
     connection_pending: Option<token_usage::connections::Choices>,
     connection_busy: bool,
     _appearance: Subscription,
+    _activation: Subscription,
 }
 
+/// How long checks wait after a start with the computer.
+const STARTUP_WAIT: Duration = Duration::from_secs(30);
+/// How soon a failed look for a new version is repeated.
+const UPDATE_RETRY: Duration = Duration::from_secs(1800);
+
 impl Dashboard {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `in_tray` starts without the window, which then waits to be asked for.
+    pub fn new(in_tray: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (messages, receiver) = mpsc::channel();
         let (wake, mut woken) = futures::channel::mpsc::unbounded::<()>();
         let sender = Inbox { messages, wake };
@@ -248,6 +279,12 @@ impl Dashboard {
                 }
             });
         }
+        let start_at = if in_tray {
+            Instant::now() + STARTUP_WAIT
+        } else {
+            Instant::now()
+        };
+        std::thread::spawn(token_usage::startup::follow_moved_app);
         token_usage::pricing::start(config.online);
         sync_components(config.dark, window, cx);
         let focus = cx.focus_handle();
@@ -324,6 +361,11 @@ impl Dashboard {
             last_refresh: Instant::now(),
             focus,
             toast: error.map(|error| (error, Instant::now())),
+            told: token_usage::alerts::Told::load(),
+            alert_error: None,
+            system: None,
+            waiting: in_tray,
+            start_at,
             tray: None,
             pocket: None,
             pocket_closed: None,
@@ -338,7 +380,7 @@ impl Dashboard {
             detail: None,
             update_offer: None,
             update_asked: false,
-            update_auto: false,
+            update_auto: Some(start_at),
             update_checking: false,
             update_busy: false,
             connections_view: None,
@@ -352,6 +394,19 @@ impl Dashboard {
                 window.defer(cx, move |window, _| {
                     window::apply_theme(window, dark);
                 });
+            }),
+            // The person may be back from changing the system's own settings.
+            _activation: cx.observe_window_activation(window, |view, window, cx| {
+                if !window.is_window_active() {
+                    return;
+                }
+                if view.waiting && cfg!(windows) {
+                    view.show_window(window, cx);
+                }
+                view.waiting = false;
+                if view.page == Page::Settings {
+                    view.read_system();
+                }
             }),
         };
         // Messages are handled the moment they arrive. Wakes that pile up while
@@ -435,6 +490,7 @@ impl Dashboard {
             return;
         }
         self.refreshing = true;
+        self.pending_refresh = false;
         self.last_refresh = Instant::now();
         let config = self.config.clone();
         let previous = self.live.clone();
@@ -635,11 +691,17 @@ impl Dashboard {
                     self.tray = Some(tray);
                     window::configure_tray_app();
                     #[cfg(target_os = "macos")]
-                    window::show(window, cx);
+                    if !self.waiting {
+                        window::show(window, cx);
+                    }
                     self.update_tray();
                 }
                 Err(error) => {
                     self.tray_error = Some(error.to_string());
+                    // Without the icon there would be no way to the window.
+                    if self.waiting {
+                        self.show_window(window, cx);
+                    }
                     self.message(
                         "System tray could not be initialized. Close the window to quit.",
                         cx,
@@ -647,20 +709,34 @@ impl Dashboard {
                 }
             }
         }
-        if !self.update_auto {
-            self.update_auto = true;
+        if self.update_auto.is_some_and(|at| at <= Instant::now()) {
+            self.update_auto = None;
             self.check_update(false, cx);
         }
         if token_usage::pricing::take_updated() {
             self.invalidate();
             cx.notify();
         }
-        self.remember_placement(window, cx);
+        // Opening the app again on Windows shows the window from outside this
+        // process. It still has to go where it was last left.
+        if self.waiting && window::visible(window) {
+            self.show_window(window, cx);
+        } else if !self.waiting {
+            self.remember_placement(window, cx);
+        }
         if self.last_minute.elapsed() >= Duration::from_secs(60) {
             self.last_minute = Instant::now();
             self.invalidate();
             self.update_tray();
+            self.check_alerts();
             cx.notify();
+        }
+        if self.pending_refresh
+            && !self.refreshing
+            && !self.loading
+            && self.start_at <= Instant::now()
+        {
+            self.refresh(cx);
         }
         if !self.refreshing
             && !self.loading
@@ -711,6 +787,7 @@ impl Dashboard {
     fn drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Apply only the newest history among the waiting messages.
         let mut latest = None;
+        let mut checked = false;
         let mut restart_for_update = false;
         while let Ok(message) = self.receiver.try_recv() {
             match message {
@@ -728,7 +805,10 @@ impl Dashboard {
                 RefreshMsg::Done(result) => {
                     self.refreshing = false;
                     match result {
-                        Ok(snapshot) => latest = Some(snapshot),
+                        Ok(snapshot) => {
+                            latest = Some(snapshot);
+                            checked = true;
+                        }
                         Err(error) => self.message(error, cx),
                     }
                 }
@@ -775,7 +855,7 @@ impl Dashboard {
                             if manual {
                                 self.message(error, cx);
                             } else {
-                                self.update_asked = true;
+                                self.update_auto = Some(Instant::now() + UPDATE_RETRY);
                             }
                         }
                     }
@@ -786,6 +866,14 @@ impl Dashboard {
                     }
                 }
                 RefreshMsg::Tray(event) => self.tray_event(event, window, cx),
+                RefreshMsg::AlertOpened => {
+                    self.perform(UiAction::Mode(Mode::Limits), window, cx);
+                    self.show_window(window, cx);
+                }
+                RefreshMsg::AlertFailed(error) => {
+                    self.alert_error = Some(format!("Notifications could not be shown. {error}"));
+                }
+                RefreshMsg::System(state) => self.system = Some(state),
                 RefreshMsg::UpdateInstalled(result) => {
                     self.update_busy = false;
                     match result {
@@ -811,8 +899,14 @@ impl Dashboard {
             self.set_live(snapshot);
             self.update_tray();
         }
-        if self.pending_refresh && !self.refreshing && !self.loading {
-            self.pending_refresh = false;
+        if checked {
+            self.check_alerts();
+        }
+        if self.pending_refresh
+            && !self.refreshing
+            && !self.loading
+            && self.start_at <= Instant::now()
+        {
             self.refresh(cx);
         }
     }
@@ -844,7 +938,7 @@ impl Dashboard {
                         return true;
                     }
                     if show_window {
-                        window::show(window, cx);
+                        self.show_window(window, cx);
                     }
                 }
             }
@@ -907,6 +1001,43 @@ impl Dashboard {
             None => (analytics::empty_value().into(), "No public rate".into()),
         }
     }
+    fn show_window(&mut self, window: &Window, cx: &App) {
+        self.waiting = false;
+        window::show(window, cx);
+    }
+    /// Sends a notification for whatever is new since the last look. Returns
+    /// whether there was anything to say.
+    fn check_alerts(&mut self) -> bool {
+        if !self.config.alerts || self.loading {
+            return false;
+        }
+        let mut told = std::mem::take(&mut self.told);
+        let alerts = told.check(self.visible_accounts(), self.now);
+        self.told = told;
+        if alerts.is_empty() {
+            return false;
+        }
+        let told = self.told.clone();
+        std::thread::spawn(move || told.save());
+        for notice in outlook::notices(&alerts, self.config.privacy, self.now) {
+            self.notify(notice);
+        }
+        true
+    }
+    fn notify(&mut self, notice: outlook::Notice) {
+        self.alert_error = None;
+        notify::send(notice, self.sender.clone());
+    }
+    /// Asks the operating system for the state of the switches it owns.
+    fn read_system(&self) {
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            sender.send(RefreshMsg::System(SystemState {
+                startup: startup_state(),
+                alerts_blocked: notify::blocked(),
+            }));
+        });
+    }
     /// The menu bar and system tray stay icon-only. No limit or usage text.
     /// The icon gains a dot when an allowance will run out before it resets,
     /// and the hover text names the first one.
@@ -942,6 +1073,9 @@ impl Dashboard {
             UiAction::Page(page) => {
                 self.page = page;
                 self.detail = None;
+                if page == Page::Settings {
+                    self.read_system();
+                }
                 window.focus(&self.focus);
             }
             UiAction::Period(period) => {
@@ -1034,6 +1168,25 @@ impl Dashboard {
                         cx,
                     );
                 }
+            }
+            UiAction::Alerts => {
+                self.config.alerts = !self.config.alerts;
+                self.alert_error = None;
+                self.save(cx);
+                // Turning them on shows one, so it is plain that they work.
+                if self.config.alerts && !self.check_alerts() {
+                    self.notify(outlook::alerts_are_on());
+                }
+            }
+            UiAction::Startup => {
+                use token_usage::startup::{self, State};
+                let on = self
+                    .system
+                    .is_some_and(|system| system.startup == State::On);
+                if let Err(error) = startup::set(!on) {
+                    self.message(error, cx);
+                }
+                self.read_system();
             }
             UiAction::Privacy => {
                 self.config.privacy = !self.config.privacy;
@@ -1258,6 +1411,22 @@ impl Render for Dashboard {
             });
         timing::finish(started, &format!("render {page}"), 2.);
         root
+    }
+}
+fn startup_state() -> token_usage::startup::State {
+    let state = token_usage::startup::state();
+    #[cfg(target_os = "macos")]
+    if state == token_usage::startup::State::On && notify::login_blocked() {
+        return token_usage::startup::State::Blocked;
+    }
+    state
+}
+/// Shows the window of an app that is already running, as opening it from the
+/// Dock or Finder should.
+pub fn reopen(cx: &mut App) {
+    // The main window opens first, and the quick view is never the only one.
+    if let Some(main) = cx.windows().first().copied() {
+        let _ = main.update(cx, |_, window, cx| window::show(window, cx));
     }
 }
 pub fn assets() -> Assets {

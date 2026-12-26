@@ -1,5 +1,5 @@
 use super::*;
-use token_usage::model::Provider;
+use token_usage::{model::Provider, startup};
 
 impl Dashboard {
     // ----- Connections ----------------------------------------------------
@@ -374,10 +374,10 @@ impl Dashboard {
                     )),
             ))
             .child(section(
-                tray_name,
+                "In the background",
                 Some("Limits at a glance, without opening the window."),
-                self.card().child(
-                    self.setting_row(
+                self.card()
+                    .child(self.setting_row(
                         tray_name,
                         self.tray_error.as_deref().unwrap_or(if self.tray.is_some() {
                             "Closing the window keeps Token Usage running here"
@@ -402,8 +402,32 @@ impl Dashboard {
                             .child(self.button("settings-quick", "Quick view", None, false, UiAction::Compact, cx))
                             .child(self.button("settings-quit", "Quit", None, false, UiAction::Quit, cx))
                             .into_any_element(),
-                    ),
-                ),
+                    ))
+                    .child(self.setting_row(
+                        "Alerts",
+                        &self.alerts_note(),
+                        true,
+                        self.toggle(
+                            "alerts-toggle",
+                            self.config.alerts,
+                            |view, _, window, cx| view.perform(UiAction::Alerts, window, cx),
+                            cx,
+                        )
+                        .into_any_element(),
+                    ))
+                    .child(self.setting_row(
+                        "Open at startup",
+                        self.startup_note(),
+                        true,
+                        self.toggle(
+                            "startup-toggle",
+                            self.system
+                                .is_some_and(|system| system.startup == startup::State::On),
+                            |view, _, window, cx| view.perform(UiAction::Startup, window, cx),
+                            cx,
+                        )
+                        .into_any_element(),
+                    )),
             ))
             .child(section(
                 "About",
@@ -430,6 +454,43 @@ impl Dashboard {
                     )
                 }),
             ))
+    }
+    /// What alerts do, or what keeps them from working.
+    fn alerts_note(&self) -> String {
+        if self.config.alerts {
+            if self.system.is_some_and(|system| system.alerts_blocked) {
+                return if cfg!(target_os = "macos") {
+                    "Notifications for Token Usage are off in System Settings"
+                } else {
+                    "Notifications for Token Usage are off in Windows Settings"
+                }
+                .into();
+            }
+            if let Some(error) = &self.alert_error {
+                return error.clone();
+            }
+            if !self.config.online {
+                return "Needs online checks, which are off".into();
+            }
+        }
+        "A notification when a tool will run out before it resets, and when it has reset".into()
+    }
+    fn startup_note(&self) -> &'static str {
+        match self.system.map(|system| system.startup) {
+            Some(startup::State::Blocked) if cfg!(windows) => {
+                "Switched off in Windows, under Startup apps. Turn it on here to allow it again."
+            }
+            Some(startup::State::Blocked) if cfg!(target_os = "macos") => {
+                "Switched off in System Settings, under Login Items"
+            }
+            Some(startup::State::Unavailable) => {
+                "Move Token Usage to the Applications folder to use this"
+            }
+            _ if cfg!(target_os = "macos") => {
+                "Starts in the menu bar when you sign in to this computer"
+            }
+            _ => "Starts in the tray when you sign in to this computer",
+        }
     }
     /// A group of rows, divided by hairlines.
     pub(super) fn card(&self) -> Div {

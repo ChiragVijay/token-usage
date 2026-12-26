@@ -10,6 +10,20 @@ Intel Mac builds and other architectures do not receive automatic updates. The C
 
 Settings and cache live in `%LOCALAPPDATA%/token-usage` on Windows or `~/Library/Application Support/token-usage` on macOS. `TOKEN_USAGE_DATA_DIR` overrides that location.
 
+## Alerts and startup
+
+`src/alerts.rs` decides what is worth a notification and remembers it in `alerts.json` in the data folder, so a restart does not repeat it. `src/ui/notify.rs` shows it: a toast on Windows, the notification center on macOS (only from the app bundle), and the desktop's D-Bus service on Linux.
+
+`src/startup.rs` puts the app on the system's own per-user list, which is also where the switch in Settings reads its state. There is no copy in `settings.json`.
+
+| System | Entry |
+| --- | --- |
+| Windows | `Token Usage` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
+| macOS | `~/Library/LaunchAgents/dev.chirag.token-usage.startup.plist` |
+| Linux | `~/.config/autostart/token-usage.desktop` |
+
+The entry starts the app with `--tray`: the window stays hidden, and the first checks wait 30 seconds for the network. If the app was moved, the entry is corrected the next time it is opened.
+
 ## Development
 
 ```sh

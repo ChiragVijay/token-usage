@@ -1,3 +1,4 @@
+pub mod alerts;
 pub mod analytics;
 pub mod config;
 pub mod connections;
@@ -8,6 +9,7 @@ pub mod model;
 pub mod pricing;
 pub mod providers;
 pub mod runway;
+pub mod startup;
 mod storage;
 pub mod store;
 pub mod update;

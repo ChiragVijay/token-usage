@@ -53,6 +53,19 @@ pub fn show(window: &Window, cx: &App) {
     window.activate_window();
 }
 
+/// Whether the window is on the screen. Only Windows can show it from outside.
+pub fn visible(window: &Window) -> bool {
+    #[cfg(target_os = "windows")]
+    return native_handle(window).is_some_and(|hwnd| {
+        unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool()
+    });
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn native_handle(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -82,6 +95,9 @@ fn single_instance_action(owns_lock: bool, found_window: bool) -> Option<bool> {
 /// Take the per-session window lock. Returns false when another live window
 /// process holds it; that window is brought forward and the caller exits.
 ///
+/// `in_tray` is a start with the computer: with the app already running there is
+/// nothing to do, and nobody asked for its window.
+///
 /// Call this only after the per-user install handoff. The installer starts the
 /// installed executable and exits first, so it never holds the lock.
 ///
@@ -89,7 +105,7 @@ fn single_instance_action(owns_lock: bool, found_window: bool) -> Option<bool> {
 /// handle and waits. If that owner exits first, this launch takes the abandoned
 /// mutex and opens the window instead of leaving none.
 #[cfg(windows)]
-pub fn claim_single_instance() -> bool {
+pub fn claim_single_instance(in_tray: bool) -> bool {
     use windows::{
         Win32::{
             Foundation::{
@@ -117,6 +133,11 @@ pub fn claim_single_instance() -> bool {
         // process exits so a later launch can find the window.
         let _held = Box::leak(Box::new(handle));
         return true;
+    }
+
+    if in_tray {
+        let _ = unsafe { CloseHandle(handle) };
+        return false;
     }
 
     // bInitialOwner does not grant ownership when the mutex already exists.

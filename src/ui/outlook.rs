@@ -3,6 +3,7 @@
 //! tested here.
 use chrono::{DateTime, Duration, Local, Utc};
 use token_usage::{
+    alerts::{Alert, Kind},
     analytics,
     config::Config,
     model::{LimitWindow, Provider, ProviderStatus},
@@ -474,6 +475,120 @@ fn quiet_title(rows: &[LimitRow], now: DateTime<Utc>, notes: &mut Vec<String>) -
             format!("{} might just last", names(close.into_iter()))
         }
     }
+}
+
+/// A system notification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+}
+
+/// Shown when alerts are switched on and there is nothing to warn about.
+pub fn alerts_are_on() -> Notice {
+    Notice {
+        title: "Alerts are on".into(),
+        body: "You will hear from Token Usage when a tool is set to run out early.".into(),
+    }
+}
+
+/// The notifications for what just happened: at most one for warnings and one
+/// for resets, however many tools they are about.
+pub fn notices(alerts: &[Alert], privacy: bool, now: DateTime<Utc>) -> Vec<Notice> {
+    let (back, mut early): (Vec<_>, Vec<_>) =
+        alerts.iter().partition(|alert| alert.kind == Kind::Reset);
+    // What is gone first, then the soonest to go.
+    early.sort_by_key(|alert| match alert.kind {
+        Kind::RunsOut(at) => at,
+        _ => now,
+    });
+    [warning(&early, privacy, now), returned(&back, privacy)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+fn warning(alerts: &[&Alert], privacy: bool, now: DateTime<Utc>) -> Option<Notice> {
+    let first = alerts.first()?;
+    if privacy {
+        return Some(Notice {
+            title: "A limit runs out before it resets".into(),
+            body: "Open Token Usage to see which one.".into(),
+        });
+    }
+    let says = |alert: &Alert| match alert.kind {
+        Kind::RunsOut(at) => format!(
+            "{} runs out {}",
+            alert.provider.account_name(),
+            on_day(rounded(at, now), now)
+        ),
+        _ => format!("{} is used up", alert.provider.account_name()),
+    };
+    let resets = when(first.resets_at, now);
+    let (limit, credits) = allowance(&first.label);
+    let mut body = match first.kind {
+        Kind::RunsOut(_) if credits => {
+            format!(
+                "{} of its {limit} left. They reset {resets}.",
+                percent(first.left)
+            )
+        }
+        Kind::RunsOut(_) => format!(
+            "{} left on its {limit}. It resets {resets}.",
+            percent(first.left)
+        ),
+        _ => format!(
+            "Its {limit} {} {resets}.",
+            if credits { "reset" } else { "resets" }
+        ),
+    };
+    for alert in &alerts[1..] {
+        body.push_str(&format!(" {}.", says(alert)));
+    }
+    Some(Notice {
+        title: says(first),
+        body,
+    })
+}
+fn returned(alerts: &[&Alert], privacy: bool) -> Option<Notice> {
+    let first = alerts.first()?;
+    if privacy {
+        return Some(Notice {
+            title: "A limit has reset".into(),
+            body: "Open Token Usage to see which one.".into(),
+        });
+    }
+    let mut tools = vec![];
+    for alert in alerts {
+        if !tools.contains(&alert.provider.account_name()) {
+            tools.push(alert.provider.account_name());
+        }
+    }
+    let many = tools.len() > 1;
+    Some(Notice {
+        title: format!(
+            "{} {} reset",
+            names(tools.into_iter()),
+            if many { "have" } else { "has" }
+        ),
+        body: if many || alerts.len() > 1 {
+            "The limits you were warned about started over.".into()
+        } else {
+            format!("Its {} started over.", allowance(&first.label).0)
+        },
+    })
+}
+/// "weekly limit" or "monthly credits", and whether it is credits.
+fn allowance(label: &str) -> (String, bool) {
+    let name = lower_first(&limit_name(label));
+    let credits = name.ends_with("credits");
+    (
+        if credits {
+            name
+        } else {
+            format!("{name} limit")
+        },
+        credits,
+    )
 }
 
 fn names<'a>(names: impl Iterator<Item = &'a str>) -> String {
@@ -1127,5 +1242,103 @@ mod tests {
         assert_eq!(when(now + Duration::days(6), now), "Fri 12:00");
         // A week from now is the same weekday as today.
         assert_eq!(when(now + Duration::hours(160), now), "Dec 12");
+    }
+
+    fn alert(provider: Provider, label: &str, kind: Kind, left: f64) -> Alert {
+        Alert {
+            provider,
+            label: label.into(),
+            kind,
+            left,
+            resets_at: noon() + Duration::hours(108),
+        }
+    }
+    fn notice(title: &str, body: &str) -> Notice {
+        Notice {
+            title: title.into(),
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn a_notification_says_what_runs_out_and_when_it_is_back() {
+        let sunday = Kind::RunsOut(noon() + Duration::hours(20));
+        let say = |alerts: &[Alert]| notices(alerts, false, noon());
+        assert_eq!(
+            say(&[alert(Provider::Claude, "Weekly", sunday, 25.)]),
+            [notice(
+                "Claude Code runs out Sunday",
+                "25% left on its weekly limit. It resets Thu 00:00."
+            )]
+        );
+        assert_eq!(
+            say(&[alert(Provider::Kiro, "Monthly credits", sunday, 12.)]),
+            [notice(
+                "Kiro runs out Sunday",
+                "12% of its monthly credits left. They reset Thu 00:00."
+            )]
+        );
+        assert_eq!(
+            say(&[alert(Provider::Claude, "Weekly | Opus", Kind::Spent, 0.)]),
+            [notice(
+                "Claude Code is used up",
+                "Its Opus weekly limit resets Thu 00:00."
+            )]
+        );
+        assert_eq!(
+            say(&[alert(Provider::Claude, "Weekly", Kind::Reset, 100.)]),
+            [notice(
+                "Claude Code has reset",
+                "Its weekly limit started over."
+            )]
+        );
+        assert!(say(&[]).is_empty());
+    }
+
+    #[test]
+    fn several_alerts_share_a_notification() {
+        let today = Kind::RunsOut(noon() + Duration::minutes(200));
+        let sunday = Kind::RunsOut(noon() + Duration::hours(20));
+        let say = |alerts: &[Alert]| notices(alerts, false, noon());
+        assert_eq!(
+            say(&[
+                alert(Provider::Kiro, "Monthly credits", sunday, 12.),
+                alert(Provider::Claude, "Weekly", today, 6.),
+            ]),
+            [notice(
+                "Claude Code runs out today at 15:20",
+                "6% left on its weekly limit. It resets Thu 00:00. Kiro runs out Sunday."
+            )]
+        );
+        let two = say(&[
+            alert(Provider::Claude, "Weekly", Kind::Reset, 100.),
+            alert(Provider::Codex, "Weekly", Kind::Reset, 100.),
+            alert(Provider::Kiro, "Monthly credits", sunday, 12.),
+        ]);
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[1].title, "Claude Code and ChatGPT have reset");
+        // Two limits of one tool are still one tool.
+        let one = say(&[
+            alert(Provider::Claude, "Weekly", Kind::Reset, 100.),
+            alert(Provider::Claude, "Weekly | Opus", Kind::Reset, 100.),
+        ]);
+        assert_eq!(one[0].title, "Claude Code has reset");
+    }
+
+    #[test]
+    fn privacy_keeps_names_and_figures_out_of_notifications() {
+        let alerts = [
+            alert(Provider::Claude, "Weekly", Kind::Spent, 0.),
+            alert(Provider::Kiro, "Monthly credits", Kind::Reset, 100.),
+        ];
+        let said = notices(&alerts, true, noon());
+        assert_eq!(said.len(), 2);
+        for text in said.iter().flat_map(|notice| [&notice.title, &notice.body]) {
+            assert!(!text.contains("Claude") && !text.contains("Kiro"), "{text}");
+            assert!(
+                !text.chars().any(|letter| letter.is_ascii_digit()),
+                "{text}"
+            );
+        }
     }
 }

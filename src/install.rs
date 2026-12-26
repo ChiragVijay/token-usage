@@ -300,6 +300,9 @@ fn start_detached(exe: &Path) -> std::io::Result<()> {
     if let Some(parent) = exe.parent() {
         command.current_dir(parent);
     }
+    if crate::startup::in_tray() {
+        command.arg(crate::startup::TRAY_ARGUMENT);
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())

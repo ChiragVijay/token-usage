@@ -351,6 +351,7 @@ impl Dashboard {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
         self.page = Page::Usage;
+        self.waiting = false;
         let main = self.main_window;
         cx.defer(move |cx| {
             let _ = main.update(cx, |_, window, cx| window::show(window, cx));

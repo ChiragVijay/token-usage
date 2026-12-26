@@ -7,7 +7,7 @@ description = "A native, local-first view of AI usage, cost, and limits"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:gpui", "dep:gpui-component", "dep:tray-icon", "dep:rfd", "dep:raw-window-handle", "dep:windows", "dep:objc2", "dep:objc2-app-kit", "dep:gtk", "dep:futures"]
+desktop = ["dep:gpui", "dep:gpui-component", "dep:tray-icon", "dep:rfd", "dep:raw-window-handle", "dep:windows", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:objc2-user-notifications", "dep:block2", "dep:gtk", "dep:futures"]
 
 [dependencies]
 anyhow = "1"
@@ -32,13 +32,17 @@ futures = { version = "0.3", optional = true, default-features = false, features
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
 objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSApplication", "NSAppearance", "NSColor", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSURL"] }
+# Notifications.
+objc2-user-notifications = { version = "0.3.2", optional = true, default-features = false, features = ["std", "block2", "bitflags", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+block2 = { version = "0.6", optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 ring = "0.17"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Registry", "Win32_System_SystemInformation"] }
 raw-window-handle = { version = "0.6", optional = true }
-windows = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61", optional = true, features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The tray menu is a GTK menu on Linux. It needs GTK running on its own thread.

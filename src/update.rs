@@ -223,7 +223,7 @@ fn directory_writable(dir: &Path) -> bool {
 }
 
 #[cfg(any(test, target_os = "macos"))]
-fn app_bundle(exe: &Path) -> Option<PathBuf> {
+pub(crate) fn app_bundle(exe: &Path) -> Option<PathBuf> {
     let macos = exe.parent()?;
     if macos.file_name()? != "MacOS" {
         return None;
