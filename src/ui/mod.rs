@@ -1052,14 +1052,14 @@ impl Dashboard {
         let first = self
             .limit_rows()
             .into_iter()
-            .filter_map(|row| row.out_at().map(|at| (at, row.provider)))
+            .filter_map(|row| row.out_at().map(|at| (at, row.subject())))
             .min();
-        let tooltip = match first {
-            Some((at, provider)) if !self.config.privacy => format!(
+        let tooltip = match &first {
+            Some((at, subject)) if !self.config.privacy => format!(
                 "{}\n{} runs out {}",
                 tray::TOOLTIP,
-                provider.account_name(),
-                outlook::about(at, self.now)
+                subject,
+                outlook::about(*at, self.now)
             ),
             _ => tray::TOOLTIP.to_string(),
         };

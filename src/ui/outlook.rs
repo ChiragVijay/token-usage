@@ -129,6 +129,10 @@ impl LimitRow {
     pub fn name(&self) -> &'static str {
         self.provider.account_name()
     }
+    /// What runs out: the tool, or the part of it that the main allowance covers.
+    pub fn subject(&self) -> String {
+        subject(self.provider, self.main.as_ref())
+    }
     /// When the main allowance runs out, if that is before its reset.
     pub fn out_at(&self) -> Option<DateTime<Utc>> {
         match self.forecast {
@@ -401,23 +405,28 @@ pub fn headline(rows: &[LimitRow], now: DateTime<Utc>) -> (String, String) {
     let title = if let Some((row, back)) = spent.first() {
         if spent.len() == 1 {
             notes.push(format!("It resets {}.", when(*back, now)));
-            format!("{} is used up", row.name())
+            format!("{} is used up", row.subject())
         } else {
             notes.push(format!(
                 "{} resets first, {}.",
-                row.name(),
+                row.subject(),
                 when(*back, now)
             ));
             format!(
                 "{} are used up",
-                names(spent.iter().map(|(row, _)| row.name()))
+                names(spent.iter().map(|(row, _)| row.subject()))
             )
         }
     } else if let Some((row, back)) = paused {
         notes.push("Its short limit is used up. The longer one is not.".into());
+        let subject = subject(row.provider, row.session.as_ref());
         format!(
-            "{} is paused until {}",
-            row.name(),
+            "{subject} is {} until {}",
+            if subject == row.name() {
+                "paused"
+            } else {
+                "used up"
+            },
             when(back, now).replace("today ", "")
         )
     } else if !early.is_empty() {
@@ -425,16 +434,16 @@ pub fn headline(rows: &[LimitRow], now: DateTime<Utc>) -> (String, String) {
         if day(out) == day(now) {
             notes.push(format!("It resets {}.", when(back, now)));
         }
-        format!("{} runs out {}", row.name(), on_day(out, now))
+        format!("{} runs out {}", row.subject(), on_day(out, now))
     } else {
         quiet_title(rows, now, &mut notes)
     };
     match early.as_slice() {
         [] => {}
-        [(row, out, _)] => notes.push(format!("{} runs out {}.", row.name(), on_day(*out, now))),
+        [(row, out, _)] => notes.push(format!("{} runs out {}.", row.subject(), on_day(*out, now))),
         more => notes.push(format!(
             "{} also run out early.",
-            names(more.iter().map(|(row, _, _)| row.name()))
+            names(more.iter().map(|(row, _, _)| row.subject()))
         )),
     }
     notes.extend(room);
@@ -450,7 +459,7 @@ fn quiet_title(rows: &[LimitRow], now: DateTime<Utc>, notes: &mut Vec<String>) -
     let close = rows
         .iter()
         .filter(|row| matches!(row.state(now), State::Close { .. }))
-        .map(|row| row.name())
+        .map(|row| row.subject())
         .collect::<Vec<_>>();
     let early = rows
         .iter()
@@ -521,10 +530,10 @@ fn warning(alerts: &[&Alert], privacy: bool, now: DateTime<Utc>) -> Option<Notic
     let says = |alert: &Alert| match alert.kind {
         Kind::RunsOut(at) => format!(
             "{} runs out {}",
-            alert.provider.account_name(),
+            subject_of(alert.provider, &alert.label),
             on_day(rounded(at, now), now)
         ),
-        _ => format!("{} is used up", alert.provider.account_name()),
+        _ => format!("{} is used up", subject_of(alert.provider, &alert.label)),
     };
     let resets = when(first.resets_at, now);
     let (limit, credits) = allowance(&first.label);
@@ -567,6 +576,10 @@ fn returned(alerts: &[&Alert], privacy: bool) -> Option<Notice> {
         }
     }
     let many = tools.len() > 1;
+    let mut tools = tools.into_iter().map(String::from).collect::<Vec<_>>();
+    if alerts.len() == 1 {
+        tools = vec![subject_of(first.provider, &first.label)];
+    }
     Some(Notice {
         title: format!(
             "{} {} reset",
@@ -594,11 +607,29 @@ fn allowance(label: &str) -> (String, bool) {
     )
 }
 
-fn names<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    let names = names.collect::<Vec<_>>();
+/// The tool, or "Claude Code's Fable limit" when a limit covers only some of its
+/// models. The tool still works then, so it is not what is used up.
+fn subject(provider: Provider, limit: Option<&LimitWindow>) -> String {
+    subject_of(provider, limit.map_or("", |limit| &limit.label))
+}
+fn subject_of(provider: Provider, label: &str) -> String {
+    let tool = provider.account_name();
+    let part = match label.split_once(analytics::separator()) {
+        Some(("Weekly" | "Monthly", scope)) | Some((scope, _)) => scope,
+        None => match label {
+            "Cursor models" => "own models",
+            "Other models" => "other models",
+            "Grok Bot weekly" => "Grok Bot",
+            _ => return tool.into(),
+        },
+    };
+    format!("{tool}'s {part} limit")
+}
+fn names(names: impl Iterator<Item = impl Into<String>>) -> String {
+    let names = names.map(Into::into).collect::<Vec<String>>();
     match names.as_slice() {
         [] => String::new(),
-        [one] => (*one).into(),
+        [one] => one.clone(),
         [one, two] => format!("{one} and {two}"),
         [one, rest @ ..] => format!("{one} and {} others", rest.len()),
     }
@@ -898,6 +929,38 @@ mod tests {
         );
         assert_eq!(rows[0].says(noon(), false), "Used up, resets Thu");
         assert_eq!(rows[0].group(noon()), Group::Early);
+    }
+
+    #[test]
+    fn a_limit_on_some_models_is_not_the_whole_tool() {
+        let title = |provider, limits| headline(&[row(provider, limits)], noon()).0;
+        let fable = window("Weekly | Fable", 0., 108., 10080);
+        let week = window("Weekly", 60., 108., 10080);
+        assert_eq!(
+            title(Provider::Claude, vec![week.clone(), fable]),
+            "Claude Code's Fable limit is used up"
+        );
+        // Once the whole week is gone too, the tool is.
+        let gone = window("Weekly", 0., 108., 10080);
+        let both = vec![gone, window("Weekly | Fable", 0., 108., 10080)];
+        assert_eq!(title(Provider::Claude, both), "Claude Code is used up");
+        let pools = vec![
+            window("Monthly", 60., 300., 43200),
+            window("Other models", 0., 300., 43200),
+        ];
+        assert_eq!(
+            title(Provider::Cursor, pools),
+            "Cursor's other models limit is used up"
+        );
+        let gemini = vec![
+            window("Gemini | 5-hour", 0., 2., 300),
+            window("Gemini | weekly", 80., 108., 10080),
+            window("Claude / GPT | weekly", 90., 108., 10080),
+        ];
+        assert_eq!(
+            title(Provider::Antigravity, gemini),
+            "Antigravity's Gemini limit is used up until 14:00"
+        );
     }
 
     #[test]
@@ -1294,7 +1357,7 @@ mod tests {
         assert_eq!(
             say(&[alert(Provider::Claude, "Weekly | Opus", Kind::Spent, 0.)]),
             [notice(
-                "Claude Code is used up",
+                "Claude Code's Opus limit is used up",
                 "Its Opus weekly limit resets Thu 00:00."
             )]
         );
