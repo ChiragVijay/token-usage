@@ -80,8 +80,14 @@ fn read(program: &Path, folder: Option<&Path>) -> Result<LiveData> {
         };
         tool.run()
     };
-    if tool::version(&run(&["--version"], 10)?.text).is_none_or(|version| version < OLDEST) {
-        bail!("Update the Claude Code command-line tool to read its limits.");
+    let answer = run(&["--version"], 10)?;
+    match tool::version(&answer.text) {
+        Some(version) if version >= OLDEST => {}
+        // A slow or failing start says nothing about how old it is.
+        None if !answer.success => {
+            bail!("Claude Code could not read its limits just now. Refresh to try again.")
+        }
+        _ => bail!("Update the Claude Code command-line tool to read its limits."),
     }
     // The report is Claude Code's own command: it asks no model and saves no chat.
     let output = run(
@@ -202,6 +208,10 @@ mod tests {
             let error = read(&old, None).err().unwrap();
             assert!(error.to_string().contains("command-line tool"));
             assert!(!dir.path().join("old.asked").exists());
+            // One that does not start is not an old one.
+            let broken = script(dir.path(), "broken", "exit 1");
+            let error = read(&broken, None).err().unwrap();
+            assert!(error.to_string().contains("could not read"));
             let out = script(
                 dir.path(),
                 "out",

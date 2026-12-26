@@ -102,7 +102,10 @@ impl LimitRow {
                 Gap::Checking
             } else if detail.contains("command-line tool") {
                 Gap::Tool
-            } else if detail.contains("could not") || detail.contains("returned") {
+            } else if ["could not", "returned", "retained", "did not report"]
+                .iter()
+                .any(|failure| detail.contains(failure))
+            {
                 Gap::Failed
             } else {
                 Gap::SignIn
@@ -937,8 +940,18 @@ mod tests {
             "Signed out. Sign in with Cursor."
         );
         assert_eq!(signed_out.group(noon()), Group::Needs);
-        let failed = state(|status, _| status.detail = "Cursor could not be reached.".into());
-        assert_eq!(failed.state(noon()), State::Gap(Gap::Failed));
+        for detail in [
+            "Cursor could not be reached.",
+            // These accounts are signed in; their answer had no limits to show.
+            "This ChatGPT account did not report subscription limits",
+            "OpenCode did not report all Go usage windows",
+            "Cursor's weekly allowance is unavailable. Previous results are retained.",
+        ] {
+            let mut status = ProviderStatus::empty(Provider::Cursor);
+            status.detail = detail.into();
+            let row = LimitRow::new(&status, &Config::default(), String::new(), false, noon());
+            assert_eq!(row.state(noon()), State::Gap(Gap::Failed), "{detail}");
+        }
         let old = state(|status, _| {
             status.detail = "Update the Codex command-line tool to read its limits.".into()
         });
