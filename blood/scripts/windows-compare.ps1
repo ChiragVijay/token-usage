@@ -4,7 +4,7 @@ Needs both builds: `cargo build --release` in the repository, then scripts\windo
 
   scripts\windows-compare.ps1            reads small and large histories with both `usage` programs
   scripts\windows-compare.ps1 -Window    also opens both windows and uses them. Leave the mouse and
-                                         the keyboard alone until it is done, about five minutes.
+                                         the keyboard alone until it is done, about ten minutes.
 
 Your own settings and history are not touched: both versions get folders of their own under `out`.
 With -Window a copy that is installed is moved aside and put back at the end, because a start from
@@ -61,8 +61,8 @@ foreach ($size in "small", "large") {
   foreach ($a in $apps) {
     $env:TOKEN_USAGE_DATA_DIR = "$out\settings\$a-$size"
     $j = & "$($folder[$a])\usage.exe" --offline --json --period 90d | Out-String | ConvertFrom-Json
-    # Both say when they were asked, which is never the same moment.
-    $figures[$a] = @(($j | ConvertTo-Json -Depth 20) -split "`r?`n" | Where-Object { $_ -notmatch '"(ends_at|refreshed_at)"' })
+    # Both say when they were asked, which is never the same moment. Rust writes folders with \\?\ in front.
+    $figures[$a] = @(($j | ConvertTo-Json -Depth 20).Replace('"\\\\?\\', '"') -split "`r?`n" | Where-Object { $_ -notmatch '"(ends_at|refreshed_at)"' })
   }
   $different = @(Compare-Object $figures.Rust $figures.Blood)
   Write-Host "$size history: $(if ($different.Count) { "$($different.Count) lines differ" } else { "all $($figures.Rust.Count) lines of figures are the same" })"

@@ -214,6 +214,11 @@ int main(int argc, char **argv) {
     Sleep((DWORD)idle);
     printf("tray_cpu_percent %.4f\n", (cpu() - used) / idle * 100);
     memory("tray");
-    TerminateProcess(child.hProcess, 0);
+    // Starting it again brings the window of the running one back.
+    PROCESS_INFORMATION first = child;
+    if (start(argv + 4, false)) WaitForSingleObject(child.hProcess, 5000), TerminateProcess(child.hProcess, 0);
+    Sleep(1500);
+    printf("shown_by_second_start %d\n", !!IsWindowVisible(w));
+    TerminateProcess(first.hProcess, 0);
     return 0;
 }

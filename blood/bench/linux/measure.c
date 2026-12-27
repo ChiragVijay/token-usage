@@ -28,14 +28,11 @@ static double ms(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
-static double cpu(void) { // ms of processor time so far, from the scheduler's nanoseconds of every thread
-    char cmd[200];
-    snprintf(cmd, sizeof cmd, "cat /proc/%d/task/*/schedstat | awk '{s+=$1} END {printf \"%%.3f\", s/1e6}'", child);
-    FILE *f = popen(cmd, "r");
-    double v = 0;
-    if (fscanf(f, "%lf", &v) != 1) v = 0;
-    pclose(f);
-    return v;
+static double cpu(void) { // ms of processor time so far, threads that ended included
+    clockid_t clock;
+    struct timespec t = {0};
+    if (!clock_getcpuclockid(child, &clock)) clock_gettime(clock, &t);
+    return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
 static void memory(const char *when) {
     char path[64], line[200];

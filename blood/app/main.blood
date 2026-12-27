@@ -24,6 +24,8 @@ priv struct Clocks {
     update: usage.NextLook
     place: Option<usage.Place> = .None
     moved: bool = false
+    /// The window has been seen off the screen since it was last on it.
+    hidden: bool = false
     /// The icon in the tray: with the alert dot, and for a light taskbar.
     alert: bool = false
     light: bool = false
@@ -247,8 +249,11 @@ priv fn housekeep(mut s: State, mut k: Clocks, lines: Lines) needs { std.sys.Clo
 /// the window from outside this process, which is noticed here too.
 priv fn remember_place(mut s: State, mut k: Clocks, lines: Lines) needs { usage.Native } {
     let r: [i32; 4] = [0; 4]
-    if usage.Native.place(mut r) == 0 { return () }
+    if usage.Native.place(mut r) == 0 { k.hidden = true; return () }
+    // A window that was just closed is still on the screen for a moment.
+    if !s.visible && !k.hidden { return () }
     if !s.visible { s.visible = true; s.waiting = false; s.dirty = true }
+    k.hidden = false
     if r[0] < -20000 || r[1] < -20000 || r[2] < 420 { return () }
     let place = usage.Place { x: r[0].to_f64(), y: r[1].to_f64(), width: r[2].to_f64(), height: r[3].to_f64() }
     if k.place != .Some(place) { k.moved = k.place is .Some(_); k.place = .Some(place) }
