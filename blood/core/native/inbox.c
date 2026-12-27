@@ -72,3 +72,17 @@ uint64_t tu_next(TuEvent *out, uint8_t *text, size_t text_cap) {
     free(node);
     return 1;
 }
+
+static const uint8_t license[] = {
+#embed "../../../LICENSE"
+};
+static const uint8_t notices[] = {
+#embed "notices.txt"
+};
+uint64_t tu_embedded_len(uint32_t which) { return which ? sizeof notices : sizeof license; }
+uint64_t tu_embedded_read(uint32_t which, uint8_t *out, size_t cap) {
+    size_t len = tu_embedded_len(which);
+    if (len > cap) return 0;
+    memcpy(out, which ? notices : license, len);
+    return len;
+}

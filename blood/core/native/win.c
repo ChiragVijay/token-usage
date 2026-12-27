@@ -239,6 +239,91 @@ int64_t tu_folder(uint32_t which, uint8_t *out, size_t cap) {
     return n;
 }
 
+// ---- the installed copy
+
+int64_t tu_exe(uint8_t *out, size_t cap) {
+    wchar_t path[4096];
+    DWORD n = GetModuleFileNameW(NULL, path, 4096);
+    return n && n < 4096 ? narrow(path, out, cap) : -1;
+}
+uint64_t tu_process_id(void) { return GetCurrentProcessId(); }
+uint64_t tu_process_of(const uint8_t *exe, size_t exe_len) {
+    wchar_t *want = wide(exe, exe_len), path[4096];
+    const wchar_t *name = wcsrchr(want, L'\\');
+    DWORD found = 0;
+    HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W entry = {.dwSize = sizeof entry};
+    for (BOOL more = Process32FirstW(all, &entry); more && !found; more = Process32NextW(all, &entry)) {
+        if (_wcsicmp(entry.szExeFile, name ? name + 1 : want)) continue;
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+        DWORD size = 4096;
+        if (process && QueryFullProcessImageNameW(process, 0, path, &size) && !_wcsicmp(path, want)) found = entry.th32ProcessID;
+        if (process) CloseHandle(process);
+    }
+    if (all != INVALID_HANDLE_VALUE) CloseHandle(all);
+    free(want);
+    return found;
+}
+// What the app saves is replaced in one step, so nothing is left half written.
+uint64_t tu_stop(uint64_t process) {
+    HANDLE handle = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)process);
+    bool stopped = handle && TerminateProcess(handle, 0);
+    if (handle) CloseHandle(handle);
+    return stopped;
+}
+uint64_t tu_locked(const uint8_t *path, size_t path_len) {
+    wchar_t *p = wide(path, path_len);
+    HANDLE file = CreateFileW(p, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    bool locked = file == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION;
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    free(p);
+    return locked;
+}
+uint64_t tu_exe_version(const uint8_t *path, size_t path_len) {
+    wchar_t *p = wide(path, path_len);
+    DWORD size = GetFileVersionInfoSizeW(p, NULL);
+    uint8_t *data = calloc(1, size + 1);
+    VS_FIXEDFILEINFO *info = NULL;
+    UINT len = 0;
+    uint64_t version = 0;
+    if (size && GetFileVersionInfoW(p, 0, size, data) && VerQueryValueW(data, L"\\", (void **)&info, &len) && len >= sizeof *info)
+        version = (uint64_t)info->dwFileVersionMS << 16 | info->dwFileVersionLS >> 16;
+    free(data);
+    free(p);
+    return version;
+}
+uint64_t tu_shortcut(const uint8_t *path, size_t path_len, const uint8_t *target, size_t target_len) {
+    wchar_t *p = wide(path, path_len), *t = wide(target, target_len);
+    for (wchar_t *c = p; *c; c++) if (*c == L'/') *c = L'\\';
+    IShellLinkW *link = NULL;
+    IPersistFile *file = NULL;
+    HRESULT ready = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    HRESULT hr = CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&link);
+    if (SUCCEEDED(hr)) {
+        link->lpVtbl->SetPath(link, t);
+        wchar_t *slash = wcsrchr(t, L'\\');
+        if (slash) {
+            *slash = 0;
+            link->lpVtbl->SetWorkingDirectory(link, t);
+        }
+        if (SUCCEEDED(hr = link->lpVtbl->QueryInterface(link, &IID_IPersistFile, (void **)&file))) {
+            hr = file->lpVtbl->Save(file, p, TRUE);
+            file->lpVtbl->Release(file);
+        }
+        link->lpVtbl->Release(link);
+    }
+    if (SUCCEEDED(ready)) CoUninitialize();
+    free(p);
+    free(t);
+    return SUCCEEDED(hr);
+}
+uint64_t tu_open_file(const uint8_t *path, size_t path_len) {
+    wchar_t *p = wide(path, path_len);
+    INT_PTR code = (INT_PTR)ShellExecuteW(NULL, L"open", p, NULL, NULL, SW_SHOWNORMAL);
+    free(p);
+    return code > 32;
+}
+
 // ---- the main window
 
 typedef struct Find {
@@ -663,11 +748,13 @@ int64_t tu_http(const uint8_t *request, size_t request_len, const uint8_t *path,
         }
     }
     blob = calloc(1, sizeof *blob);
+    uint64_t total = 0;
     for (;;) {
         DWORD ready = 0, got = 0, wrote = 0;
         if (GetTickCount64() > deadline || !WinHttpQueryDataAvailable(call, &ready)) goto end;
         if (!ready) break;
-        if (blob->len + ready > most) {
+        total += ready;
+        if (total > most) {
             status = -1;
             goto end;
         }

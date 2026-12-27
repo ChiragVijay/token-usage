@@ -1,0 +1,153 @@
+/// One choice per account: on or off, and at most one extra path.
+///
+/// The saved settings can still hold several custom folders. Opening the page paints one hint and
+/// writes nothing. The first choice stores that reduced set.
+namespace usage
+
+@derive(Eq, Show)
+pub enum Hint {
+    /// Data directory. Stored even when the path does not exist yet.
+    Folder(str)
+    /// Cursor usage export. Legal only for Cursor.
+    Export(str)
+}
+pub fn Hint.path(h: Hint) -> str { match h { .Folder(p) | .Export(p) => p.clone() } }
+
+/// Extra place to look. Without one, discovered homes only.
+@derive(Eq, Show)
+pub struct Choice { pub on: bool, pub hint: Option<Hint> = .None }
+
+@derive(Eq, Show)
+pub struct Row {
+    pub provider: Provider
+    pub on: bool
+    /// Round-trip into the next `Choice`. The path inside is not display text.
+    pub hint: Option<Hint> = .None
+    /// Privacy-safe label for `hint`. None when the row is off or has no hint.
+    pub hint_label: Option<str> = .None
+    /// Discovered homes that exist, privacy-safe. Empty when the row is off.
+    pub found: Vec<str> = []
+    /// Muted line under the title. None when the row is off or there is nothing to say.
+    pub caption: Option<str> = .None
+}
+/// Reflects one edited choice before the page is painted again. An off row hides its caption,
+/// found paths and hint label. The hint stays.
+pub fn Row.preview(mut r: Row, choice: Choice, privacy: bool) {
+    r.on = choice.on
+    r.hint = choice.hint.clone()
+    if !r.on { r.caption = .None; r.hint_label = .None; r.found = []; return }
+    r.hint_label = if r.hint is .Some(h) { .Some(path_label(h.path(), privacy)) } else { .None }
+}
+
+/// The on/off bit and the one hint each account would keep. Cursor keeps an export when one is
+/// saved. Otherwise the hint is the last custom folder.
+pub fn choice_of(c: Config, p: Provider) -> Choice {
+    let i = p.index()
+    let hint: Option<Hint> = .None
+    if p == .Cursor && !c.cursor_imports.is_empty() { hint = .Some(.Export(c.cursor_imports[c.cursor_imports.len() - 1].clone())) }
+    else if !c.custom_homes[i].is_empty() { hint = .Some(.Folder(c.custom_homes[i][c.custom_homes[i].len() - 1].clone())) }
+    Choice { on: c.enabled[i], hint }
+}
+
+/// The rows against the latest snapshot. `look` also checks which default folders exist.
+pub fn connection_rows(c: Config, s: Snapshot, look: bool) -> Vec<Row> needs { std.sys.Fs, Variables, Native } {
+    let bare = Config {}
+    let rows: Vec<Row> = []
+    for p in PROVIDERS {
+        let choice = choice_of(c, p)
+        let r = Row { provider: p, on: choice.on, hint: choice.hint.clone() }
+        if choice.on {
+            let skip = if choice.hint is .Some(h) { path_key(h.path()) } else { "" }
+            if choice.hint is .Some(h) { r.hint_label = .Some(path_label(h.path(), c.privacy)) }
+            if look { for home in homes(p, bare) { if exists(home) && path_key(home) != skip { r.found.push(path_label(home, c.privacy)) } } }
+            for status in s.providers { if status.provider == p { r.caption = caption(c, status, choice); break } }
+        }
+        rows.push(r)
+    }
+    rows
+}
+priv fn caption(c: Config, s: Status, choice: Choice) -> Option<str> {
+    let parts: Vec<str> = []
+    if s.provider == .Cursor { if choice.hint is .Some(.Export(_)) { parts.push("CSV") } }
+    else if s.sources > 0 { parts.push(if s.sources == 1 { "1 file" } else { "${s.sources} files" }) }
+    if allowance(c, s) is .Some(a) { let a = plain_text(a); if !a.is_empty() { parts.push(a) } }
+    if parts.is_empty() { .None } else { .Some(joined(parts, SEPARATOR)) }
+}
+priv fn allowance(c: Config, s: Status) -> Option<str> {
+    let checked = s.checked_at is .Some(_)
+    if !c.online { return .Some(if checked { "Cached" } else { "Paused" }) }
+    if !s.stale && checked { return .Some(if s.plan is .Some(p) { plan_name(p) } else { "Live" }) }
+    if reported_error(s.detail) { return .Some(s.detail.clone()) }
+    if checked { return .Some("Cached") }
+    if s.detected { .Some("No sign-in") } else { .None }
+}
+priv fn reported_error(detail: str) -> bool {
+    let known: Vec<str> = [
+        "Paused in Connections", "Account history | across your machines", "Local history + live account limits", "Live account limits"
+        "Cached Cursor account history", "Credits as Kiro last showed them", "Detected on this device | no local usage yet"
+        "Import a usage CSV or enable account checks", "Connect a source to see usage"
+    ]
+    !(detail.is_empty() || known.contains(detail) || detail.ends_with("history files | local") || (detail.starts_with("Use ") && detail.contains("to create local history")))
+}
+pub fn plan_name(plan: str) -> str {
+    let out: Vec<str> = []
+    for part in plan.replace("-", "_").split("_") { out.push(capital(part)) }
+    joined(out, " ")
+}
+pub fn capital(s: str) -> str {
+    if s.is_empty() { return "" }
+    if s.byte(0) < 128 { "${std.text.upper(s[0..1].clone())}${s[1..]}" } else { s.clone() }
+}
+
+/// Puts `choices` in the settings, one for each provider in order. Only a new export is read. One
+/// that was moved since it was chosen must not keep the other tools from being changed.
+pub fn choose(mut c: Config, choices: Vec<Choice>) needs { std.sys.Fs, std.sys.Clock, Variables, Native } fails { Failed } {
+    for i in 0..6 {
+        let choice = choices[i]
+        if !(choice.hint is .Some(.Export(_))) || choice.hint == choice_of(c, PROVIDERS[i]).hint { continue }
+        if PROVIDERS[i] != .Cursor { fail Failed { why: "A usage export is only for Cursor" } }
+        if choice.hint is .Some(h) {
+            let _ = read_cursor_csv(h.path()) catch { Failed { why } => fail Failed { why: reject_text(why) } }
+        }
+    }
+    for i in 0..6 {
+        c.enabled[i] = choices[i].on
+        c.custom_homes[i] = if choices[i].hint is .Some(.Folder(p)) { [p.clone()] } else { [] }
+    }
+    c.cursor_imports = if choices[2].hint is .Some(.Export(p)) { [p.clone()] } else { [] }
+}
+
+/// Label for a hint or a discovered home. Privacy draws `Hidden`. An empty path draws `-`.
+pub fn path_label(path: str, privacy: bool) -> str {
+    if privacy { return "Hidden" }
+    let text = plain_text(display_path(path))
+    if text.is_empty() { EMPTY.clone() } else { text }
+}
+priv fn display_path(path: str) -> str {
+    if path.starts_with("\\\\?\\UNC\\") { "\\\\${path[8..]}" } else if path.starts_with("\\\\?\\") { path[4..].clone() } else { path.clone() }
+}
+priv fn path_key(path: str) -> str needs { std.sys.Fs } { std.text.lower(resolved(path)) }
+
+/// Dashes, dots and arrows from elsewhere, in the plain signs the app uses.
+pub fn plain_text(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in text.chars() {
+        let n = c
+        if n == '\n' || n == '\r' || n == '\t' { out.push_byte(' ') }
+        else if n == 0x2014 || n == 0x2013 || n == 0x2212 || (n >= 0x2190 && n <= 0x21ff) || n == 0x2794 || n == 0x279c || n == 0x27a1 || n == 0x27a4 || (n >= 0x2b05 && n <= 0x2b0d) || (n >= 0x2900 && n <= 0x297f) { out.push_byte('-') }
+        else if n == 0x2026 { out.push_str("...") }
+        else if n == 0x2022 || n == 0x00b7 || n == 0x2219 || n == 0x2027 { out.push_byte('|') }
+        else { let _ = out.push_scalar(c) }
+    }
+    out.to_str() ?? ""
+}
+priv fn reject_text(text: str) -> str {
+    let words: Vec<str> = []
+    for w in plain_text(text).split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+    if words.is_empty() { "The Cursor usage export could not be read" } else { joined(words, " ") }
+}
+pub fn joined(parts: Vec<str>, between: str) -> str {
+    let out = ""
+    for i in 0..parts.len() { if i > 0 { std.text.push(mut out, between) }; std.text.push(mut out, parts[i]) }
+    out
+}

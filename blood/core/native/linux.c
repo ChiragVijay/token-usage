@@ -6,6 +6,7 @@
 #include <libayatana-appindicator/app-indicator.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 // ---- the tray icon. GTK owns it and runs its own loop on a thread of its own.
 
@@ -206,6 +207,14 @@ int64_t tu_reg_write(const uint8_t *k, size_t kl, const uint8_t *n, size_t nl, u
 }
 int64_t tu_reg_delete(const uint8_t *k, size_t kl, const uint8_t *n, size_t nl) { return (void)k, (void)kl, (void)n, (void)nl, -1; }
 int64_t tu_folder(uint32_t which, uint8_t *out, size_t cap) { return (void)which, (void)out, (void)cap, -1; }
+int64_t tu_exe(uint8_t *out, size_t cap) { return readlink("/proc/self/exe", (char *)out, cap); }
+uint64_t tu_process_id(void) { return (uint64_t)getpid(); }
+uint64_t tu_process_of(const uint8_t *exe, size_t len) { return (void)exe, (void)len, 0; }
+uint64_t tu_stop(uint64_t process) { return (void)process, 0; }
+uint64_t tu_locked(const uint8_t *path, size_t len) { return (void)path, (void)len, 0; }
+uint64_t tu_exe_version(const uint8_t *path, size_t len) { return (void)path, (void)len, 0; }
+uint64_t tu_shortcut(const uint8_t *p, size_t pl, const uint8_t *t, size_t tl) { return (void)p, (void)pl, (void)t, (void)tl, 0; }
+uint64_t tu_open_file(const uint8_t *path, size_t len) { return (void)path, (void)len, 0; }
 int64_t tu_unwrap(const uint8_t *in, size_t len, uint8_t *out, size_t cap) { return (void)in, (void)len, (void)out, (void)cap, -1; }
 int64_t tu_aes_open(const uint8_t *key, size_t key_len, const uint8_t *nonce, size_t nonce_len, const uint8_t *sealed,
                     size_t sealed_len, uint8_t *out, size_t cap) {

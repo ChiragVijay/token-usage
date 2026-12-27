@@ -54,6 +54,18 @@ int64_t tu_reg_write(const uint8_t *key, size_t key_len, const uint8_t *name, si
 int64_t tu_reg_delete(const uint8_t *key, size_t key_len, const uint8_t *name, size_t name_len);
 // Folders the system names: 0 local app data, 1 roaming app data, 2 home, 3 system programs.
 int64_t tu_folder(uint32_t which, uint8_t *out, size_t out_cap);
+// The program that runs, and the installed copy of it. These answer 0 on Linux, which has no installer.
+int64_t tu_exe(uint8_t *out, size_t out_cap);
+uint64_t tu_process_id(void);
+uint64_t tu_process_of(const uint8_t *exe, size_t exe_len); // 0 when it is not running
+uint64_t tu_stop(uint64_t process);
+uint64_t tu_locked(const uint8_t *path, size_t path_len); // whether a running copy keeps it from being replaced
+uint64_t tu_exe_version(const uint8_t *path, size_t path_len); // higher for a newer one, 0 without
+uint64_t tu_shortcut(const uint8_t *path, size_t path_len, const uint8_t *target, size_t target_len);
+uint64_t tu_open_file(const uint8_t *path, size_t path_len);
+// inbox.c. Files inside the program: 0 the app's license, 1 the notices of what it is built from.
+uint64_t tu_embedded_len(uint32_t which);
+uint64_t tu_embedded_read(uint32_t which, uint8_t *out, size_t out_cap);
 // Cursor's saved login on Windows: AES-256-GCM with a key that Windows wraps for this account.
 int64_t tu_unwrap(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap);
 int64_t tu_aes_open(const uint8_t *key, size_t key_len, const uint8_t *nonce, size_t nonce_len,
