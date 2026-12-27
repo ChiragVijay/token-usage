@@ -1,0 +1,65 @@
+/// The updater's checks, as in the Rust version: a mistake here would replace a working program.
+namespace usage
+
+priv fn release_text(tag: str, draft: bool, early: bool, name: str) -> str {
+    "{\"tag_name\":\"$tag\",\"draft\":$draft,\"prerelease\":$early,\"assets\":[{\"name\":\"$name\",\"browser_download_url\":\"https://github.com/ChiragVijay/token-usage/releases/download/v0.3.0/$name\"}]}"
+}
+priv fn answer(body: str, current: str) -> Check { (try decide_update(std.bytes.of_str(body).view_of(), current, "token-usage.exe")).ok() ?? Check.Unsupported }
+
+test "versions compare numerically and accept a v prefix" {
+    assert release_version("v0.2.0") == release_version("0.2.0")
+    assert release_version("0.2.0") is .Some(_)
+    let (.Some(ten), .Some(nine)) = (release_version("0.10.0"), release_version("0.9.0")) else { assert false; return }
+    assert ten > nine
+    assert release_version("0.2.0-beta") is .None
+    assert release_version("v1") is .None
+}
+test "a damaged download is refused" {
+    let body = "{\"tag_name\":\"v1.0.0\",\"assets\":[{\"name\":\"token-usage-1.0.0.exe\",\"size\":9,\"digest\":\"sha256:EB0A2EB2\",\"browser_download_url\":\"https://github.com/ChiragVijay/token-usage/releases/download/v1.0.0/token-usage-1.0.0.exe\"}]}"
+    let found = answer(body, "0.4.0")
+    let .Available(offer) = found else { assert false; return }
+    assert offer.version == "1.0.0"
+    assert offer.size == .Some(9)
+    assert offer.sha256 == .Some("eb0a2eb2")
+    let good = Offer { version: "1.0.0", url: "", size: .Some(3), sha256: .Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") }
+    assert is_listed(std.bytes.of_str("abc").view_of(), good)
+    for wrong in ["abd", "ab", "abcd", ""] { assert !is_listed(std.bytes.of_str(wrong).view_of(), good) }
+    // A release without a listed hash still has its size checked.
+    let bare = Offer { version: "1.0.0", url: "", size: .Some(3) }
+    assert is_listed(std.bytes.of_str("abc").view_of(), bare)
+    assert !is_listed(std.bytes.of_str("ab").view_of(), bare)
+}
+test "a delayed version waits for a newer one or the next launch" {
+    assert offer_unasked("0.3.0", "0.2.0", .None)
+    assert offer_unasked("v0.3.0", "0.2.0", .None)
+    assert !offer_unasked("0.2.0", "0.2.0", .None)
+    assert !offer_unasked("0.1.9", "0.2.0", .None)
+    assert !offer_unasked("0.3.0", "0.2.0", .Some("0.3.0"))
+    assert !offer_unasked("0.2.9", "0.2.0", .Some("0.3.0"))
+    assert offer_unasked("0.3.1", "0.2.0", .Some("0.3.0"))
+    assert offer_unasked("0.10.0", "0.2.0", .Some("0.9.0"))
+}
+test "a running app looks again after a day" {
+    let day: u64 = LOOK_AGAIN * 1_000_000_000
+    let clock: i64 = 1_790_000_000_000_000_000
+    let next = NextLook { timer: day, clock: clock + day.to_i64() }
+    assert !next.due_at(0, clock)
+    assert next.due_at(day, clock + day.to_i64())
+    // The computer slept through the day, or the clock was set back a week.
+    assert next.due_at(1, clock + day.to_i64())
+    assert next.due_at(day, clock - 7 * day.to_i64())
+}
+test "only a newer, finished release with this system's download is offered" {
+    assert answer(release_text("v0.3.0", false, false, "token-usage.exe"), "0.2.0") is .Available(_)
+    assert answer(release_text("v0.3.0", false, false, "token-usage.exe"), "0.3.0") == .Current
+    assert answer(release_text("v0.3.0", false, false, "token-usage.exe"), "0.4.0") == .Current
+    assert answer(release_text("v0.9.0", true, false, "token-usage.exe"), "0.2.0") == .Current
+    assert answer(release_text("v0.9.0", false, true, "token-usage.exe"), "0.2.0") == .Current
+    assert answer(release_text("v0.9.0", false, false, "token-usage.dmg"), "0.2.0") == .MissingDownload("0.9.0")
+}
+test "downloads must come from this repository" {
+    assert trusted_download("https://github.com/ChiragVijay/token-usage/releases/download/v0.3.0/token-usage.exe")
+    assert !trusted_download("https://example.com/ChiragVijay/token-usage/releases/download/v0.3.0/token-usage.exe")
+    assert !trusted_download("https://github.com/other/token-usage/releases/download/v0.3.0/token-usage.exe")
+    assert !trusted_download("https://github.com/ChiragVijay/token-usage/releases/download/../../../../other/x.exe")
+}
