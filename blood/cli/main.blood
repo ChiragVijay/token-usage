@@ -34,7 +34,7 @@ priv fn answer(args: Vec<str>) -> str needs { std.sys.Fs, usage.Variables, std.s
     if args.contains("--refresh") || args.contains("--online") || s.refreshed_at is .None {
         let recent = std.sync.Mutex.new(usage.Recent {})
         let progress = std.sync.Channel.unbounded<usage.Snapshot>()
-        let fresh = try usage.collect(config, s, recent, progress)
+        let fresh = try usage.collect(config, move s, recent, progress)
         std.sync.Channel.release(move progress)
         let _ = std.sync.Mutex.into_inner(move recent)
         s = match move fresh { .Ok(s) => s, .Err(e) => fail usage.Failed { why: e.why.clone() } }

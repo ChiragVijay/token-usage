@@ -7,6 +7,7 @@
 #include <wchar.h>
 #include <windows.h>
 #include <windowsx.h>
+#include <shellscalingapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <dwmapi.h>
@@ -380,7 +381,8 @@ uint64_t tu_present(void) {
 }
 // The lock is taken before the window exists. A second launch waits: if the owner exits first, it
 // takes the lock over and opens the window instead of leaving none. Kept until the process ends.
-uint64_t tu_only_copy(uint64_t in_tray) {
+uint64_t tu_only_copy(uint64_t in_tray, const uint8_t *folder, size_t folder_len) {
+    (void)folder, (void)folder_len;
     SetLastError(0);
     HANDLE mutex = CreateMutexW(NULL, TRUE, L"Local\\dev.chirag.token-usage");
     if (!mutex) return 1; // opening is safer than leaving when the lock cannot be made
@@ -419,6 +421,23 @@ uint64_t tu_place(int32_t *rect, size_t len) {
 uint64_t tu_on_screen(int32_t x, int32_t y, int32_t w, int32_t h) {
     RECT r = {x, y, x + w, y + h};
     return MonitorFromRect(&r, MONITOR_DEFAULTTONULL) != NULL;
+}
+
+uint64_t tu_screen(int32_t x, int32_t y, int32_t *rect, size_t len) {
+    HMONITOR monitor = MonitorFromPoint((POINT){x, y}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO info = {.cbSize = sizeof info};
+    UINT dpi = GetDpiForSystem(), other = 0;
+    if (len < 4 || !GetMonitorInfoW(monitor, &info)) return 0;
+    GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpi, &other);
+    rect[0] = MulDiv(info.rcWork.left, 96, (int)dpi);
+    rect[1] = MulDiv(info.rcWork.top, 96, (int)dpi);
+    rect[2] = MulDiv(info.rcWork.right - info.rcWork.left, 96, (int)dpi);
+    rect[3] = MulDiv(info.rcWork.bottom - info.rcWork.top, 96, (int)dpi);
+    return 1;
+}
+void tu_leave(void) {
+    tu_tray_close();
+    ExitProcess(0);
 }
 
 // ---- choosing a file or folder, on a thread of its own so the window keeps drawing

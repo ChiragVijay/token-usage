@@ -15,7 +15,7 @@ env:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
@@ -34,13 +34,33 @@ jobs:
         shell: pwsh
         working-directory: blood
         run: ./scripts/windows-build.ps1
-      - name: Try it
+      - name: Try the native parts
+        shell: pwsh
+        working-directory: blood/out
+        run: ./probe.exe 2>&1 | Out-String | Write-Host; exit 0
+      - name: Keep the Rust build
+        id: rust
+        uses: actions/cache@v5
+        with:
+          path: |
+            target/release/token-usage.exe
+            target/release/usage.exe
+          key: rust-${{ runner.os }}-${{ hashFiles('src/**', 'Cargo.lock', 'Cargo.toml', 'assets/**') }}
+      - name: Build the Rust version
+        if: steps.rust.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          cargo fetch --locked
+          $t = [Diagnostics.Stopwatch]::StartNew()
+          cargo build --release --locked --offline
+          Write-Host "== rust exit $LASTEXITCODE after $([int]$t.Elapsed.TotalSeconds) s"
+      - name: Compare the two
         shell: pwsh
         working-directory: blood
-        run: ./scripts/windows-try.ps1
+        run: ./scripts/windows-compare.ps1 -Window
       - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: blood-windows
-          path: blood/out
+          path: blood/out/*.exe
           retention-days: 5

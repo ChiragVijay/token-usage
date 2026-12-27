@@ -42,7 +42,13 @@ uint64_t tu_notify_blocked(void); // may take a moment
 uint64_t tu_pick(int32_t id, uint32_t kind, const uint8_t *title, size_t title_len, const uint8_t *name, size_t name_len);
 // the main window
 uint64_t tu_title_bar(uint32_t background, uint32_t text, uint64_t dark);
-uint64_t tu_only_copy(uint64_t in_tray); // 0: another copy runs and has been shown
+// 0: another copy runs, and it has been shown unless this start was into the tray. On Linux the copy
+// that runs holds a lock in `folder` and answers beside it, with a TU_MENU event for each new start.
+uint64_t tu_only_copy(uint64_t in_tray, const uint8_t *folder, size_t folder_len);
+_Noreturn void tu_leave(void); // takes the tray icon away and ends the program
+// The work area of the screen at a physical point, or of the main screen: x, y, width, height in
+// logical pixels. 0 when unknown.
+uint64_t tu_screen(int32_t x, int32_t y, int32_t *rect, size_t rect_len);
 uint64_t tu_place(int32_t *rect, size_t rect_len); // x, y, width, height in logical pixels
 uint64_t tu_on_screen(int32_t x, int32_t y, int32_t w, int32_t h);
 uint64_t tu_present(void); // brings the window to the front

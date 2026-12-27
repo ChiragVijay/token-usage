@@ -1,0 +1,72 @@
+/// The main window: the bar on top, the page, and what lies over it.
+namespace token_usage.app
+
+pub fn main_window(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+    let t = s.theme()
+    let (w, h) = (v.width(), v.height())
+    let root = v.style(ui.Style { bg: some(t.bg), color: some(t.ink), font: face(BODY, REGULAR) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        keys(s, mut v)
+        v.col("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            top_bar(s, mut v, w)
+            match s.page {
+                .Usage => v.scroll("usage", ui.Box { h: .Fill }) { mut v => usage_page(s, mut v, w) }
+                .Activity => activity_page(s, mut v, w, h)
+                .Settings => v.scroll("settings", ui.Box { h: .Fill }) { mut v => settings_page(s, mut v, w, h) }
+            }
+        }
+        detail_card(s, mut v, w, h)
+        if s.page == .Activity { menu_list(s, mut v, w, h) }
+        update_banner(s, mut v)
+        toast(s, mut v)
+        tip(s, mut v, w)
+    }
+}
+priv fn toast(s: State, mut v: ui.View<Msg>) {
+    if s.toast.is_empty() { return () }
+    let t = s.theme()
+    let cover = v.style(ui.Style { overlay: true, blocks_input: false })
+    let st = v.style(ui.Style { bg: some(t.ink), radius: PANEL_RADIUS, shadow_blur: 15.0, shadow_dy: 8.0, shadow_alpha: 0.14, pad: ui.Insets.xy(16.0, 12.0) })
+    v.col("toast", ui.Box { h: .Fill, justify: .End, align: .End, style: cover, pad: ui.Insets.all(24.0) }) { mut v =>
+        v.row("note", ui.Box { w: .Hug, max_w: 480.0, style: st }) { mut v =>
+            let font = face(BODY, REGULAR)
+            if v.measure_text(s.toast, font) > 440.0 { write(mut v, "text", s.toast, BODY, REGULAR, t.panel) } else { say(mut v, "text", s.toast, BODY, REGULAR, t.panel) }
+        }
+    }
+}
+/// The name of the control the pointer rests on, under it.
+priv fn tip(s: State, mut v: ui.View<Msg>, width: f32) {
+    if !s.tip_shown || s.tip.is_empty() { return () }
+    let t = s.theme()
+    let wide = v.measure_text(s.tip, face(CAPTION, REGULAR)) + 18.0
+    let x = std.num.max(std.num.min(s.tip_at.x + s.tip_at.w / 2.0 - wide / 2.0, width - wide - 8.0), 8.0)
+    let st = v.style(ui.Style { bg: some(t.panel), border_w: 1.0, border: some(t.line), radius: 6.0, shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.14, pad: ui.Insets.xy(8.0, 4.0) })
+    floating(mut v, "tip", x, s.tip_at.y + s.tip_at.h + 6.0) { mut v =>
+        v.row("text", ui.Box { w: fixed(wide), justify: .Center, style: st }) { mut v => say(mut v, "text", s.tip, CAPTION, REGULAR, t.ink) }
+    }
+}
+priv fn chord(mut v: ui.View<Msg>, ch: u8, shift: bool, move msg: Msg) {
+    let key: ui.KeyIn = .Char { ch: ch.to_u32() }
+    let again = msg.clone()
+    v.key(key, ui.Mods { ctrl: true, shift }, move msg)
+    v.key(key, ui.Mods { cmd: true, shift }, move again)
+}
+priv fn letter(mut v: ui.View<Msg>, ch: u8, move msg: Msg) { v.key(ui.KeyIn.Char { ch: ch.to_u32() }, ui.Mods {}, move msg) }
+priv fn keys(s: State, mut v: ui.View<Msg>) {
+    chord(mut v, 'r', false, .Refresh)
+    chord(mut v, 'p', false, .Privacy)
+    chord(mut v, 'q', false, .Quit)
+    chord(mut v, '1', false, .Mode(.Limits))
+    chord(mut v, '2', false, .Mode(.Cost))
+    chord(mut v, '3', false, .Mode(.Tokens))
+    chord(mut v, '4', false, .Page(.Activity))
+    chord(mut v, ',', false, .Page(.Settings))
+    // Shift may already be in the character, and which one it gives depends on the keyboard.
+    let plain: [u8; 4] = ['1', '2', '3', '4']
+    let shifted: [u8; 4] = ['!', '@', '#', '$']
+    for i in 0..4 { chord(mut v, plain[i], true, .Period(RANGES[i])); chord(mut v, shifted[i], true, .Period(RANGES[i])) }
+    letter(mut v, 'l', .Mode(.Limits))
+    letter(mut v, 'c', .Mode(.Cost))
+    letter(mut v, 't', .Mode(.Tokens))
+    v.key(.Escape, ui.Mods {}, .Escape)
+}

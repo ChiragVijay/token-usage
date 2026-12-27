@@ -1,6 +1,8 @@
-// Times a window from outside, the same way for any program: how long until it is on the screen and
+// Measures a program from outside, the same way for any program.
+// cc -O2 measure.c -lX11 -lXdamage -lXtst -o measure
+// ./measure run TIMES PROGRAM [ARGS]: time and memory of a command.
+// ./measure window TITLE IDLE_SECONDS PROGRAM [ARGS]: how long until a window is on the screen and
 // has drawn, how long a key takes to change it, and the processor time and memory it uses.
-// cc -O2 window.c -lX11 -lXdamage -lXtst -o window; ./window TITLE IDLE_SECONDS PROGRAM [ARGS]
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/XTest.h>
@@ -12,10 +14,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
+#define KEYS 60
 static Display *d;
 static int damage_event;
 static pid_t child;
@@ -70,6 +74,26 @@ static double quiet(double for_ms, double limit) { // when it last changed befor
     while (ms() < stop && (at = changed(for_ms)) >= 0) last = at;
     return last;
 }
+// A sum of three lines across the window. Some programs show the same picture again for a while after
+// a key, so only a different sum counts as an answer.
+static unsigned long picture(Window w) {
+    XWindowAttributes a;
+    unsigned long sum = 5381;
+    if (!XGetWindowAttributes(d, w, &a)) return 0;
+    for (int part = 1; part < 6; part += 2) {
+        XImage *i = XGetImage(d, w, 0, a.height * part / 8, a.width, 1, AllPlanes, ZPixmap);
+        if (!i) return 0;
+        for (int b = 0; b < i->bytes_per_line; b++) sum = sum * 33 + (unsigned char)i->data[b];
+        XDestroyImage(i);
+    }
+    return sum;
+}
+static double altered(Window w, unsigned long before, double limit) {
+    double stop = ms() + limit, at;
+    while ((at = changed(stop - ms())) >= 0)
+        if (picture(w) != before) return at;
+    return -1;
+}
 static bool is_drawn(Window w) { // more than one color in a line across the window
     XWindowAttributes a;
     if (!XGetWindowAttributes(d, w, &a) || a.map_state != IsViewable) return false;
@@ -105,9 +129,34 @@ static int by_value(const void *a, const void *b) { return *(double *)a > *(doub
 static void spread(const char *name, double *v, int n) {
     if (!n) return;
     qsort(v, n, sizeof *v, by_value);
-    printf("%s_median %.2f\n%s_p95 %.2f\n%s_worst %.2f\n", name, v[n / 2], name, v[(int)(n * .95)], name, v[n - 1]);
+    printf("%s_best %.2f\n%s_median %.2f\n%s_p95 %.2f\n%s_worst %.2f\n", name, v[0], name, v[n / 2], name, v[(int)(n * .95)], name, v[n - 1]);
+}
+static int run(int times, char **program) {
+    double wall[200], used[200], peak[200];
+    for (int i = 0; i < times && i < 200; i++) {
+        double start = ms();
+        int status;
+        struct rusage u;
+        if (!(child = fork())) {
+            freopen("/dev/null", "w", stdout);
+            execvp(program[0], program);
+            _exit(127);
+        }
+        wait4(child, &status, 0, &u);
+        if (status) return fprintf(stderr, "%s failed\n", program[0]), 1;
+        wall[i] = ms() - start;
+        used[i] = u.ru_utime.tv_sec * 1e3 + u.ru_utime.tv_usec / 1e3 + u.ru_stime.tv_sec * 1e3 + u.ru_stime.tv_usec / 1e3;
+        peak[i] = u.ru_maxrss / 1024.;
+    }
+    spread("wall_ms", wall, times);
+    spread("cpu_ms", used, times);
+    spread("peak_mb", peak, times);
+    return 0;
 }
 int main(int argc, char **argv) {
+    if (argc > 3 && !strcmp(argv[1], "run")) return run(atoi(argv[2]), argv + 3);
+    if (argc < 5) return fputs("see the top of measure.c\n", stderr), 1;
+    argv++;
     setvbuf(stdout, NULL, _IOLBF, 0);
     d = XOpenDisplay(NULL);
     int error;
@@ -141,21 +190,20 @@ int main(int argc, char **argv) {
     XTestFakeButtonEvent(d, 1, True, 0);
     XTestFakeButtonEvent(d, 1, False, 0);
     quiet(400, 3000);
-    double first[90], full[90];
+    double seen[KEYS];
     int n = 0;
     KeySym keys[] = {XK_c, XK_t, XK_l};
     double used = cpu();
-    for (int i = 0; i < 90; i++) {
+    for (int i = 0; i < KEYS; i++) {
+        unsigned long before = picture(w);
         double at = ms();
         key(keys[i % 3]);
-        double seen = changed(500);
-        if (seen < 0) continue;
-        first[n] = seen - at;
-        full[n++] = quiet(60, 1000) - at;
+        double answer = altered(w, before, 500);
+        if (answer >= 0) seen[n++] = answer - at;
+        usleep(60000);
     }
-    printf("key_changes %d\nkey_cpu_ms %.2f\n", n, (cpu() - used) / 90);
-    spread("key_first_ms", first, n);
-    spread("key_done_ms", full, n);
+    printf("key_changes %d\nkey_cpu_ms %.2f\n", n, (cpu() - used) / KEYS);
+    spread("key_ms", seen, n);
     // The pointer goes down and up the page for 4 seconds, 125 moves a second.
     key(XK_c);
     quiet(300, 2000);

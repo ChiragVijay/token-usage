@@ -25,10 +25,10 @@ priv fn read_history(i: u64, config: Config, folders: Vec<str>, store: Mutex<Db>
 
 /// Scans every account at once. Allowance checks are published through `progress` as soon as they
 /// return, without waiting for the other accounts or for local history.
-pub fn collect(config: Config, previous: Snapshot, recent: Mutex<Recent>, progress: std.sync.Channel<Snapshot>) -> Snapshot
+pub fn collect(config: Config, move previous: Snapshot, recent: Mutex<Recent>, progress: std.sync.Channel<Snapshot>) -> Snapshot
     needs { std.sys.Fs, Variables, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Native } fails { Failed } {
     let store = Mutex.new(open_store()?)
-    let s = previous.clone()
+    let s = move previous
     s.normalize()
     s.notices.clear()
     for p in PROVIDERS {
@@ -41,6 +41,7 @@ pub fn collect(config: Config, previous: Snapshot, recent: Mutex<Recent>, progre
     // replace it.
     if config.cursor_imports.is_empty() { s.records.retain { r => r.provider != .Cursor || r.source == CURSOR_ACCOUNT } }
 
+    let shown: u64 = 0
     let news = std.sync.Channel.unbounded<News>()
     let errors: [Option<str>; 6] = [.None, .None, .None, .None, .None, .None]
     let done: [bool; 6] = [false; 6]
@@ -74,8 +75,9 @@ pub fn collect(config: Config, previous: Snapshot, recent: Mutex<Recent>, progre
             for p in PROVIDERS { if config.enabled[p.index()] { describe(mut s.providers[p.index()], errors[p.index()], done[p.index()], config.online) } }
             s.records.sort_by { (a: Record, b: Record) -> Ordering => b.at.cmp(a.at) }
             s.refreshed_at = .Some(std.time.wall_ns())
-            let _ = progress.send(s.clone())
-            let _ = Native.wake()
+            // Accounts report in bursts. A few copies on the way are enough, the result follows.
+            let now = std.sys.Clock.now()
+            if pending > 0 && (shown == 0 || now - shown >= 300_000_000) { shown = now; let _ = progress.send(s.clone()) }
         }
         Vec.drain_with(move tasks) { move t => t.join_ok() }
     }

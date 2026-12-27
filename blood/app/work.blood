@@ -1,0 +1,195 @@
+/// The threads behind the window. Each takes its work from a channel and answers on `news`, which
+/// also wakes the window. Nothing asks again and again.
+namespace token_usage.app
+
+/// The files inside the program, in app/native/window.c.
+pub shareable extern service Files {
+    fn wake_window(host: u64) -> u64 = "tuw_wake_window"
+    fn len(which: u32) -> u64 = "tuw_file_len"
+    fn read(which: u32, mut out: [u8]) -> u64 = "tuw_file_read"
+    fn icon(which: u32, size: u32, rgb: u32, on: u32, mut out: [u8]) -> u64 = "tuw_icon"
+}
+pub const APP_ICON: u32 = 6
+pub const TRAY_ICONS: u32 = 7
+pub fn file(which: u32) -> std.bytes.Bytes needs { Files } {
+    let n = Files.len(which)
+    let out = std.bytes.Bytes.zeroed(n)
+    let _ = Files.read(which, mut out.slice_mut(0, n))
+    out
+}
+
+/// The history without its records.
+pub struct Head { pub live: usage.Snapshot, pub has_records: [bool; 6] }
+priv fn head_of(s: usage.Snapshot) -> Head {
+    let has: [bool; 6] = [false; 6]
+    for r in s.records { has[r.provider.index()] = true }
+    Head { live: usage.Snapshot { records: [], providers: s.providers.clone(), refreshed_at: s.refreshed_at, notices: s.notices.clone() }, has_records: has }
+}
+@derive(Copy, Eq) pub enum Kind { Overview, Month, Today }
+
+pub enum News {
+    /// The cached history, read from disk after the window opens.
+    Loaded(Option<Head>)
+    Update(Head)
+    /// The refresh is over, with what went wrong.
+    Done(Option<str>)
+    Prices
+    Say(str)
+    Analysis { kind: Kind, scope: Scope, value: usage.Analysis }
+    Insights { scope: Scope, value: usage.Insights }
+    Found { wish: Wish, value: Found }
+    Rows { key: (u64, u64), rows: Vec<usage.Row> }
+    Connected { config: usage.Config, rows: Vec<usage.Row> }
+    NotConnected(str)
+    Checked { manual: bool, result: Result<usage.Check, usage.Failed> }
+    Installed(Result<usage.Installed, usage.Failed>)
+    System(System)
+}
+/// For the thread that adds up the history.
+pub enum Sum {
+    Analysis { kind: Kind, scope: Scope, config: usage.Config, now: i64 }
+    Insights { scope: Scope, config: usage.Config, now: i64 }
+    Find { wish: Wish, now: i64 }
+    Export { path: str, period: usage.Period, only: Option<usage.Provider>, config: usage.Config, found: bool }
+}
+/// For the thread that talks to the system and the disk.
+pub enum Errand {
+    Save(usage.Config)
+    Place(usage.Place)
+    Told(usage.Told)
+    Notify(usage.Notice)
+    System { alerts: bool }
+    Startup(bool)
+    Rows { key: (u64, u64), config: usage.Config, live: usage.Snapshot }
+    Connect { config: usage.Config, live: usage.Snapshot, choices: Vec<usage.Choice> }
+}
+/// For the thread that waits on the network.
+pub enum Trip { Check(bool), Install(usage.Offer) }
+
+pub fn tell(news: std.sync.Channel<News>, move item: News) needs { usage.Native } {
+    let _ = news.send(move item)
+    let _ = usage.Native.wake()
+}
+
+pub fn refresh_thread(jobs: std.sync.Channel<usage.Config>, history: Mutex<usage.Snapshot>, partial: std.sync.Channel<usage.Snapshot>, news: std.sync.Channel<News>)
+    needs { std.sys.Fs, usage.Variables, std.sys.Clock, std.sys.Process, std.tasks.Tasks, usage.Native } {
+    let cached = load_cached()
+    if cached is .Some(_) && move cached is .Some(s) {
+        for i in 0..s.providers.len() { s.providers[i].stale = true }
+        let head = head_of(s)
+        history.with { mut h => h = move s }
+        tell(news, .Loaded(.Some(move head)))
+    } else { tell(news, .Loaded(.None)) }
+    let recent = Mutex.new(usage.Recent {})
+    while true {
+        let .Ok(config) = try jobs.recv() else { break }
+        let previous = history.with { h => h.clone() }
+        match try usage.collect(config, move previous, recent, partial) {
+            .Ok(s) => {
+                let head = head_of(s)
+                history.with { mut h => h = s.clone() }
+                tell(news, .Update(move head))
+                tell(news, .Done(.None))
+            }
+            .Err(e) => tell(news, .Done(.Some(e.why.clone())))
+        }
+    }
+    let _ = Mutex.into_inner(move recent)
+}
+priv fn load_cached() -> Option<usage.Snapshot> needs { std.sys.Fs, usage.Variables, std.sys.Clock, usage.Native } {
+    let db = usage.open_store() catch { usage.Failed { .. } => return .None }
+    let s = try usage.load_snapshot(db)
+    db.close()
+    s.ok() ?? .None
+}
+/// Accounts report in bursts, and each partial result is shown as it comes.
+pub fn partial_thread(partial: std.sync.Channel<usage.Snapshot>, history: Mutex<usage.Snapshot>, news: std.sync.Channel<News>) needs { usage.Native } {
+    while true {
+        let .Ok(s) = try partial.recv() else { break }
+        let head = head_of(s)
+        history.with { mut h => h = move s }
+        tell(news, .Update(move head))
+    }
+}
+pub fn sum_thread(jobs: std.sync.Channel<Sum>, history: Mutex<usage.Snapshot>, prices: Mutex<usage.Prices>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Clock, usage.Native } {
+    let order = Order {}
+    while true {
+        let .Ok(job) = try jobs.recv() else { break }
+        match move job {
+            .Analysis { kind, scope, config, now } => {
+                let value = history.with { h => prices.with { p => usage.analyze(h, config, p, scope.period, .None, now) } }
+                tell(news, .Analysis { kind, scope, value })
+            }
+            .Insights { scope, config, now } => {
+                let value = history.with { h => prices.with { p => usage.insights(h, config, p, scope.period, .None, now) } }
+                tell(news, .Insights { scope, value })
+            }
+            .Find { wish, now } => {
+                let value = history.with { h => prices.with { p => order.find(h, p, wish, now) } }
+                tell(news, .Found { wish, value })
+            }
+            .Export { path, period, only, config, found } => {
+                let saved = history.with { h => prices.with { p =>
+                    if found { try usage.export_csv(path, order.records(h), config, p, period, only) } else { try usage.export_csv(path, h, config, p, period, only) }
+                } }
+                tell(news, .Say(match saved { .Ok(n) => "Exported $n usage records", .Err(e) => e.why.clone() }))
+            }
+        }
+    }
+}
+pub fn errand_thread(jobs: std.sync.Channel<Errand>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Clock, usage.Variables, usage.Native, Files } {
+    usage.follow_moved_app()
+    while true {
+        let .Ok(job) = try jobs.recv() else { break }
+        match move job {
+            .Save(config) => if (try usage.save_config(config)) is .Err(e) { tell(news, .Say(e.why.clone())) }
+            .Place(place) => { let _ = try usage.save_place(place) }
+            .Told(told) => { let _ = try usage.save_told(told) }
+            .Notify(notice) => { let _ = usage.Native.notify(notice.title, notice.body, icon_file()) }
+            .System { alerts } => tell(news, .System(system_now(alerts)))
+            .Startup(on) => {
+                if (try usage.set_startup(on)) is .Err(e) { tell(news, .Say(e.why.clone())) }
+                tell(news, .System(system_now(false)))
+            }
+            .Rows { key, config, live } => tell(news, .Rows { key, rows: usage.connection_rows(config, live, true) })
+            .Connect { config, live, choices } => {
+                let next = config.clone()
+                match try usage.choose(mut next, choices) {
+                    .Ok(_) => { let rows = usage.connection_rows(next, live, true); tell(news, .Connected { config: next, rows }) }
+                    .Err(e) => tell(news, .NotConnected(e.why.clone()))
+                }
+            }
+        }
+    }
+}
+/// With alerts off, the system is not asked about notifications at all.
+priv fn system_now(alerts: bool) -> System needs { std.sys.Fs, usage.Variables, usage.Native } {
+    System { startup: usage.startup_state(), alerts_blocked: alerts && usage.Native.notify_blocked() == 1 }
+}
+/// The app's icon as a file, which is how the system asks for it. Notifications show without it
+/// when it cannot be written.
+priv fn icon_file() -> str needs { std.sys.Fs, usage.Variables, usage.Native, Files } {
+    let path = usage.own_file("icon.png")
+    let same = if (try std.sys.Fs.stat(path)).ok() is .Some(s) { s.len == Files.len(APP_ICON) } else { false }
+    if same || (try usage.save_own("icon.png", file(APP_ICON))).is_ok() { path } else { "" }
+}
+pub fn trip_thread(jobs: std.sync.Channel<Trip>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, usage.Variables, usage.Native } {
+    while true {
+        let .Ok(job) = try jobs.recv() else { break }
+        match move job {
+            .Check(manual) => tell(news, .Checked { manual, result: try usage.check_update() })
+            .Install(offer) => tell(news, .Installed(try usage.install_update(offer)))
+        }
+    }
+}
+/// The prices on disk at once, and then newer ones when they are over a day old.
+pub fn price_thread(online: bool, prices: Mutex<usage.Prices>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Clock, usage.Variables, usage.Native } {
+    let held = usage.load_prices(false)
+    let fresh = held.are_fresh()
+    prices.with { mut p => p = move held }
+    tell(news, .Prices)
+    if !online || fresh { return () }
+    let newer = usage.load_prices(true)
+    prices.with { mut p => p = move newer }
+    tell(news, .Prices)
+}

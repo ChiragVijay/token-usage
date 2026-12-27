@@ -1,0 +1,180 @@
+/// Stacked columns, one per hour or day, and the small version under the limits.
+namespace token_usage.app
+
+const CHART: f32 = 226.0
+const AXIS: f32 = 52.0
+
+priv fn bucket_value(b: usage.Bucket, p: usage.Provider, cost: bool) -> f64 { if cost { b.cost[p.index()] } else { b.tokens[p.index()].to_f64() } }
+/// Tools with something in the range, the largest first, so it sits on the axis.
+priv fn series(a: usage.Analysis, cost: bool) -> Vec<usage.Provider> {
+    let sums: [f64; 6] = [0.0; 6]
+    for b in a.buckets { for p in usage.PROVIDERS { sums[p.index()] += bucket_value(b, p, cost) } }
+    let out: Vec<usage.Provider> = []
+    for p in usage.PROVIDERS { if sums[p.index()] > 0.0 { out.push(p) } }
+    out.sort_by { (x: usage.Provider, y: usage.Provider) -> Ordering => if sums[x.index()] > sums[y.index()] { .Less } else if sums[x.index()] < sums[y.index()] { .Greater } else { .Equal } }
+    out
+}
+/// Rounded axis ceiling: a step, and how many of them reach at least `most`.
+@derive(Copy) pub struct Scale { pub step: f64, pub ticks: u64 }
+pub fn nice_scale(most: f64) -> Scale {
+    if most <= 0.0 || most.is_nan() || most.is_infinite() { return Scale { step: 1.0, ticks: 1 } }
+    let raw = most / 4.0
+    let magnitude = std.f64.pow(10.0, std.f64.floor(std.f64.log10(raw)))
+    let nice: f64 = 10.0
+    for step in [1.0f64, 2.0, 2.5, 5.0, 10.0] { if raw / magnitude <= step + 1e-9 { nice = step; break } }
+    let step = nice * magnitude
+    Scale { step, ticks: std.num.clamp(-std.f64.floor(-(most / step - 1e-9)), 1.0, 4.0).to_u64() }
+}
+/// Compact axis numbers: 0, 250, 1.5K, 2M.
+pub fn short_number(x: f64) -> str {
+    let (scaled, suffix): (f64, str) = if x >= 1e9 { (x / 1e9, "B") } else if x >= 1e6 { (x / 1e6, "M") } else if x >= 1e3 { (x / 1e3, "K") } else { (x, "") }
+    if scaled >= 100.0 || scaled - std.f64.floor(scaled) < 1e-6 { return "${usage.fixed(scaled, 0)}$suffix" }
+    let text = usage.fixed(scaled, 1)
+    "${if text.ends_with(".0") { text[0..text.len() - 2].clone() } else { text }}$suffix"
+}
+pub fn short_money(x: f64, step: f64) -> str { if step < 0.1 { "$$${usage.fixed(x, 2)}" } else if step < 1.0 { "$$${usage.fixed(x, 1)}" } else { "$$${short_number(x)}" } }
+
+/// One column. Only its top is round. The colors are mixed with the page, so a faded column does
+/// not show where its two pieces meet.
+priv fn piece(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, round: f32, ink: u32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill: paint(ink), radius: round })
+    if round > 0.0 && h > round { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: y + round, w, h: h - round }, fill: paint(ink) }) }
+}
+/// The last 30 days at a glance, without an axis.
+pub fn spark(s: State, mut v: ui.View<Msg>, a: usage.Analysis, width: f32) {
+    let shown = series(a, true)
+    let cost = !shown.is_empty()
+    if !cost { shown = series(a, false) }
+    let most: f64 = 0.0
+    for b in a.buckets { let sum: f64 = 0.0; for p in shown { sum += bucket_value(b, p, cost) }; most = std.num.max(most, sum) }
+    v.stack("columns", ui.Box { h: fixed(52.0) }) { mut v =>
+        if most <= 0.0 { return () }
+        let slot = width / a.buckets.len().to_f32()
+        let w = std.num.max(slot - 4.0, 1.0)
+        for i in 0..a.buckets.len() {
+            let base: f32 = 52.0
+            for p in shown {
+                let tall = (bucket_value(a.buckets[i], p, cost) / most).to_f32() * 52.0
+                if tall <= 0.0 { continue }
+                let h = std.num.max(tall - 1.0, 1.0)
+                piece(mut v, i.to_f32() * slot + (slot - w) / 2.0, base - h, w, h, 0.0, hue(p, s.config.dark))
+                base -= tall
+            }
+        }
+    }
+}
+/// "Nov 24" or "14:00". Long adds the weekday.
+priv fn bucket_name(s: State, start: i64, long: bool) -> str needs { std.sys.Clock } {
+    if s.period.bucket_seconds() < 86400 { return "${usage.clock_text(start)[0..2]}:00" }
+    if !long { return usage.day_text(start) }
+    let ago = -usage.days_between(start, s.now)
+    "${if ago == 0 { "Today" } else if ago == 1 { "Yesterday" } else { usage.day_name(start)[0..3].clone() }}, ${usage.day_text(start)}"
+}
+/// Which columns carry a date, counted back from the newest one. A narrow window has room for
+/// fewer.
+priv fn labelled(i: u64, slots: u64, hourly: bool, slot: f32) -> bool {
+    if hourly { return i % 6 == 0 && (slot * 7.0 >= 60.0 || (slots - 1 - i) % 2 == 0) }
+    let every: u64 = if slots <= 10 { 1 } else if slots <= 45 { 7 } else { 21 }
+    (slots - 1 - i) % every == 0 && (slots <= 10 || i >= 2) && (slot * 7.0 >= 60.0 || slots <= 10 || (slots - 1 - i) % 2 == 0)
+}
+
+pub fn chart(s: State, mut v: ui.View<Msg>, a: usage.Analysis, cost: bool, full: f32) needs { std.sys.Clock } {
+    let t = s.theme()
+    let dark = s.config.dark
+    let hourly = s.period.bucket_seconds() < 86400
+    let shown = series(a, cost)
+    let count = a.buckets.len()
+    // Today keeps room for the hours still to come.
+    let slots = std.num.max(count, if s.period == .Today { 24 } else { 1 })
+    let sums: Vec<f64> = []
+    let most: f64 = 0.0
+    for b in a.buckets { let sum: f64 = 0.0; for p in shown { sum += bucket_value(b, p, cost) }; sums.push(sum); most = std.num.max(most, sum) }
+    let scale = nice_scale(most)
+    let top = scale.step * scale.ticks.to_f64()
+    let hovered: Option<u64> = if s.column is .Some(i) && i < count { .Some(i) } else { .None }
+    let spotted: Option<usage.Provider> = if s.group == .Tool && s.spot is .Some(p) && shown.contains(p) { .Some(p) } else { .None }
+    let width = full - AXIS
+    let slot = width / slots.to_f32()
+    v.col("columns", ui.Box { gap: 8.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+        v.row("plot", ui.Box { h: fixed(CHART) }) { mut v =>
+            v.stack("axis", ui.Box { w: fixed(AXIS), h: .Fill }) { mut v =>
+                for i in 0..=scale.ticks {
+                    if s.config.privacy { break }
+                    let x = top - scale.step * i.to_f64()
+                    let y = CHART * i.to_f32() / scale.ticks.to_f32() - 8.0
+                    let _ = v.paint_text(if cost { short_money(x, scale.step) } else { short_number(x) }, ui.PaintText { at: ui.Rect { x: 0.0, y, w: AXIS - 4.0, h: 16.0 }, color: paint(t.faint), font: ui.Font { line_height: 16.0, ..face(12.0, FIGURES) } })
+                }
+            }
+            v.stack("area", ui.Box { w: fixed(width), h: .Fill }) { mut v =>
+                for i in 0..=scale.ticks { block(mut v, 0.0, CHART * i.to_f32() / scale.ticks.to_f32(), width, 1.0, if i == scale.ticks { t.line } else { t.grid }) }
+                let gap = std.num.min(if slots > 60 { 2.0 } else if slots > 20 { 6.0 } else { 10.0 }, slot * 0.4)
+                let seam: f32 = if slots > 60 { 1.0 } else { 2.0 }
+                let w = std.num.max(slot - gap, 1.0)
+                for i in 0..count {
+                    let last: u64 = 0
+                    for k in 0..shown.len() { if bucket_value(a.buckets[i], shown[k], cost) > 0.0 { last = k } }
+                    let base = CHART
+                    for k in 0..shown.len() {
+                        let tall = (bucket_value(a.buckets[i], shown[k], cost) / top).to_f32() * CHART
+                        if tall <= 0.0 { continue }
+                        let h = std.num.max(tall - seam, 1.0)
+                        let strength: f32 = if spotted is .Some(p) { if p == shown[k] { 1.0 } else { 0.14 } } else if hovered is .Some(at) { if at == i { 1.0 } else { 0.3 } } else { 1.0 }
+                        let ink = hue(shown[k], dark)
+                        piece(mut v, i.to_f32() * slot + (slot - w) / 2.0, base - h, w, h, if k == last { std.num.min(5.0, std.num.min(w / 2.0, h)) } else { 0.0 }, if strength < 1.0 { mix(ink, t.bg, strength) } else { ink })
+                        base -= tall
+                    }
+                }
+                if most <= 0.0 {
+                    v.row("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "text", if s.loading { "Loading history" } else { "No usage in this range" }, CAPTION, REGULAR, t.faint) }
+                }
+                if hovered is .Some(i) { chart_card(s, mut v, a.buckets[i], shown, sums[i], cost, i, slots, slot, width) }
+            }
+            v.on_input { move e =>
+                match e.kind {
+                    .Move => {
+                        let i = if e.x >= 0.0 && e.x < width { (e.x / slot).to_u64() } else { count }
+                        if i < count { if s.column == .Some(i) { .Pass } else { .Send(.Column(i)) } } else if s.column is .Some(_) { .Send(.NoColumn) } else { .Pass }
+                    }
+                    .Leave => if s.column is .Some(_) { .Send(.NoColumn) } else { .Pass }
+                    _ => .Pass
+                }
+            }
+        }
+        v.stack("labels", ui.Box { h: fixed(16.0) }) { mut v =>
+            for i in 0..slots {
+                if !labelled(i, slots, hourly, slot) { continue }
+                let text = if hourly { "${if i < 10 { "0" } else { "" }}$i:00" } else if i < count { bucket_name(s, a.buckets[i].start, false) } else { "" }
+                let at_end = i + 1 == slots && slots > 10
+                let x = AXIS + (if at_end { width - 64.0 } else { (i.to_f32() + 0.5) * slot - 32.0 })
+                let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { x, y: 0.0, w: 64.0, h: 16.0 }, color: paint(t.faint), font: ui.Font { line_height: 16.0, align: if at_end { .Right } else { .Center }, ..face(12.0, FIGURES) } })
+            }
+        }
+    }
+}
+/// The hovered column in words: each tool in it, and the total.
+priv fn chart_card(s: State, mut v: ui.View<Msg>, b: usage.Bucket, shown: Vec<usage.Provider>, total: f64, cost: bool, i: u64, slots: u64, slot: f32, width: f32) needs { std.sys.Clock } {
+    let t = s.theme()
+    let dark = s.config.dark
+    let parts: Vec<Part> = []
+    for p in shown { let x = bucket_value(b, p, cost); if x > 0.0 { parts.push(Part { provider: p, value: x }) } }
+    sort_parts(mut parts)
+    let x = if i.to_f32() < slots.to_f32() * 0.6 { (i + 1).to_f32() * slot + 8.0 } else { i.to_f32() * slot - 8.0 - 214.0 }
+    let st = v.style(ui.Style { bg: some(if dark { 0x2a2c31 } else { 0xffffff }), radius: 10.0, shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: if dark { 0.45 } else { 0.18 }, pad: ui.Insets.xy(12.0, 10.0) })
+    v.col("card-place", ui.Box { pad: ui.Insets { left: std.num.max(x, 0.0) } }) { mut v =>
+        v.col("card", ui.Box { w: fixed(214.0), gap: 4.7, style: st }) { mut v =>
+            say(mut v, "day", bucket_name(s, b.start, true), CAPTION, REGULAR, t.muted)
+            for k in 0..parts.len() {
+                v.row_ix(k, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    mark(mut v, "mark", 8.0, 2.0, hue(parts[k].provider, dark))
+                    write(mut v, "name", parts[k].provider.account_name(), CAPTION, REGULAR, t.ink)
+                    say(mut v, "value", if cost { s.money(parts[k].value) } else { s.number(parts[k].value.to_u64()) }, CAPTION, FIGURES, t.ink)
+                }
+            }
+            hairline(mut v, "line", t.line)
+            v.row("total", ui.Box { justify: .SpaceBetween }) { mut v =>
+                say(mut v, "name", "Total", CAPTION, BOLD, t.ink)
+                say(mut v, "value", if cost { s.money(total) } else { s.number(total.to_u64()) }, CAPTION, FIGURES_BOLD, t.ink)
+            }
+        }
+    }
+}

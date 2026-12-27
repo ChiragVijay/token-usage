@@ -1,0 +1,107 @@
+/// Colors, type and spacing. The numbers are those of the Rust version.
+namespace token_usage.app
+
+@derive(Copy)
+pub struct Theme {
+    pub bg: u32
+    pub panel: u32
+    pub ink: u32
+    pub muted: u32
+    /// Axis ticks and other tertiary text.
+    pub faint: u32
+    pub line: u32
+    /// Chart gridlines, quieter than `line`.
+    pub grid: u32
+    pub wash: u32
+    /// Background of a segmented control. `chip` is its selected segment.
+    pub well: u32
+    pub chip: u32
+    /// Behind a band that is open.
+    pub open: u32
+    /// Empty part of a bar.
+    pub track: u32
+    /// A switch that is off, and the mark of a tool that was not found.
+    pub off: u32
+    pub focus: u32
+    pub warn: u32
+    pub danger: u32
+    pub good: u32
+}
+const DARK: Theme = Theme {
+    bg: 0x18191c, panel: 0x212327, ink: 0xf1f1f3, muted: 0xb0b3bb, faint: 0x9a9ea7, line: 0x303237, grid: 0x26282c, wash: 0x24262a, well: 0x26282d
+    chip: 0x42454c, open: 0x212327, track: 0x2f3136, off: 0x4a4d54, focus: 0x4b82f0, warn: 0xe0a940, danger: 0xffa48c, good: 0x4cc38a
+}
+const LIGHT: Theme = Theme {
+    bg: 0xffffff, panel: 0xffffff, ink: 0x17181b, muted: 0x585b63, faint: 0x6a6d76, line: 0xe4e4e7, grid: 0xf0f0f2, wash: 0xf4f4f6, well: 0xf1f1f3
+    chip: 0xffffff, open: 0xf7f7f9, track: 0xe9e9ec, off: 0xcfd0d5, focus: 0x2f6be4, warn: 0xb97a00, danger: 0xa92a10, good: 0x0f8a5f
+}
+pub fn theme(dark: bool) -> Theme { if dark { DARK } else { LIGHT } }
+
+/// One hue per tool, for its band, its chart columns and its logo. The set was checked for color
+/// blindness: neighbors in a stacked column stay apart.
+const HUES: [u32; 6] = [0x4a8ff7, 0xe8743b, 0x6d3fd0, 0xe0559a, 0x12a37a, 0xb88200]
+const DARK_HUES: [u32; 6] = [0x659aff, 0xec7a42, 0x8a57e0, 0xe0609f, 0x22ac84, 0xc99412]
+pub fn hue(p: usage.Provider, dark: bool) -> u32 { if dark { DARK_HUES[p.index()] } else { HUES[p.index()] } }
+pub fn tint(p: usage.Provider, dark: bool) -> u32 { mix(hue(p, dark), theme(dark).bg, 0.16) }
+
+/// A tool's band: the empty track, the fill, and the firm edge that says where the fill ends.
+@derive(Copy) pub struct Band { pub track: u32, pub fill: u32, pub edge: u32 }
+pub fn band(p: usage.Provider, dark: bool) -> Band {
+    let color = hue(p, dark)
+    let bg = theme(dark).bg
+    // A pale mustard reads as brown on white, so its fill starts from a clear yellow.
+    let paint: u32 = if p == .OpenCode && !dark { 0xe6ab00 } else { color }
+    let fill = mix(paint, bg, if dark { 0.5 } else { 0.46 })
+    Band { track: mix(color, bg, if dark { 0.15 } else { 0.1 }), fill, edge: firm(color, fill, 3.0, dark) }
+}
+/// `share` of `a` over `b`.
+pub fn mix(a: u32, b: u32, share: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let x = (a >> shift & 255).to_f32()
+        let y = (b >> shift & 255).to_f32()
+        out |= (x * share + y * (1.0 - share) + 0.5).to_u32() << shift
+    }
+    out
+}
+priv fn luminance(color: u32) -> f32 {
+    let total: f32 = 0.0
+    let weights: [f32; 3] = [0.2126, 0.7152, 0.0722]
+    for i in 0..3 {
+        let x = (color >> (16 - i.to_u32() * 8) & 255).to_f32() / 255.0
+        total += weights[i] * (if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) })
+    }
+    total
+}
+/// WCAG contrast between two colors, 1 to 21.
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let (x, y) = (luminance(a), luminance(b))
+    (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
+}
+/// The same hue moved away from `on` until it stands out by `want`.
+priv fn firm(color: u32, on: u32, want: f32, dark: bool) -> u32 {
+    let end: u32 = if dark { 0xffffff } else { 0 }
+    let share: f32 = 1.0
+    while share > 0.3 && contrast(mix(color, end, share), on) < want { share -= 0.04 }
+    mix(color, end, share)
+}
+/// Input, cache read, cache write, output. Grays, because every hue stands for a tool.
+pub fn token_shades(dark: bool) -> [u32; 4] { if dark { [0xa9b1c0, 0x474d5b, 0x7b8394, 0xf1f1f3] } else { [0x5b6475, 0xc9cdd6, 0x99a1b0, 0x23262d] } }
+
+/// Figtree, under the SIL Open Font License. It ships with the app so the window looks the same on
+/// every system. The figures faces have digits of equal width, for columns of numbers.
+pub const REGULAR: u8 = 16
+pub const MEDIUM: u8 = 17
+pub const BOLD: u8 = 18
+pub const FIGURES: u8 = 19
+pub const FIGURES_MEDIUM: u8 = 20
+pub const FIGURES_BOLD: u8 = 21
+pub const MONO: u8 = 22
+
+pub const CAPTION: f32 = 13.0
+pub const BODY: f32 = 15.0
+pub const TITLE: f32 = 17.0
+pub const RADIUS: f32 = 9.0
+pub const PANEL_RADIUS: f32 = 12.0
+pub const CONTROL: f32 = 32.0
+pub const ROW_PAD: f32 = 16.0

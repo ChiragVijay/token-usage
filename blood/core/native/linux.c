@@ -4,8 +4,12 @@
 #include <curl/curl.h>
 #include <gtk/gtk.h>
 #include <libayatana-appindicator/app-indicator.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 // ---- the tray icon. GTK owns it and runs its own loop on a thread of its own.
@@ -14,6 +18,7 @@ static AppIndicator *indicator;
 static GMutex ready_lock;
 static GCond ready;
 static int started; // 0 waiting, 1 up, 2 failed
+static GdkRectangle screen;
 
 static void chosen(GtkMenuItem *item, gpointer which) {
     (void)item;
@@ -64,6 +69,9 @@ static gpointer tray_thread(gpointer data) {
         app_indicator_set_status(indicator, APP_INDICATOR_STATUS_ACTIVE);
         app_indicator_set_title(indicator, "Token Usage");
         app_indicator_set_menu(indicator, GTK_MENU(menu));
+        GdkMonitor *monitor = gdk_display_get_primary_monitor(gdk_display_get_default());
+        if (!monitor) monitor = gdk_display_get_monitor(gdk_display_get_default(), 0);
+        if (monitor) gdk_monitor_get_workarea(monitor, &screen);
     }
     g_mutex_lock(&ready_lock);
     started = up ? 1 : 2;
@@ -192,10 +200,45 @@ uint64_t tu_pick(int32_t id, uint32_t kind, const uint8_t *title, size_t title_l
     return 1;
 }
 
+// ---- one copy at a time. The system drops the lock when the app ends, however it ends.
+
+static gpointer answer_starts(gpointer door) {
+    for (;;) {
+        int caller = accept(GPOINTER_TO_INT(door), NULL, NULL);
+        if (caller < 0) return NULL;
+        close(caller);
+        tu_push(TU_MENU, 0, 0, 0, 0, NULL);
+    }
+}
+uint64_t tu_only_copy(uint64_t in_tray, const uint8_t *folder, size_t len) {
+    g_autofree char *base = g_strndup((const char *)folder, len);
+    g_autofree char *lock = g_build_filename(base, "instance.lock", NULL);
+    struct sockaddr_un door = {.sun_family = AF_UNIX};
+    g_snprintf(door.sun_path, sizeof door.sun_path, "%s/instance.sock", base);
+    g_mkdir_with_parents(base, 0700);
+    int file = open(lock, O_CREAT | O_RDWR | O_CLOEXEC, 0600); // held until this process ends
+    if (file < 0) return 1;                                    // opening is safer than leaving without a lock
+    int line = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (flock(file, LOCK_EX | LOCK_NB)) {
+        // Without an answer the running copy cannot be shown, so this one opens.
+        return !in_tray && connect(line, (struct sockaddr *)&door, sizeof door) != 0;
+    }
+    unlink(door.sun_path);
+    if (!bind(line, (struct sockaddr *)&door, sizeof door) && !listen(line, 4))
+        g_thread_unref(g_thread_new("starts", answer_starts, GINT_TO_POINTER(line)));
+    return 1;
+}
+void tu_leave(void) { _exit(0); }
+uint64_t tu_screen(int32_t x, int32_t y, int32_t *rect, size_t len) {
+    (void)x, (void)y;
+    if (started != 1 || len < 4 || !screen.width) return 0;
+    rect[0] = screen.x, rect[1] = screen.y, rect[2] = screen.width, rect[3] = screen.height;
+    return 1;
+}
+
 // ---- what only Windows has
 
 uint64_t tu_title_bar(uint32_t background, uint32_t text, uint64_t dark) { return (void)background, (void)text, (void)dark, 0; }
-uint64_t tu_only_copy(uint64_t in_tray) { return (void)in_tray, 1; }
 uint64_t tu_place(int32_t *rect, size_t len) { return (void)rect, (void)len, 0; }
 uint64_t tu_on_screen(int32_t x, int32_t y, int32_t w, int32_t h) { return (void)w, (void)h, x > -40 && y > -10; }
 uint64_t tu_present(void) { return 0; }

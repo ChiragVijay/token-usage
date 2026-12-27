@@ -1,0 +1,126 @@
+/// The list of requests: its order, its filters and the rows on screen.
+namespace token_usage.app
+
+@derive(Copy, Eq, Show) pub enum Column { Time, Account, Model, Project, Tokens, Cost }
+pub fn Column.label(c: Column) -> str { match c { .Time => "Time", .Account => "Tool", .Model => "Model", .Project => "Project", .Tokens => "Tokens", .Cost => "Cost" } }
+priv fn Column.is_numeric(c: Column) -> bool { match c { .Time | .Tokens | .Cost => true, _ => false } }
+/// Right-aligned columns. Time stays with the text columns.
+pub fn Column.at_end(c: Column) -> bool { c == .Tokens || c == .Cost }
+
+/// Clicking a column cycles: its natural direction, the reverse, then back to newest first.
+@derive(Copy, Eq, Show) pub struct Sort { pub column: Column = .Time, pub descending: bool = true }
+pub fn Sort.select(mut s: Sort, column: Column) {
+    if s.column != column { s = Sort { column, descending: column.is_numeric() } }
+    else if s.descending == column.is_numeric() { s.descending = !s.descending }
+    else { s = Sort {} }
+}
+pub fn Sort.is_default(s: Sort) -> bool { s == Sort {} }
+
+@derive(Copy, Eq, Show) pub enum CostFilter { All, Reported, Estimated, Unpriced }
+pub const COST_FILTERS: [CostFilter; 4] = [.All, .Reported, .Estimated, .Unpriced]
+pub fn CostFilter.label(f: CostFilter) -> str { match f { .All => "All costs", .Reported => "Reported", .Estimated => "Estimated", .Unpriced => "Unpriced" } }
+priv fn CostFilter.takes(f: CostFilter, cost: Option<usage.Cost>) -> bool {
+    match f {
+        .All => true
+        .Unpriced => cost is .None
+        .Reported => if cost is .Some(c) { !c.estimated } else { false }
+        .Estimated => if cost is .Some(c) { c.estimated } else { false }
+    }
+}
+
+/// What decides which requests are listed, and in which order.
+@derive(Eq)
+pub struct Filter {
+    pub scope: Scope
+    pub only: Option<usage.Provider>
+    pub query: str
+    pub costs: CostFilter
+    pub sort: Sort
+    pub privacy: bool
+}
+@derive(Eq) pub struct Wish { pub filter: Filter, pub start: u64, pub count: u64 }
+pub struct Line { pub record: usage.Record, pub cost: Option<usage.Cost> }
+pub struct Found {
+    pub lines: Vec<Line> = []
+    pub start: u64 = 0
+    /// Requests in the range before the search and the cost filter, and after.
+    pub total: u64 = 0
+    pub matched: u64 = 0
+    /// What the matching requests cost, reported or estimated.
+    pub cost: f64 = 0.0
+}
+pub struct Activity {
+    pub query: str = ""
+    pub costs: CostFilter = .All
+    pub sort: Sort = Sort {}
+    pub page: u64 = 0
+    pub rows: u64 = 0
+    pub found: Found = Found {}
+    pub ready: bool = false
+    pub key: Option<Wish> = .None
+    pub wanted: Option<Wish> = .None
+}
+
+/// The order of the matching requests, kept so that turning a page does not sort again.
+pub struct Order { filter: Option<Filter> = .None, places: Vec<u32> = [], total: u64 = 0, cost: f64 = 0.0 }
+@derive(Copy) struct Place { at: u32, cost: f64, has_cost: bool }
+
+pub fn Order.find(mut o: Order, s: usage.Snapshot, prices: usage.Prices, wish: Wish, now: i64) -> Found needs { std.sys.Clock } {
+    if o.filter != .Some(wish.filter.clone()) { o.sort(s, prices, wish.filter, now) }
+    // A page past the end shows the last one.
+    let start = if wish.start < o.places.len() { wish.start } else if o.places.is_empty() || wish.count == 0 { 0 } else { (o.places.len() - 1) / wish.count * wish.count }
+    let out = Found { start, total: o.total, matched: o.places.len(), cost: o.cost }
+    for i in start..std.num.min(start + wish.count, o.places.len()) {
+        let r = s.records[o.places[i].to_u64()]
+        out.lines.push(Line { record: r.clone(), cost: usage.record_cost(r, prices) })
+    }
+    out
+}
+pub fn Order.records(o: Order, s: usage.Snapshot) -> usage.Snapshot {
+    let out = usage.Snapshot.new()
+    for i in o.places { out.records.push(s.records[i.to_u64()].clone()) }
+    out
+}
+priv fn Order.sort(mut o: Order, s: usage.Snapshot, prices: usage.Prices, f: Filter, now: i64) needs { std.sys.Clock } {
+    o.total = 0
+    o.cost = 0.0
+    let terms = usage.words(std.text.lower(f.query))
+    let first = f.scope.period.start(now)
+    let found: Vec<Place> = []
+    for i in 0..s.records.len() {
+        let r = s.records[i]
+        if !f.scope.enabled[r.provider.index()] || r.at < first || r.at > now || (f.only is .Some(p) && p != r.provider) { continue }
+        o.total += 1
+        let cost = usage.record_cost(r, prices)
+        if !f.costs.takes(cost) { continue }
+        if !terms.is_empty() {
+            let text = std.text.lower("${r.model} ${r.provider.name()} ${r.provider.key()} ${if f.privacy { "" } else { r.project.clone() }}")
+            let all = true
+            for t in terms { if !text.contains(t) { all = false; break } }
+            if !all { continue }
+        }
+        if cost is .Some(c) { o.cost += c.amount }
+        found.push(Place { at: i.to_u32(), cost: if cost is .Some(c) { c.amount } else { 0.0 }, has_cost: cost is .Some(_) })
+    }
+    let sort = f.sort
+    found.sort_by { (a: Place, b: Place) -> Ordering => compare(s.records[a.at.to_u64()], s.records[b.at.to_u64()], a, b, sort) }
+    o.places = [p.at for p in found]
+    o.filter = .Some(f.clone())
+}
+priv fn compare(a: usage.Record, b: usage.Record, x: Place, y: Place, sort: Sort) -> Ordering {
+    let order: Ordering = .Equal
+    match sort.column {
+        .Time => order = a.at.cmp(b.at)
+        .Account => order = a.provider.name().cmp(b.provider.name())
+        .Model => order = std.text.lower(a.model).cmp(std.text.lower(b.model))
+        .Project => order = std.text.lower(a.project).cmp(std.text.lower(b.project))
+        .Tokens => order = a.tokens.total().cmp(b.tokens.total())
+        .Cost => {
+            // Missing amounts stay last in either direction, reported zero does not count as one.
+            if !x.has_cost || !y.has_cost { let priced: Ordering = if x.has_cost { .Less } else if y.has_cost { .Greater } else { .Equal }; return priced.then(b.at.cmp(a.at)).then(a.id.cmp(b.id)) }
+            order = if x.cost < y.cost { .Less } else if x.cost > y.cost { .Greater } else { .Equal }
+        }
+    }
+    if sort.descending { order = match order { .Less => .Greater, .Greater => .Less, .Equal => .Equal } }
+    order.then(b.at.cmp(a.at)).then(a.id.cmp(b.id))
+}

@@ -1,0 +1,345 @@
+/// Everything the window shows, and what each press changes. Work that takes time or touches the
+/// system is put on `todo`, for the loop in main.blood.
+namespace token_usage.app
+
+@derive(Copy, Eq, Show) pub enum Win { Main, Quick }
+@derive(Copy, Eq, Show) pub enum Page { Usage, Activity, Settings }
+@derive(Copy, Eq, Show) pub enum Mode { Limits, Cost, Tokens }
+/// What the bands under the chart stand for.
+@derive(Copy, Eq, Show) pub enum Group { Tool, Model, Project }
+@derive(Copy, Eq, Show) pub enum Menu { Account, Cost, Rows }
+/// The ranges offered in the window, shortest first.
+pub const RANGES: [usage.Period; 4] = [.Today, .Week, .Month, .Quarter]
+
+@derive(Eq)
+pub enum Msg {
+    Nothing
+    Page(Page)
+    Period(usage.Period)
+    Only(Option<usage.Provider>)
+    Sort(Column)
+    ResetSort
+    Costs(CostFilter)
+    ClearFilters
+    Query(str)
+    Refresh
+    Export
+    Privacy
+    Online
+    Alerts
+    /// Opens the app when the person signs in to the computer.
+    Startup
+    Dark(bool)
+    Compact
+    Quit
+    Mode(Mode)
+    Group(Group)
+    /// Opens a band in place, or closes it.
+    Open(usage.Provider)
+    AllRows
+    SeeCost
+    PocketMode(Mode)
+    /// The one control on an on row. Sets a folder, sets a Cursor CSV, or clears that hint.
+    Hint(usage.Provider)
+    Include(usage.Provider)
+    Interval(u64)
+    ActivityPage(u64)
+    /// 0 shows as many rows as fit in the window.
+    ActivityRows(u64)
+    Detail(str)
+    Escape
+    CloseDetail
+    CheckUpdate
+    UpdateNow
+    UpdateDelay
+    Menu(Option<Menu>)
+    /// The pointer or the keyboard is on a tool in a list.
+    Spot { tool: usage.Provider, at: ui.Rect }
+    Unspot(usage.Provider)
+    /// The pointer is on a chart column.
+    Column(u64)
+    NoColumn
+    Tip { text: str, at: ui.Rect }
+    TipDue(u64)
+    NoTip
+    OpenMain
+    Close
+    Focus(Win, bool)
+}
+/// Work for the loop.
+pub enum Do {
+    Refresh
+    Save
+    Tray
+    Theme
+    /// Sends one even when there is nothing to warn about, so it is plain that they work.
+    AlertsOn
+    ReadSystem
+    SetStartup(bool)
+    ChooseFolder(usage.Provider)
+    ChooseCsv
+    ChooseExport
+    CheckUpdate(bool)
+    Install(usage.Offer)
+    Connect
+    Show
+    Quit
+}
+
+/// The inputs every value drawn from the history shares.
+@derive(Copy, Eq)
+pub struct Scope {
+    /// Goes up when the history changes, prices arrive or a minute passes.
+    pub version: u64
+    pub period: usage.Period
+    pub enabled: [bool; 6]
+}
+/// A value worked out in the background. The last finished one shows until the next lands.
+pub struct Slot<T> { pub value: T, pub key: Option<Scope> = .None, pub wanted: Option<Scope> = .None }
+/// Whether `scope` has to be worked out, and notes that it is under way.
+pub fn Slot.ask<T>(mut s: Slot<T>, scope: Scope) -> bool {
+    if s.wanted == .Some(scope) || (s.wanted is .None && s.key == .Some(scope)) { return false }
+    s.wanted = .Some(scope)
+    true
+}
+pub fn Slot.land<T>(mut s: Slot<T>, scope: Scope, move value: T) {
+    if s.wanted != .Some(scope) { return () }
+    s.value = move value
+    s.key = .Some(scope)
+    s.wanted = .None
+}
+/// What the operating system says about the app, read when Settings needs it.
+@derive(Copy, Eq) pub struct System { pub startup: usage.Startup, pub alerts_blocked: bool }
+
+pub struct State {
+    pub config: usage.Config
+    /// The history without its records, which stay with the thread that adds them up.
+    pub live: usage.Snapshot
+    pub has_records: [bool; 6] = [false; 6]
+    pub version: u64 = 0
+    /// The moment the values are worked out for. It moves with `version`.
+    pub now: i64
+    pub config_revision: u64 = 0
+    pub overview: Slot<usage.Analysis>
+    pub month: Slot<usage.Analysis>
+    pub today: Slot<usage.Analysis>
+    pub insights: Slot<usage.Insights>
+    pub activity: Activity = Activity {}
+    pub loading: bool = true
+    pub refreshing: bool = false
+    pub pending: bool = false
+    pub page: Page = .Usage
+    pub period: usage.Period = .Month
+    /// The tool Activity is narrowed to.
+    pub only: Option<usage.Provider> = .None
+    pub mode: Mode = .Limits
+    pub group: Group = .Tool
+    pub open: Option<usage.Provider> = .None
+    /// Models and projects past the first few are listed too.
+    pub all_rows: bool = false
+    pub pocket_mode: Mode = .Limits
+    /// The chart column under the pointer.
+    pub column: Option<u64> = .None
+    /// The tool under the pointer in a list, and where its row is. The chart dims the others, and
+    /// a limit shows its details.
+    pub spot: Option<usage.Provider> = .None
+    pub spot_at: ui.Rect = ui.Rect.zero()
+    pub tip: str = ""
+    pub tip_at: ui.Rect = ui.Rect.zero()
+    pub tip_turn: u64 = 0
+    pub tip_shown: bool = false
+    pub menu: Option<Menu> = .None
+    pub detail: str = ""
+    pub toast: str = ""
+    pub toast_until: u64 = 0
+    pub told: usage.Told = usage.Told {}
+    /// Why the last notification did not show.
+    pub alert_error: str = ""
+    pub system: Option<System> = .None
+    pub tray: Option<bool> = .None
+    pub visible: bool
+    /// The app was started into the tray and its window was not shown yet.
+    pub waiting: bool = false
+    pub quick: bool = false
+    pub quick_focused: bool = false
+    pub quick_at: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }
+    pub quick_closed: u64 = 0
+    pub offer: Option<usage.Offer> = .None
+    /// The version put off with Delay. The next launch asks again.
+    pub delayed: Option<str> = .None
+    pub checking: bool = false
+    pub installing: bool = false
+    pub rows: Vec<usage.Row> = []
+    pub rows_key: Option<(u64, u64)> = .None
+    /// The newest full set waiting to be saved. A click replaces it, and one write follows.
+    pub choices: Option<Vec<usage.Choice>> = .None
+    pub choosing: bool = false
+    /// One file dialog at a time: it does not block the window behind it.
+    pub dialog: bool = false
+    pub icons: Icons = Icons {}
+    pub quick_icons: Icons = Icons {}
+    pub todo: Vec<Do> = []
+    pub dirty: bool = false
+}
+pub const TOAST_SECONDS: u64 = 12
+
+pub fn State.say(mut s: State, text: str) needs { std.sys.Clock } {
+    s.toast = text.clone()
+    s.toast_until = std.sys.Clock.now() + TOAST_SECONDS * 1_000_000_000
+    s.dirty = true
+}
+pub fn State.theme(s: State) -> Theme { theme(s.config.dark) }
+pub fn State.money(s: State, x: f64) -> str { if s.config.privacy { usage.HIDDEN.clone() } else { usage.dollars(x) } }
+pub fn State.number(s: State, n: u64) -> str { if s.config.privacy { usage.HIDDEN.clone() } else { usage.compact(n) } }
+pub fn State.count(s: State, n: u64) -> str { if s.config.privacy { usage.HIDDEN.clone() } else { usage.grouped(n) } }
+pub fn State.spend(s: State, t: usage.Totals) -> str { if t.spend() is .Some(x) { s.money(x) } else { usage.EMPTY.clone() } }
+pub fn State.sessions(s: State, t: usage.Totals) -> str { "${s.count(t.sessions)} ${if t.sessions == 1 { "session" } else { "sessions" }}" }
+/// Marks every value drawn from the history out of date.
+pub fn State.outdate(mut s: State) needs { std.sys.Clock } { s.version += 1; s.now = std.time.wall_ns(); s.dirty = true }
+/// Agents discovery did not find stay out of the totals until Settings shows them.
+pub fn State.listed(s: State) -> [bool; 6] {
+    let out: [bool; 6] = [false; 6]
+    for p in s.live.providers { out[p.provider.index()] = s.config.lists(p) }
+    out
+}
+pub fn State.scope(s: State, period: usage.Period) -> Scope { Scope { version: s.version, period, enabled: s.listed() } }
+pub fn State.listed_config(s: State) -> usage.Config { let c = s.config.clone(); c.enabled = s.listed(); c }
+pub fn State.limit_rows(s: State) -> Vec<usage.LimitRow> {
+    let rows: Vec<usage.LimitRow> = []
+    for p in s.live.providers { if s.config.lists(p) { rows.push(usage.limit_row(p, s.config, s.loading || s.refreshing, s.now)) } }
+    // Hidden limits keep a fixed order, which would otherwise give them away.
+    if !s.config.privacy { usage.sort_rows(mut rows, s.now) }
+    rows
+}
+/// Nothing has been read from any tool, so there is nothing to measure yet.
+pub fn State.first_run(s: State) -> bool {
+    for p in s.live.providers { if s.config.lists(p) && (!p.limits.is_empty() || s.has_records[p.provider.index()]) { return false } }
+    true
+}
+/// The choices behind the connections page, with a click that is not saved yet.
+pub fn State.choice_list(s: State) -> Vec<usage.Choice> {
+    if s.choices is .Some(c) { return c.clone() }
+    let out: Vec<usage.Choice> = []
+    for i in 0..6 {
+        if i < s.rows.len() { out.push(usage.Choice { on: s.rows[i].on, hint: s.rows[i].hint.clone() }) }
+        else { out.push(usage.choice_of(s.config, usage.PROVIDERS[i])) }
+    }
+    out
+}
+pub fn State.connect(mut s: State, p: usage.Provider, choice: usage.Choice) {
+    let all = s.choice_list()
+    all[p.index()] = choice.clone()
+    if p.index() < s.rows.len() { s.rows[p.index()].preview(choice, s.config.privacy) }
+    s.choices = .Some(all)
+    s.todo.push(.Connect)
+}
+priv fn State.save(mut s: State) { s.config_revision += 1; s.todo.push(.Save) }
+
+pub fn State.perform(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    if !(m is .Spot { .. }) && !(m is .Tip { .. }) && !(m is .TipDue(_)) && !(m is .Column(_)) { s.tip_shown = false; s.tip = "" }
+    match move m {
+        .Nothing => {}
+        .Page(page) => {
+            s.page = page
+            s.detail = ""
+            s.menu = .None
+            if page == .Settings { s.todo.push(.ReadSystem) }
+        }
+        .Period(period) => { s.period = period; s.activity.page = 0; s.column = .None }
+        .Only(p) => { s.only = p; s.activity.page = 0; s.column = .None; s.menu = .None }
+        .Sort(column) => { s.activity.sort.select(column); s.activity.page = 0 }
+        .ResetSort => { s.activity.sort = Sort {}; s.activity.page = 0 }
+        .Costs(f) => { s.activity.costs = f; s.activity.page = 0; s.menu = .None }
+        .ClearFilters => { s.only = .None; s.activity.costs = .All; s.activity.page = 0; s.activity.query = "" }
+        .Query(q) => { s.activity.query = q; s.activity.page = 0 }
+        .Refresh => s.todo.push(.Refresh)
+        .Export => if !s.dialog { s.dialog = true; s.todo.push(.ChooseExport) }
+        .Privacy => {
+            s.config.privacy = !s.config.privacy
+            if s.config.privacy { s.activity.query = "" }
+            s.save()
+            s.todo.push(.Tray)
+        }
+        .Online => {
+            s.config.online = !s.config.online
+            s.save()
+            s.todo.push(.Refresh)
+            if !s.config.online { s.say("Network disabled for future refreshes. Current requests may finish.") }
+        }
+        .Alerts => {
+            s.config.alerts = !s.config.alerts
+            s.alert_error = ""
+            s.save()
+            if s.config.alerts { s.todo.push(.AlertsOn) }
+            s.todo.push(.ReadSystem)
+        }
+        .Startup => { let on = if s.system is .Some(y) { y.startup == .On } else { false }; s.todo.push(.SetStartup(!on)) }
+        .Dark(dark) => if s.config.dark != dark { s.config.dark = dark; s.save(); s.todo.push(.Theme) }
+        .Compact => s.toggle_quick()
+        .Quit => s.todo.push(.Quit)
+        .Mode(mode) => { s.mode = mode; s.page = .Usage; s.column = .None; s.spot = .None; s.open = .None }
+        .Group(group) => { s.group = group; s.spot = .None; s.open = .None; s.all_rows = false }
+        .Open(p) => s.open = if s.open == .Some(p) { .None } else { .Some(p) }
+        .AllRows => s.all_rows = !s.all_rows
+        .SeeCost => { s.period = .Month; s.mode = .Cost; s.column = .None; s.spot = .None; s.open = .None }
+        .PocketMode(mode) => s.pocket_mode = mode
+        .Hint(p) => {
+            let choice = s.choice_list()[p.index()].clone()
+            if choice.hint is .Some(_) { choice.hint = .None; s.connect(p, choice) }
+            else if !s.dialog { s.dialog = true; s.todo.push(if p == .Cursor { .ChooseCsv } else { .ChooseFolder(p) }) }
+        }
+        .Include(p) => {
+            let choice = s.choice_list()[p.index()].clone()
+            choice.on = !choice.on
+            // Turning on an account this computer did not find keeps it listed.
+            s.config.show_hidden[p.index()] = choice.on && !s.live.providers[p.index()].detected
+            s.connect(p, choice)
+        }
+        .Interval(seconds) => { s.config.refresh_seconds = seconds; s.save() }
+        .ActivityPage(page) => s.activity.page = page
+        .ActivityRows(rows) => { s.activity.rows = rows; s.activity.page = 0; s.menu = .None }
+        .Detail(id) => s.detail = id
+        .Escape => if s.menu is .Some(_) { s.menu = .None } else if s.page == .Activity && !s.activity.query.is_empty() && s.detail.is_empty() { s.activity.query = "" } else { s.detail = "" }
+        .CloseDetail => s.detail = ""
+        .CheckUpdate => s.todo.push(.CheckUpdate(true))
+        .UpdateNow => if s.offer is .Some(o) && !s.installing { s.installing = true; s.todo.push(.Install(o.clone())) }
+        .UpdateDelay => {
+            if s.offer is .Some(o) { s.delayed = .Some(o.version.clone()); s.say("Update delayed. The next launch asks again.") }
+            s.offer = .None
+        }
+        .Menu(menu) => s.menu = menu
+        .Spot { tool, at } => { s.spot = .Some(tool); s.spot_at = at }
+        .Unspot(tool) => if s.spot == .Some(tool) { s.spot = .None }
+        .Column(i) => s.column = .Some(i)
+        .NoColumn => s.column = .None
+        .Tip { text, at } => {
+            s.tip = text
+            s.tip_at = at
+            s.tip_shown = false
+            s.tip_turn += 1
+            c.after(std.time.millis(500), .TipDue(s.tip_turn))
+        }
+        .TipDue(turn) => if turn == s.tip_turn && !s.tip.is_empty() { s.tip_shown = true }
+        .NoTip => {}
+        .OpenMain => { s.quick = false; s.page = .Usage; s.todo.push(.Show) }
+        // Without the tray icon there would be no way back to a hidden window.
+        .Close => if s.tray == .Some(true) { s.visible = false } else { s.todo.push(.Quit) }
+        .Focus(.Main, focused) => if focused {
+            s.waiting = false
+            // The person may be back from changing the system's own settings.
+            if s.page == .Settings { s.todo.push(.ReadSystem) }
+        }
+        .Focus(.Quick, focused) => {
+            if focused { s.quick_focused = true }
+            else if s.quick_focused { s.quick = false; s.quick_focused = false; s.quick_closed = std.sys.Clock.now() }
+        }
+    }
+}
+/// How long after the quick view closes itself a tray click still counts as the click that did.
+const REOPEN_GRACE: u64 = 400_000_000
+pub fn State.toggle_quick(mut s: State) needs { std.sys.Clock } {
+    if s.quick { s.quick = false; s.quick_focused = false; return () }
+    if s.quick_closed > 0 && std.sys.Clock.now() - s.quick_closed < REOPEN_GRACE { return () }
+    s.quick = true
+    s.quick_focused = false
+}
