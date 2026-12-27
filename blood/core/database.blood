@@ -1,0 +1,166 @@
+/// The system's SQLite, and the app's own cache in it.
+namespace usage
+
+pub linear struct Db { handle: u64 }
+pub linear struct Query { handle: u64 }
+
+pub fn Db.open(path: str) -> Option<Db> needs { Native } {
+    let handle = Native.db_open(path, 0, 5000)
+    if handle == 0 { .None } else { .Some(Db { handle }) }
+}
+/// A database that another program owns. It is never created or changed.
+pub fn Db.read_only(path: str) -> Option<Db> needs { Native } {
+    let handle = Native.db_open(path, 1, 2000)
+    if handle == 0 { .None } else { .Some(Db { handle }) }
+}
+pub fn Db.close(move d: Db) needs { Native } { let Db { handle } = move d; Native.db_close(handle) }
+/// Runs statements that give no rows. False when one of them failed.
+pub fn Db.run(d: Db, sql: str) -> bool needs { Native } { Native.db_run(d.handle, sql) == 1 }
+pub fn Db.is_damaged(d: Db) -> bool needs { Native } { Native.db_damaged(d.handle) == 1 }
+pub fn Db.query(d: Db, sql: str) -> Option<Query> needs { Native } {
+    let handle = Native.db_prepare(d.handle, sql)
+    if handle == 0 { .None } else { .Some(Query { handle }) }
+}
+pub fn Query.close(move q: Query) needs { Native } { let Query { handle } = move q; Native.db_finish(handle) }
+pub fn Query.bind(q: Query, at: u32, text: [u8]) needs { Native } { let _ = Native.db_bind_text(q.handle, at, text) }
+pub fn Query.bind_int(q: Query, at: u32, n: i64) needs { Native } { let _ = Native.db_bind_int(q.handle, at, n) }
+/// 1 when there is a row, 0 at the end and -1 on an error.
+pub fn Query.step(q: Query) -> i64 needs { Native } { Native.db_step(q.handle) }
+pub fn Query.is_null(q: Query, column: u32) -> bool needs { Native } { Native.db_kind(q.handle, column) == 0 }
+pub fn Query.is_int(q: Query, column: u32) -> bool needs { Native } { Native.db_kind(q.handle, column) == 1 }
+pub fn Query.is_text(q: Query, column: u32) -> bool needs { Native } { Native.db_kind(q.handle, column) == 3 }
+pub fn Query.int(q: Query, column: u32) -> i64 needs { Native } { Native.db_int(q.handle, column) }
+pub fn Query.bytes(q: Query, column: u32) -> std.bytes.Bytes needs { Native } {
+    let n = Native.db_len(q.handle, column)
+    let out = std.bytes.Bytes.zeroed(n)
+    let _ = Native.db_bytes(q.handle, column, mut out.slice_mut(0, n))
+    out
+}
+pub fn Query.text(q: Query, column: u32) -> str needs { Native } { std.text.from_utf8_lossy(q.bytes(column)) }
+
+/// The first column of the first row, as text.
+pub fn Db.first_text(d: Db, sql: str) -> Option<str> needs { Native } {
+    let .Some(q) = d.query(sql) else { return .None }
+    let found: Option<str> = if q.step() == 1 && !q.is_null(0) { .Some(q.text(0)) } else { .None }
+    q.close()
+    found
+}
+pub fn Db.first_int(d: Db, sql: str) -> i64 needs { Native } {
+    let .Some(q) = d.query(sql) else { return 0 }
+    let n = if q.step() == 1 { q.int(0) } else { 0 }
+    q.close()
+    n
+}
+pub fn Db.has_table(d: Db, name: str) -> bool needs { Native } {
+    d.first_int("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='$name')") == 1
+}
+pub fn Db.has_column(d: Db, table: str, name: str) -> bool needs { Native } {
+    d.first_int("SELECT EXISTS(SELECT 1 FROM pragma_table_info('$table') WHERE name='$name')") == 1
+}
+
+// ---- the cache: usage.db, in the format of the Rust version
+
+pub struct Cached { pub records: Vec<Record>, pub fork: Option<Fork> }
+
+pub fn open_store() -> Db needs { std.sys.Fs, Variables, Native } fails { Failed } {
+    let folder = data_dir()
+    if !exists(folder) {
+        try { std.sys.Fs.make_dir_all(std.path.parent(folder) ?? ".")?; std.sys.Fs.create_dir_mode(folder, 0o700)? } catch {
+            std.sys.IoError { .. } => fail Failed { why: "The app's data folder could not be created" }
+        }
+    }
+    store_at(own_file("usage.db"))?
+}
+pub fn store_at(path: str) -> Db needs { std.sys.Fs, Native } fails { Failed } {
+    let damaged = false
+    if connect(path, mut damaged) is .Some(db) { return db }
+    // It only holds what the next refresh reads again, so a damaged file is replaced instead of
+    // failing every refresh from then on.
+    if damaged {
+        for end in ["", "-wal", "-shm"] { std.sys.Fs.remove("$path$end") catch { std.sys.IoError { .. } => {} } }
+        if connect(path, mut damaged) is .Some(db) { return db }
+    }
+    fail Failed { why: "The app's own database could not be opened" }
+}
+priv fn connect(path: str, mut damaged: bool) -> Option<Db> needs { Native } {
+    let .Some(db) = Db.open(path) else { return .None }
+    if prepare(db) { return .Some(db) }
+    damaged = db.is_damaged()
+    db.close()
+    .None
+}
+priv fn prepare(db: Db) -> bool needs { Native } {
+    if !db.run("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id=1), json TEXT NOT NULL);") { return false }
+    // Re-read normalized history when parser semantics change, preserving the account snapshot.
+    if db.first_int("PRAGMA user_version") < 5 {
+        if !db.run("BEGIN; DROP TABLE IF EXISTS files;") { return false }
+        forget_renamed_records(db)
+        if !db.run("PRAGMA user_version=5; COMMIT;") { return false }
+    }
+    db.run("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, modified INTEGER NOT NULL, records TEXT NOT NULL, fork TEXT);")
+}
+/// ChatGPT and Claude records changed IDs. A file that cannot be read in full keeps its older
+/// usage, which would then count beside the new records.
+priv fn forget_renamed_records(db: Db) needs { Native } {
+    let .Some(json) = db.first_text("SELECT json FROM snapshot WHERE id=1") else { return }
+    let .Some(s) = (try read_snapshot(json)).ok() else { return }
+    s.records.retain { r => r.provider != .Codex && r.provider != .Claude }
+    // Ask for a fresh read instead of showing those accounts as unused.
+    s.refreshed_at = .None
+    let _ = save_snapshot(db, s)
+}
+pub fn load_snapshot(db: Db) -> Option<Snapshot> needs { Native } fails { Failed } {
+    let .Some(q) = db.query("SELECT json FROM snapshot WHERE id=1") else { return .None }
+    defer q.close()
+    if q.step() != 1 { return .None }
+    let bytes = q.bytes(0)
+    let s = read_snapshot(bytes.view_of()) catch { std.json.Bad { .. } => fail Failed { why: "The saved usage could not be read" } }
+    s.normalize()
+    .Some(s)
+}
+pub fn save_snapshot(db: Db, s: Snapshot) -> bool needs { Native } {
+    let .Some(q) = db.query("INSERT INTO snapshot VALUES(1, ?1) ON CONFLICT(id) DO UPDATE SET json=excluded.json") else { return false }
+    q.bind(1, write_snapshot(s))
+    let ok = q.step() == 0
+    q.close()
+    ok
+}
+pub fn cached(db: Db, path: str, size: u64, modified: u64) -> Option<Cached> needs { Native } {
+    let .Some(q) = db.query("SELECT records,fork FROM files WHERE path=?1 AND size=?2 AND modified=?3") else { return .None }
+    defer q.close()
+    q.bind(1, path)
+    q.bind_int(2, size.to_i64())
+    q.bind_int(3, modified.to_i64())
+    if q.step() != 1 { return .None }
+    let bytes = q.bytes(0)
+    let fork: Option<std.bytes.Bytes> = if q.is_null(1) { .None } else { .Some(q.bytes(1)) }
+    try {
+        let p = std.json.Pull.new(bytes.view_of())
+        let records = read_records(mut p)?
+        .Some(Cached { records, fork: if fork is .Some(f) { .Some(read_fork(f)?) } else { .None } })
+    } catch { std.json.Bad { .. } => .None }
+}
+priv fn read_fork(bytes: std.bytes.Bytes) -> Fork fails { std.json.Bad } {
+    let c = std.json.Cursor.new(bytes.view_of())
+    Fork { parent: c.field("parent")?.as_str()?, at: date(c.field("at")?.as_str()?) ?? 0 }
+}
+pub fn cache(db: Db, path: str, size: u64, modified: u64, parsed: Parsed) needs { Native } {
+    let .Some(q) = db.query("INSERT INTO files VALUES(?1,?2,?3,?4,?5) ON CONFLICT(path) DO UPDATE SET size=excluded.size,modified=excluded.modified,records=excluded.records,fork=excluded.fork") else { return }
+    q.bind(1, path)
+    q.bind_int(2, size.to_i64())
+    q.bind_int(3, modified.to_i64())
+    let out = std.bytes.Bytes.with_capacity(parsed.records.len() * 420 + 16)
+    write_records(mut out, parsed.records)
+    q.bind(4, out)
+    if parsed.fork is .Some(f) {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"parent\":")
+        quoted(mut out, f.parent)
+        out.push_str(",\"at\":\"")
+        push_time(mut out, f.at, false)
+        out.push_str("\"}")
+        q.bind(5, out)
+    }
+    let _ = q.step()
+    q.close()
+}

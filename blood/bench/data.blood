@@ -68,7 +68,7 @@ fn codex(mut out: std.bytes.Bytes, mut r: Random, file: u64, start: i64, bytes: 
 }
 
 pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
-    provide { std.sys.Host, token_usage.native.Native } {
+    provide { std.sys.Host, usage.Native } {
         let args = std.os.args()
         if args.len() != 2 { std.sys.Stdio.eprintln("usage: data FOLDER MEGABYTES"); return }
         let megabytes = std.num.parse_u64(args[1])?
@@ -89,7 +89,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
             file += 1
         }
         std.sys.Fs.make_dir_all("${args[0]}/opencode")?
-        let db = token_usage.native.Native.db_open("${args[0]}/opencode/opencode.db", 0, 1000)
+        let db = usage.Native.db_open("${args[0]}/opencode/opencode.db", 0, 1000)
         let sql = std.bytes.Bytes.new()
         sql.push_str("PRAGMA journal_mode=WAL; CREATE TABLE session(id TEXT PRIMARY KEY, directory TEXT); CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT); BEGIN;")
         for s in 0..(megabytes / 2 + 3) { sql.push_str("INSERT INTO session VALUES('ses_$s','/home/me/project-${s % 5}');") }
@@ -98,8 +98,8 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
             sql.push_str("INSERT INTO message VALUES('msg_$m','ses_${m % (megabytes / 2 + 3)}',$at,'{\"role\":\"assistant\",\"time\":{\"created\":$at,\"completed\":${at + 900}},\"modelID\":\"kimi-k3\",\"providerID\":\"opencode-go\",\"cost\":0.0${1 + r.below(9)},\"tokens\":{\"input\":${r.below(9000)},\"output\":${1 + r.below(900)},\"reasoning\":3,\"cache\":{\"read\":${r.below(50000)},\"write\":0}}}');")
         }
         sql.push_str("COMMIT;")
-        let ok = token_usage.native.Native.db_run(db, sql.view_of())
-        token_usage.native.Native.db_close(db)
+        let ok = usage.Native.db_run(db, sql.view_of())
+        usage.Native.db_close(db)
         std.sys.Stdio.eprintln("$file files, ${written / 1_000_000} MB, ${megabytes * 40} database rows (${if ok == 1 { "ok" } else { "failed" }})")
     }
 }

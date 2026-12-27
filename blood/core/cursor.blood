@@ -1,0 +1,281 @@
+/// Cursor's allowance and usage history, from the account that its editor or command-line tool is
+/// signed in to.
+namespace usage
+
+/// Where usage read from the account says it came from. Anything else is a CSV.
+pub const CURSOR_ACCOUNT: str = "Cursor account API"
+const CURSOR_UNREADABLE: str = "Cursor's saved login could not be read"
+
+priv fn amount_of(v: Json) -> Option<f64> {
+    let n = v.float() ?? (try std.num.parse_f64(v.text() ?? "")).ok() ?? -1.0
+    if n >= 0.0 && !n.is_infinite() { .Some(n) } else { .None }
+}
+priv fn share(used: Option<f64>, limit: Json) -> Option<f64> {
+    let .Some(used) = used else { return .None }
+    let of = amount_of(limit) ?? 0.0
+    if of > 0.0 { .Some(used / of * 100.0) } else { .None }
+}
+priv fn stamp(v: Json) -> Option<i64> { date(v.text() ?? v.written()) }
+priv fn period_minutes(body: Json) -> Option<u64> {
+    let .Some(start) = stamp(body.get("billingCycleStart")) else { return .None }
+    let .Some(end) = stamp(body.get("billingCycleEnd")) else { return .None }
+    if end - start >= MINUTE { .Some(((end - start) / MINUTE).to_u64()) } else { .None }
+}
+priv fn is_week(minutes: Option<u64>) -> bool { if minutes is .Some(m) { m >= 6 * 1440 && m <= 8 * 1440 } else { false } }
+priv fn some_above(x: Option<f64>) -> bool { (x ?? 0.0) > 0.0 }
+
+pub fn cursor_limits(body: Json) -> Vec<Limit> {
+    let duration = period_minutes(body)
+    let weekly = is_week(duration)
+    let used = body.get("planUsage")
+    let spent = amount_of(used.get("totalSpend")) ?? amount_of(used.get("used")) ?? -1.0
+    if spent < 0.0 && amount_of(used.get("limit")) is .Some(limit) && amount_of(used.get("remaining")) is .Some(left) { spent = limit - left }
+    let known = amount_of(used.get("totalSpend")) is .Some(_) || amount_of(used.get("used")) is .Some(_) || (amount_of(used.get("limit")) is .Some(_) && amount_of(used.get("remaining")) is .Some(_))
+    let spent: Option<f64> = if known { .Some(spent) } else { .None }
+    let total = amount_of(used.get("totalPercentUsed"))
+    let auto = if amount_of(used.get("autoPercentUsed")) is .Some(p) { Option.Some(p) } else { share(amount_of(used.get("autoSpend")), used.get("autoLimit")) }
+    let api = if amount_of(used.get("apiPercentUsed")) is .Some(p) { Option.Some(p) } else { share(amount_of(used.get("apiSpend")), used.get("apiLimit")) }
+    let spending = body.get("spendLimitUsage")
+    let team = spending.get("limitType").is("team") || some_above(amount_of(spending.get("pooledLimit")))
+    // A team seat billed by the dollar reports both model pools, and often the total, as 0% while
+    // it spends. Its dollars are the only real reading.
+    let pools = some_above(auto) || some_above(api) || (auto is .Some(_) && api is .Some(_) && (spent ?? 0.0) == 0.0)
+    let dollars = share(spent, used.get("limit"))
+    if team && !pools {
+        if dollars is .Some(_) { total = dollars }
+        auto = .None
+        api = .None
+    } else if !team && total is .None { total = dollars }
+    // The seat's old dollar allowance says nothing about its pools.
+    let limits: Vec<Limit> = []
+    let end = body.get("billingCycleEnd")
+    if window(if weekly { "Weekly" } else { "Monthly" }, total, end, duration) is .Some(l) { limits.push(l) }
+    if !weekly {
+        if window("Cursor models", auto, end, duration) is .Some(l) { limits.push(l) }
+        if window("Other models", api, end, duration) is .Some(l) { limits.push(l) }
+    }
+    limits
+}
+
+/// The billing period is independent of the subscription's payment cadence. A legacy account can
+/// also have a separate weekly Grok Bot allowance.
+pub fn account_limits(current: Json, plan: Json, sand: Json, summary: Json) -> Vec<Limit> fails { Refusal } {
+    let info = plan.get("planInfo")
+    let unified = sand.get("isUnified").is_true() || info.get("isMerged").is_true()
+    let named_week = info.get("includedUsagePeriod").is("INCLUDED_USAGE_PERIOD_WEEKLY") || info.get("includedUsagePeriod").int() == .Some(2)
+    let period = period_minutes(current)
+    if unified || named_week || is_week(period) {
+        if unified && window("Weekly", sand.get("usagePercent").float(), sand.get("nextResetTimestampUtc"), .Some(10080)) is .Some(l) { return [l] }
+        // Never project a stale monthly percentage onto a weekly reset.
+        if is_week(period) || (period is .None && named_week) {
+            let reset = if info.get("includedUsageResetsAt").is_null() && is_week(period) { current.get("billingCycleEnd") } else { info.get("includedUsageResetsAt") }
+            let all = cursor_limits(current)
+            if all.get_view(0) is .Some(l) && window("Weekly", .Some(l.used_percent), reset, .Some(10080)) is .Some(l) { return [l] }
+        }
+        fail Refusal { why: "Cursor's weekly allowance is unavailable. Previous results are retained." }
+    }
+    let limits = cursor_limits(current)
+    if limits.is_empty() {
+        let whole = std.json.object()
+        whole.push("billingCycleStart", summary.get("billingCycleStart").copied())
+        whole.push("billingCycleEnd", summary.get("billingCycleEnd").copied())
+        whole.push("planUsage", summary.get("individualUsage").get("plan").copied())
+        let whole = whole.finish()
+        limits = cursor_limits(Json.of(whole))
+    }
+    if limits.is_empty() {
+        for (bucket, label) in [(summary.get("individualUsage").get("overall"), "Monthly"), (summary.get("teamUsage").get("pooled"), "Team monthly")] {
+            if amount_of(bucket.get("used")) is .Some(used) && share(.Some(used), bucket.get("limit")) is .Some(part)
+                && window(label, .Some(part), summary.get("billingCycleEnd"), period_minutes(summary)) is .Some(l) { limits.push(l) }
+        }
+    }
+    // Accounts that share a company pool, or have no Grok Bot allowance, still get a percentage
+    // here that measures nothing.
+    if !sand.get("usesPooledEnterpriseAllowance").is_true() && !sand.get("hasNonZeroIncludedLimit").is_false() && !sand.get("includedLimitZero").is_true()
+        && window("Grok Bot weekly", sand.get("usagePercent").float(), sand.get("nextResetTimestampUtc"), .Some(10080)) is .Some(l) { limits.push(l) }
+    if limits.is_empty() { fail Refusal { why: "Cursor returned an unsupported allowance format. Previous results are retained." } }
+    limits
+}
+pub fn cursor_plan(sand: Json, plan: Json, body: Json, summary: Json) -> Option<str> {
+    if sand.get("isUnified").is_true() && sand.get("cursorPlanName").token() is .Some(p) { return .Some(p) }
+    // Company seats can carry a personal plan name beside their real one.
+    let member = summary.get("membershipType").token()
+    if member is .Some(m) && (std.text.eq_ignore_ascii_case(m, "enterprise") || std.text.eq_ignore_ascii_case(m, "team")) { return .Some(m.clone()) }
+    if plan.get("planInfo").get("planName").token() is .Some(p) { return .Some(p) }
+    if body.get("membershipType").token() is .Some(p) { return .Some(p) }
+    if body.get("plan").token() is .Some(p) { return .Some(p) }
+    member
+}
+
+// ---- the login
+
+/// `subject` is the account, as "issuer|user", or empty.
+pub struct CursorLogin { pub access: str, pub subject: str }
+priv fn subject_of(access: str) -> str {
+    let parts = access.split(".")
+    if parts.len() < 2 { return "" }
+    let .Some(data) = (try std.enc.base64_decode_vec(parts[1], .UrlNoPad)).ok() else { return "" }
+    let .Some(claims) = parse(data) else { return "" }
+    Json.of(claims).get("sub").token() ?? ""
+}
+/// Decrypts Cursor's saved login in memory; its files are never changed.
+pub fn decode_login(value: str, home: str) -> str needs { std.sys.Fs, Native } fails { Refusal } {
+    if value.len() > AUTH_BYTES { fail Refusal { why: "Cursor login is too large" } }
+    let quoted = parse(value) ?? .Null
+    let value = (quoted.as_str() ?? value.clone()).trim()
+    if !value.starts_with("cursor-safe-storage:") { return value }
+    let .Some(encoded) = (try std.text.strip_prefix(value, "cursor-safe-storage:v1:")).ok() else { fail Refusal { why: "Cursor uses an unsupported login encryption version" } }
+    let .Some(sealed) = (try std.enc.base64_decode_vec(encoded, .Standard)).ok() else { fail Refusal { why: "Cursor's encrypted login is unreadable" } }
+    if !windows() { fail Refusal { why: "Cursor's encrypted desktop login is not supported on this platform. Sign in to Cursor CLI or set CURSOR_AUTH_TOKEN." } }
+    // Electron on Windows: v10, 12 bytes of nonce, the text, 16 bytes of tag.
+    let s = sealed.view_of()
+    if s.len() < 31 || !s[0..3].eq("v10") { fail Refusal { why: "Cursor uses an unsupported Windows login cipher" } }
+    let .Some(state) = read_json(under(home, "Local State")) else { fail Refusal { why: "Cursor's login encryption settings could not be read" } }
+    let .Some(key) = Json.of(state).get("os_crypt").get("encrypted_key").text() else { fail Refusal { why: "Cursor's login encryption key is unavailable" } }
+    let .Some(wrapped) = (try std.enc.base64_decode_vec(key, .Standard)).ok() else { fail Refusal { why: "Cursor's login encryption key is unreadable" } }
+    let w = wrapped.view_of()
+    if w.len() < 6 || !w[0..5].eq("DPAPI") { fail Refusal { why: "Cursor uses an unsupported Windows key format" } }
+    let room: [u8; 256] = [0; 256]
+    let n = Native.unwrap(w[5..], mut room)
+    if n <= 0 { fail Refusal { why: "Windows could not unlock Cursor's login encryption key" } }
+    let open = std.bytes.Bytes.zeroed(s.len())
+    let got = Native.aes_open(room[0..n.to_u64()], s[3..15], s[15..], mut open.slice_mut(0, s.len()))
+    for i in 0..256 { room[i] = 0 }
+    if got < 0 { fail Refusal { why: "Cursor's login could not be decrypted with this Windows account" } }
+    let .Some(text) = (try open.to_str_range(0, got.to_u64())).ok() else { fail Refusal { why: "Cursor's decrypted login is unreadable" } }
+    text.trim()
+}
+priv fn cursor_login(homes: Vec<str>) -> CursorLogin needs { std.sys.Fs, Variables, Native } fails { Refusal } {
+    for name in ["CURSOR_AUTH_TOKEN", "CURSOR_ACCESS_TOKEN"] { if filled(name) is .Some(access) { return CursorLogin { subject: subject_of(access), access } } }
+    for home in homes {
+        if read_json(under(home, "auth.json")) is .Some(auth) && Json.of(auth).get("accessToken").token() is .Some(access) { return CursorLogin { subject: subject_of(access), access } }
+    }
+    let failed: Option<Refusal> = .None
+    for home in homes {
+        let path = under(home, "User/globalStorage/state.vscdb")
+        if !exists(path) { continue }
+        let .Some(db) = Db.read_only(path) else { continue }
+        defer db.close()
+        let .Some(value) = item(db, "cursorAuth/accessToken") else { continue }
+        match try decode_login(value, home) {
+            .Ok(access) => if !access.is_empty() {
+                let subject = subject_of(access)
+                // Cursor 3.27 logins no longer name their account themselves.
+                if subject.is_empty() && item(db, "cursorAuth/cachedScopedProfile") is .Some(profile) && parse(profile) is .Some(p) { subject = Json.of(p).get("authId").token() ?? "" }
+                return CursorLogin { access: access.clone(), subject }
+            }
+            .Err(e) => failed = .Some(e.clone())
+        }
+    }
+    fail failed ?? Refusal { why: "Sign in to Cursor CLI, or import a usage CSV" }
+}
+
+// ---- the service
+
+/// One answer from a service, or why there is none.
+pub fn answered(a: Answer, provider: Provider) -> std.json.Value fails { Refusal } {
+    let name = provider.name()
+    if a.status == 0 { fail Refusal { why: "$name could not be reached. Cached values are retained." } }
+    if a.status == 429 { fail Refusal { why: "$name returned \"too many requests\". Cached values are retained; try again later." } }
+    if a.status == 401 || a.status == 403 { fail Refusal { why: "Sign in to $name again, then refresh" } }
+    if a.status > 0 && (a.status < 200 || a.status >= 300) { fail Refusal { why: "$name account check returned HTTP ${a.status}. Refresh to retry." } }
+    if a.status < 0 { fail Refusal { why: "$name returned an unreadable usage response" } }
+    let .Some(v) = parse(a.body) else { fail Refusal { why: "$name returned an unreadable usage response" } }
+    v
+}
+priv fn rpc(method: str, access: str) -> std.json.Value needs { Native } fails { Refusal } {
+    answered(http(Request {
+        method: "POST", url: "https://api2.cursor.sh/aiserver.v1.DashboardService/$method", body: "{}"
+        headers: ["User-Agent: TokenUsage/$VERSION", "Authorization: Bearer $access", "Content-Type: application/json", "connect-protocol-version: 1", "x-cursor-client-type: cli"]
+    }), .Cursor)?
+}
+priv fn percent_encoded(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.' || b == '~' { out.push_byte(b) }
+        else { out.push("%"); out.push_byte(std.enc.hex_digit_upper((b >> 4).to_u64())); out.push_byte(std.enc.hex_digit_upper((b & 15).to_u64())) }
+    }
+    out
+}
+priv fn cookie(login: CursorLogin) -> str fails { Refusal } {
+    if login.subject.is_empty() { fail Refusal { why: "Cursor login did not identify an account" } }
+    let parts = login.subject.split("|")
+    "Cookie: WorkosCursorSessionToken=${percent_encoded("${parts[parts.len() - 1]}::${login.access}")}"
+}
+pub fn fetch_cursor(homes: Vec<str>, history: bool) -> Live needs { std.sys.Fs, Variables, std.sys.Clock, std.tasks.Tasks, Native } fails { Refusal } {
+    let login = cursor_login(homes)?
+    let answers = std.tasks.par_map(["GetCurrentPeriodUsage", "GetPlanInfo", "GetSandUsageStatus"], { method => try rpc(method, login.access) })
+    let body: std.json.Value = if answers[0] is .Ok(v) { v.clone() } else { .Null }
+    let plan: std.json.Value = if answers[1] is .Ok(v) { v.clone() } else { .Null }
+    let sand: std.json.Value = if answers[2] is .Ok(v) { v.clone() } else { .Null }
+    let summary: std.json.Value = .Null
+    let current = Json.of(body)
+    if (cursor_limits(current).is_empty() || current.get("spendLimitUsage").get("limitType").is("team")) && (try cookie(login)).ok() is .Some(cookie) {
+        let answer = http(Request { url: "https://cursor.com/api/usage-summary", headers: ["User-Agent: TokenUsage/$VERSION", cookie] })
+        if (try answered(answer, .Cursor)).ok() is .Some(v) { summary = v }
+    }
+    let (plan, sand, summary) = (Json.of(plan), Json.of(sand), Json.of(summary))
+    let limits = account_limits(current, plan, sand, summary) catch { Refusal { why, signed_out } => if answers[0] is .Err(e) { fail e.clone() } else { fail Refusal { why, signed_out } } }
+    let live = Live { limits, plan: cursor_plan(sand, plan, current, summary) }
+    // The history is a separate service. When it fails, the limits still stand.
+    if history { match try cursor_history(login) { .Ok(records) => live.records = records.clone(), .Err(e) => live.history_error = .Some("Cursor history: ${e.why}") } }
+    live
+}
+priv fn cursor_history(login: CursorLogin) -> Vec<Record> needs { std.sys.Clock, Native } fails { Refusal } {
+    let cookie = cookie(login)?
+    let now = std.time.wall_ns() / 1_000_000
+    let since = now - 90 * 86_400_000
+    let deadline = std.sys.Clock.now() + 60_000_000_000
+    let pages: Vec<std.json.Value> = []
+    let (events, expected): (u64, Option<i64>) = (0, .None)
+    for page in 1..=1000 {
+        if std.sys.Clock.now() >= deadline { fail Refusal { why: "Cursor history timed out. Previous results are retained." } }
+        let body = answered(http(Request {
+            method: "POST", url: "https://cursor.com/api/dashboard/get-filtered-usage-events"
+            headers: ["User-Agent: TokenUsage/$VERSION", "Origin: https://cursor.com", "Content-Type: application/json", cookie.clone()]
+            body: "{\"page\":$page,\"pageSize\":1000,\"startDate\":\"$since\",\"endDate\":\"$now\"}"
+        }), .Cursor)?
+        let b = Json.of(body)
+        let list = b.get("usageEventsDisplay")
+        // An account or page with no events leaves the list out.
+        if !list.is_list() && !(list.is_null() && b.is_object()) { fail Refusal { why: "Cursor returned an unsupported history format" } }
+        if b.get("totalUsageEventsCount").int() is .Some(total) {
+            if expected is .Some(old) && old != total { fail Refusal { why: "Cursor history changed during refresh. Refresh to retry." } }
+            expected = .Some(total)
+        }
+        let n = list.count()
+        events += n
+        pages.push(body)
+        if n < 1000 {
+            if expected is .Some(total) && total != events.to_i64() { break }
+            let out: Vec<Record> = []
+            let seen: Map<str, u64> = Map.new()
+            for p in pages { cursor_events(Json.of(p).get("usageEventsDisplay"), hash(login.subject), mut seen, mut out)? }
+            return out
+        }
+    }
+    fail Refusal { why: "Cursor returned incomplete history. Previous results are retained." }
+}
+/// Adds the records of one page. `seen` counts events that are alike.
+pub fn cursor_events(events: Json, account: str, mut seen: Map<str, u64>, mut out: Vec<Record>) fails { Refusal } {
+    for i in 0..events.count() {
+        let e = events.item(i)
+        let used = e.get("tokenUsage")
+        if !used.is_object() { continue }
+        let .Some(at) = stamp(e.get("timestamp")) else { fail Refusal { why: "Cursor returned an invalid timestamp" } }
+        let .Some(model) = e.get("model").text() else { fail Refusal { why: "Cursor returned an unnamed model" } }
+        let tokens = Tokens {
+            input: used.get("inputTokens").uint(), output: used.get("outputTokens").uint()
+            cache_read: used.get("cacheReadTokens").uint(), cache_write: used.get("cacheWriteTokens").uint()
+        }
+        let cost: Option<f64> = if amount_of(used.get("totalCents")) is .Some(c) { .Some(c / 100.0) } else { .None }
+        let key = hash("$account:${id_time(at)}:$model:${token_key(tokens)}:${cost_text(cost)}")
+        let nth = seen.lookup(key) ?? 0
+        out.push(Record {
+            id: "$key:$nth", provider: .Cursor, at, model, session: e.get("conversationId").text() ?? "", project: "Cursor account"
+            tokens, reported_cost: cost, source: CURSOR_ACCOUNT
+        })
+        seen.insert(key, nth + 1)
+    }
+}

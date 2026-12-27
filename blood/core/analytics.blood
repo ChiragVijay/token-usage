@@ -1,0 +1,266 @@
+/// Totals over a range of time: by tool, by model, by project and by hour or day.
+namespace usage
+
+@derive(Copy, Eq, Show)
+pub enum Period { Today, TwoHours, Day, Week, Month, Quarter }
+pub const PERIODS: [Period; 5] = [.TwoHours, .Day, .Week, .Month, .Quarter]
+
+pub fn Period.key(p: Period) -> str {
+    match p { .Today => "today", .TwoHours => "2h", .Day => "24h", .Week => "7d", .Month => "30d", .Quarter => "90d" }
+}
+pub fn Period.from_key(key: str) -> Option<Period> {
+    for p in PERIODS { if p.key() == key { return .Some(p) } }
+    if key == "today" { .Some(.Today) } else { .None }
+}
+pub fn Period.days(p: Period) -> i64 { match p { .Today | .TwoHours | .Day => 1, .Week => 7, .Month => 30, .Quarter => 90 } }
+pub fn Period.label(p: Period) -> str {
+    match p { .Today => "Today", .TwoHours => "Last 2 hours", .Day => "Last 24 hours", .Week => "7 days", .Month => "30 days", .Quarter => "90 days" }
+}
+pub fn Period.bucket_seconds(p: Period) -> i64 { match p { .TwoHours => 300, .Today | .Day => 3600, _ => 86400 } }
+
+pub fn local(at: i64) -> std.time.DateTime needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: at }
+    std.time.local(t) ?? std.time.utc(t)
+}
+priv fn local_day(at: i64) -> i64 needs { std.sys.Clock } { std.time.days_from_civil(local(at).date) }
+/// The first moment of a local day, also when the clock changes around it.
+pub fn local_midnight(day: i64) -> i64 needs { std.sys.Clock } {
+    let naive = day * 86400
+    // The offset an hour or a day off is wrong at most around a change, so try both sides.
+    let early = std.sys.Clock.zone_offset(std.time.Timestamp { ns: (naive - 86400) * SECOND }) ?? 0
+    let late = std.sys.Clock.zone_offset(std.time.Timestamp { ns: (naive + 86400) * SECOND }) ?? 0
+    for offset in [std.num.max(early, late), std.num.min(early, late)] {
+        let at = naive - offset
+        if (std.sys.Clock.zone_offset(std.time.Timestamp { ns: at * SECOND }) ?? 0) == offset { return at * SECOND }
+    }
+    (naive - early) * SECOND
+}
+
+/// Rolling hour ranges start exactly 2 or 24 hours ago. Day ranges start at local midnight, so
+/// "7 days" is today plus the six days before it and each chart bar is one calendar day.
+pub fn Period.start(p: Period, now: i64) -> i64 needs { std.sys.Clock } {
+    match p { .TwoHours => now - 2 * HOUR, .Day => now - 24 * HOUR, _ => local_midnight(local_day(now) - (p.days() - 1)) }
+}
+@derive(Copy, Eq, Show) pub struct Span { pub start: i64, pub end: i64 }
+/// The chart buckets for this range, oldest first. The last one ends at `now`.
+pub fn Period.buckets(p: Period, now: i64) -> Vec<Span> needs { std.sys.Clock } {
+    let first = p.start(now)
+    let every = p.bucket_seconds()
+    let out: Vec<Span> = []
+    if every < 86400 {
+        let count = (std.num.max((now - first) / SECOND, 1) + every - 1) / every
+        for i in 0..count { out.push(Span { start: first + i * every * SECOND, end: std.num.min(first + (i + 1) * every * SECOND, now) }) }
+        return out
+    }
+    for day in local_day(first)..=local_day(now) { out.push(Span { start: local_midnight(day), end: std.num.min(local_midnight(day + 1), now) }) }
+    out
+}
+/// Which of the buckets holds `at`, given the first bucket's start.
+priv fn Period.bucket_index(p: Period, first: i64, at: i64) -> i64 needs { std.sys.Clock } {
+    if p.bucket_seconds() < 86400 { (at - first) / SECOND / p.bucket_seconds() } else { local_day(at) - local_day(first) }
+}
+pub fn Period.chart_title(p: Period) -> str {
+    "Usage$SEPARATOR${match p { .TwoHours => "5-minute intervals", .Today | .Day => "hourly", _ => "daily" }}"
+}
+pub fn clock_text(at: i64) -> str needs { std.sys.Clock } { std.time.format_civil(local(at), "%H:%M") }
+pub fn day_text(at: i64) -> str needs { std.sys.Clock } {
+    let d = local(at).date
+    "${std.time.month_short(d.month)} ${d.day.to_u64()}"
+}
+pub fn Period.bucket_label(p: Period, at: i64) -> str needs { std.sys.Clock } { if p.bucket_seconds() < 86400 { clock_text(at) } else { day_text(at) } }
+
+@derive(Copy, Eq, Show)
+pub struct Totals {
+    pub tokens: Tokens = Tokens {}
+    pub reported: f64 = 0.0
+    pub reported_rows: u64 = 0
+    pub estimated: f64 = 0.0
+    pub estimated_rows: u64 = 0
+    pub events: u64 = 0
+    pub sessions: u64 = 0
+    /// Tokens of the rows that have a cost. The rest have no known price.
+    pub priced_tokens: u64 = 0
+    /// Usage that names its session. Cursor's account history mostly does not.
+    pub session_tokens: u64 = 0
+    pub session_cost: f64 = 0.0
+}
+/// Tokens the cost says nothing about.
+pub fn Totals.unpriced(t: Totals) -> u64 { t.tokens.total().saturating_sub(t.priced_tokens) }
+/// Reported account cost only. None means the provider sent no dollar amount.
+pub fn Totals.reported_spend(t: Totals) -> Option<f64> { if t.reported_rows > 0 { .Some(t.reported) } else { .None } }
+/// Reported cost plus API-equivalent estimates for rows the provider left unpriced.
+pub fn Totals.spend(t: Totals) -> Option<f64> { if t.reported_rows + t.estimated_rows > 0 { .Some(t.reported + t.estimated) } else { .None } }
+/// Cost of an average session, leaving out usage that belongs to none.
+pub fn Totals.cost_per_session(t: Totals) -> Option<f64> { if t.sessions > 0 && t.spend() is .Some(_) { .Some(t.session_cost / t.sessions.to_f64()) } else { .None } }
+pub fn Totals.tokens_per_session(t: Totals) -> Option<u64> { if t.sessions > 0 { .Some(t.session_tokens / t.sessions) } else { .None } }
+/// Cost of a million tokens, over the tokens that have a price.
+pub fn Totals.cost_per_million(t: Totals) -> Option<f64> { if t.priced_tokens > 0 { .Some((t.reported + t.estimated) / t.priced_tokens.to_f64() * 1e6) } else { .None } }
+
+@derive(Copy) pub struct Cost { pub amount: f64, pub estimated: bool }
+/// Reported account cost, or an API-rate estimate when the provider sent none.
+pub fn record_cost(r: Record, prices: Prices) -> Option<Cost> {
+    if paid(r) is .Some(amount) { return .Some(Cost { amount, estimated: false }) }
+    if estimate(prices, r) is .Some(amount) { .Some(Cost { amount, estimated: true }) } else { .None }
+}
+priv fn paid(r: Record) -> Option<f64> { if r.reported_cost is .Some(c) && c >= 0.0 && !c.is_infinite() { .Some(c) } else { .None } }
+priv fn Totals.count(mut t: Totals, r: Record, prices: Prices) {
+    t.tokens.add(r.tokens)
+    t.events += 1
+    let tokens = r.tokens.total()
+    let in_session = !r.session.is_empty()
+    if in_session { t.session_tokens = t.session_tokens.saturating_add(tokens) }
+    if record_cost(r, prices) is .Some(cost) {
+        t.priced_tokens = t.priced_tokens.saturating_add(tokens)
+        if in_session { t.session_cost += cost.amount }
+        if cost.estimated { t.estimated += cost.amount; t.estimated_rows += 1 } else { t.reported += cost.amount; t.reported_rows += 1 }
+    }
+}
+pub struct ModelRow { pub model: str, pub provider: Provider, pub totals: Totals }
+@derive(Copy)
+pub struct Bucket { pub start: i64, pub end: i64, pub cost: [f64; 6] = [0.0; 6], pub cost_rows: [u64; 6] = [0; 6], pub tokens: [u64; 6] = [0; 6] }
+pub struct Analysis {
+    pub totals: Totals = Totals {}
+    pub providers: [Totals; 6] = [Totals {}; 6]
+    pub models: Vec<ModelRow> = []
+    pub buckets: Vec<Bucket> = []
+}
+pub fn matches(r: Record, period: Period, only: Option<Provider>, now: i64) -> bool needs { std.sys.Clock } {
+    r.at >= period.start(now) && r.at <= now && (only is .None || only == .Some(r.provider))
+}
+@derive(Eq, Hash) struct Named { provider: Provider, name: str }
+
+pub fn analyze(s: Snapshot, config: Config, prices: Prices, period: Period, only: Option<Provider>, now: i64) -> Analysis needs { std.sys.Clock } {
+    let first = period.start(now)
+    let a = Analysis {}
+    for span in period.buckets(now) { a.buckets.push(Bucket { start: span.start, end: span.end }) }
+    let count = a.buckets.len().to_i64()
+    let places: Map<Named, u64> = Map.new()
+    let model_sessions: Vec<Set<str>> = []
+    let sessions: Set<Named> = Set.new()
+    for r in s.records {
+        let p = r.provider.index()
+        if !config.enabled[p] || (only is .Some(o) && o != r.provider) || !matches(r, period, only, now) { continue }
+        a.totals.count(r, prices)
+        a.providers[p].count(r, prices)
+        let name = Named { provider: r.provider, name: r.model.clone() }
+        let row = if places.lookup(name) is .Some(row) { row } else {
+            places.insert(name, a.models.len())
+            a.models.push(ModelRow { model: r.model.clone(), provider: r.provider, totals: Totals {} })
+            model_sessions.push(Set.new())
+            a.models.len() - 1
+        }
+        a.models[row].totals.count(r, prices)
+        if !r.session.is_empty() {
+            if sessions.insert(Named { provider: r.provider, name: r.session.clone() }) { a.providers[p].sessions += 1 }
+            let _ = model_sessions[row].insert(r.session.clone())
+        }
+        let i = std.num.min(period.bucket_index(first, r.at), count - 1)
+        if i >= 0 {
+            let i = i.to_u64()
+            a.buckets[i].tokens[p] = a.buckets[i].tokens[p].saturating_add(r.tokens.total())
+            if record_cost(r, prices) is .Some(cost) { a.buckets[i].cost[p] += cost.amount; a.buckets[i].cost_rows[p] += 1 }
+        }
+    }
+    a.totals.sessions = sessions.len()
+    for i in 0..a.models.len() { a.models[i].totals.sessions = model_sessions[i].len() }
+    a.models.sort_by { (x: ModelRow, y: ModelRow) -> Ordering => x.provider.cmp(y.provider).then(x.model.cmp(y.model)) }
+    a.models.sort_by { (x: ModelRow, y: ModelRow) -> Ordering => y.totals.tokens.total().cmp(x.totals.tokens.total()) }
+    a
+}
+
+pub struct ProjectRow {
+    /// Empty when the source did not report a project.
+    pub project: str
+    pub totals: Totals = Totals {}
+    /// The same usage by account, without session counts.
+    pub providers: [Totals; 6] = [Totals {}; 6]
+}
+@derive(Copy) pub struct MixBucket { pub start: i64, pub end: i64, pub tokens: Tokens = Tokens {} }
+/// Token types over time, local weekday and hour activity, and totals by project.
+pub struct Insights {
+    pub mix: Vec<MixBucket> = []
+    /// Tokens by local weekday, Monday first, and local hour.
+    pub heatmap: [u64; 168] = [0; 168]
+    pub projects: Vec<ProjectRow> = []
+}
+pub fn insights(s: Snapshot, config: Config, prices: Prices, period: Period, only: Option<Provider>, now: i64) -> Insights needs { std.sys.Clock } {
+    let first = period.start(now)
+    let out = Insights {}
+    for span in period.buckets(now) { out.mix.push(MixBucket { start: span.start, end: span.end }) }
+    let count = out.mix.len().to_i64()
+    let places: Map<str, u64> = Map.new()
+    let sessions: Vec<Set<Named>> = []
+    for r in s.records {
+        let p = r.provider.index()
+        if !config.enabled[p] || !matches(r, period, only, now) { continue }
+        let i = std.num.min(period.bucket_index(first, r.at), count - 1)
+        if i >= 0 { out.mix[i.to_u64()].tokens.add(r.tokens) }
+        let at = local(r.at)
+        let cell = weekday(at.date) * 24 + at.time.hour.to_u64()
+        out.heatmap[cell] = out.heatmap[cell].saturating_add(r.tokens.total())
+        let row = if places.lookup(r.project) is .Some(row) { row } else {
+            places.insert(r.project.clone(), out.projects.len())
+            out.projects.push(ProjectRow { project: r.project.clone() })
+            sessions.push(Set.new())
+            out.projects.len() - 1
+        }
+        out.projects[row].totals.count(r, prices)
+        out.projects[row].providers[p].count(r, prices)
+        if !r.session.is_empty() { let _ = sessions[row].insert(Named { provider: r.provider, name: r.session.clone() }) }
+    }
+    for i in 0..out.projects.len() { out.projects[i].totals.sessions = sessions[i].len() }
+    out.projects.sort_by { (x: ProjectRow, y: ProjectRow) -> Ordering => x.project.cmp(y.project) }
+    out.projects.sort_by { (x: ProjectRow, y: ProjectRow) -> Ordering => y.totals.tokens.total().cmp(x.totals.tokens.total()) }
+    out
+}
+/// Monday is 0.
+pub fn weekday(d: std.time.Date) -> u64 {
+    match std.time.weekday(d) { .Mon => 0, .Tue => 1, .Wed => 2, .Thu => 3, .Fri => 4, .Sat => 5, .Sun => 6 }
+}
+
+/// Writes the usage as a CSV file and returns how many records it has.
+pub fn export_csv(path: str, s: Snapshot, config: Config, prices: Prices, period: Period, only: Option<Provider>) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("timestamp,account,model,project,session,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reported_usd,api_rate_usd\n")
+    let now = std.time.wall_ns()
+    let count: u64 = 0
+    for r in s.records {
+        if !config.enabled[r.provider.index()] || !matches(r, period, only, now) { continue }
+        let when = std.bytes.Bytes.new()
+        push_time(mut when, r.at, false)
+        let reported = if paid(r) is .Some(c) { fixed(c, 6) } else { "" }
+        let estimated = if record_cost(r, prices) is .Some(c) && c.estimated { fixed(c.amount, 6) } else { "" }
+        out.push_str("${(when.to_str() ?? "").replace("Z", "+00:00")},${r.provider.key()},${csv_field(r.model)},${csv_field(r.project)},${csv_field(r.session)},${r.tokens.input},${r.tokens.output},${r.tokens.cache_read},${r.tokens.cache_write},$reported,$estimated\n")
+        count += 1
+    }
+    std.sys.Fs.write(path, out.into_vec()) catch { std.sys.IoError { kind, .. } => fail Failed { why: "The CSV file could not be saved: ${kind.message()}" } }
+    count
+}
+/// CSV quoting does not stop spreadsheet applications from evaluating formulas.
+pub fn csv_text(value: str) -> str {
+    let first: std.text.Char = ' '
+    for c in value.chars() {
+        if c <= ' ' || (c >= 0x7f && c <= 0xa0) || c == 0xfeff || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 { continue }
+        first = c
+        break
+    }
+    if first == '=' || first == '+' || first == '-' || first == '@' || value.starts_with("\t") || value.starts_with("\r") || value.starts_with("\n") { "'$value" } else { value.clone() }
+}
+priv fn csv_field(value: str) -> str {
+    let v = csv_text(value)
+    if v.contains(",") || v.contains("\"") || v.contains("\n") || v.contains("\r") { "\"${v.replace("\"", "\"\"")}\"" } else { v }
+}
+
+pub fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed_ties_even(x, decimals) }
+/// Each unit starts where the one below would round up to a thousand of itself.
+pub fn compact(value: u64) -> str {
+    let x = value.to_f64()
+    if value >= 999_995_000 { "${fixed(x / 1e9, 2)}B" } else if value >= 999_950 { "${fixed(x / 1e6, 2)}M" } else if value >= 1000 { "${fixed(x / 1e3, 1)}K" } else { "$value" }
+}
+/// Shown for a missing count, cost, project, or other empty reading. A hyphen stays readable on
+/// every system.
+pub const EMPTY: str = "-"
+/// Spaces and a pipe between two labels.
+pub const SEPARATOR: str = " | "
+/// Privacy mask for amounts and counts.
+pub const HIDDEN: str = "****"

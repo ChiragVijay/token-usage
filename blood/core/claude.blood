@@ -1,0 +1,83 @@
+/// Claude Code reads its own limits. Anthropic keeps the login for its own apps, so this app runs
+/// Claude Code's `/usage` report and never reads it.
+namespace usage
+
+/// The first version whose short commands save a renewed login before they end.
+const CLAUDE_OLDEST: Version = Version { major: 2, minor: 1, patch: 317 }
+
+pub fn claude_limits(report: Json) -> Vec<Limit> {
+    let limits: Vec<Limit> = []
+    let all = report.get("limits")
+    for i in 0..all.count() {
+        let data = all.item(i)
+        let kind = data.get("kind").text() ?? ""
+        let (label, minutes): (str, u64) = if kind == "session" { ("5-hour session", 300) } else if kind == "weekly_all" { ("Weekly", 10080) } else if kind == "weekly_scoped" {
+            let scope = data.get("scope")
+            let name = scope.get("model").get("display_name").text() ?? scope.get("surface").get("display_name").text() ?? ""
+            if name.is_empty() { continue }
+            ("Weekly$SEPARATOR$name", 10080)
+        } else { continue }
+        let held = false
+        for l in limits { held = held || l.label == label }
+        if held { continue }
+        if window(label, data.get("percent").float(), data.get("resets_at"), .Some(minutes)) is .Some(l) { limits.push(l) }
+    }
+    limits
+}
+/// Claude Code names Ultra "max" and tells it apart by its tier.
+priv fn claude_plan(status: Json) -> Option<str> {
+    let .Some(plan) = status.get("subscriptionType").text() else { return .None }
+    .Some(if plan == "max" && (status.get("planTier").text() ?? "").contains("20x") { "ultra" } else { plan })
+}
+/// Claude Code finds its default login only while no folder is named. It also tells logins apart
+/// by the folder as it was written.
+priv fn named_folder(home: str) -> str needs { std.sys.Fs, Variables, Native } {
+    if variable("CLAUDE_CONFIG_DIR") is .Some(chosen) { return if chosen == home || resolved(chosen) == home { chosen } else { home.clone() } }
+    let own = under(home_dir(), ".claude")
+    if own == home || resolved(own) == home { "" } else { home.clone() }
+}
+/// `folder` is empty for the default login.
+pub fn read_claude(program: str, folder: str) -> Live needs { std.sys.Fs, Variables, std.sys.Clock, std.sys.Process, Native } fails { Refusal } {
+    let settings: Vec<str> = ["DISABLE_AUTOUPDATER=1"]
+    // An API key has no plan limits, and would hide the plan's login.
+    let without: Vec<str> = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDECODE"]
+    if folder.is_empty() { without.push("CLAUDE_CONFIG_DIR") } else { settings.push("CLAUDE_CONFIG_DIR=$folder") }
+    let asking = Ask { program: program.clone(), seconds: 10, set: settings, without }
+    let answer = run(Ask { args: ["--version"], ..asking.clone() })?
+    if version_in(answer.text) is .Some(v) {
+        if v < CLAUDE_OLDEST { fail Refusal { why: "Update the Claude Code command-line tool to read its limits." } }
+    } else if !answer.success {
+        // A slow or failing start says nothing about how old it is.
+        fail Refusal { why: "Claude Code could not read its limits just now. Refresh to try again." }
+    } else { fail Refusal { why: "Update the Claude Code command-line tool to read its limits." } }
+    // The report is Claude Code's own command: it asks no model and saves no chat.
+    let output = run(Ask {
+        args: ["-p", "/usage", "--output-format", "stream-json", "--verbose", "--setting-sources", "", "--strict-mcp-config", "--tools", "", "--no-session-persistence"]
+        seconds: 60, ..asking.clone()
+    })?
+    let limits: Vec<Limit> = []
+    for line in output.text.lines() {
+        let .Some(v) = parse(line) else { continue }
+        let report = Json.of(v).get("usage_report").get("rate_limits")
+        if !report.is_missing() { limits = claude_limits(report); break }
+    }
+    let status = parse(run(Ask { args: ["auth", "status"], seconds: 20, ..asking })?.text) ?? .Null
+    let status = Json.of(status)
+    if limits.is_empty() {
+        if status.get("loggedIn").is_false() { fail Refusal { why: "Sign in to Claude Code to read subscription limits", signed_out: true } }
+        fail Refusal { why: "Claude Code could not read its limits just now. Refresh to try again." }
+    }
+    Live { limits, plan: claude_plan(status) }
+}
+pub fn fetch_claude(homes: Vec<str>) -> Live needs { std.sys.Fs, Variables, std.sys.Clock, std.sys.Process, Native } fails { Refusal } {
+    let .Some(program) = find_tool("claude") else { fail Refusal { why: "Install the Claude Code command-line tool to read its limits." } }
+    let left: Option<Refusal> = .None
+    for i in 0..homes.len() {
+        if i > 0 && !is_used(homes[i]) { continue }
+        match try read_claude(program, named_folder(homes[i])) {
+            .Ok(live) => return live
+            .Err(e) => { if !e.signed_out { fail e.clone() }; if left is .None { left = .Some(e.clone()) } }
+        }
+    }
+    fail left ?? Refusal { why: "Sign in with the tool's own app to read its limits", signed_out: true }
+}

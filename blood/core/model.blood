@@ -1,0 +1,117 @@
+/// What a refresh finds: usage records, limits and the state of each tool.
+namespace usage
+
+/// Times are nanoseconds since 1970 in UTC.
+pub const SECOND: i64 = 1_000_000_000
+pub const MINUTE: i64 = 60_000_000_000
+pub const HOUR: i64 = 3_600_000_000_000
+pub const DAY: i64 = 86_400_000_000_000
+
+/// A message that is ready to show.
+@derive(Eq, Show)
+pub struct Failed { pub why: str }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Provider { Codex, Claude, Cursor, Kiro, Antigravity, OpenCode }
+pub const PROVIDERS: [Provider; 6] = [.Codex, .Claude, .Cursor, .Kiro, .Antigravity, .OpenCode]
+priv const NAMES: [str; 6] = ["ChatGPT", "Claude", "Cursor", "Kiro", "Antigravity", "OpenCode"]
+priv const KEYS: [str; 6] = ["codex", "claude", "cursor", "kiro", "antigravity", "opencode"]
+priv const ACCOUNTS: [str; 6] = ["ChatGPT", "Claude Code", "Cursor", "Kiro", "Antigravity", "OpenCode"]
+
+pub fn Provider.index(p: Provider) -> u64 {
+    match p { .Codex => 0, .Claude => 1, .Cursor => 2, .Kiro => 3, .Antigravity => 4, .OpenCode => 5 }
+}
+pub fn Provider.name(p: Provider) -> str { NAMES[p.index()].clone() }
+pub fn Provider.key(p: Provider) -> str { KEYS[p.index()].clone() }
+pub fn Provider.account_name(p: Provider) -> str { ACCOUNTS[p.index()].clone() }
+pub fn Provider.from_key(key: str) -> Option<Provider> {
+    for i in 0..6 { if KEYS[i] == key { return .Some(PROVIDERS[i]) } }
+    .None
+}
+
+/// Input excludes cache reads and writes. Output includes reasoning, where reported.
+@derive(Copy, Eq, Default, Show)
+pub struct Tokens {
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub cache_read: u64 = 0
+    pub cache_write: u64 = 0
+    /// The part of `cache_write` kept for an hour, which Claude bills at a higher rate.
+    pub cache_write_1h: u64 = 0
+}
+pub fn Tokens.total(t: Tokens) -> u64 {
+    t.input.saturating_add(t.output).saturating_add(t.cache_read).saturating_add(t.cache_write)
+}
+pub fn Tokens.add(mut t: Tokens, other: Tokens) {
+    t.input = t.input.saturating_add(other.input)
+    t.output = t.output.saturating_add(other.output)
+    t.cache_read = t.cache_read.saturating_add(other.cache_read)
+    t.cache_write = t.cache_write.saturating_add(other.cache_write)
+    t.cache_write_1h = t.cache_write_1h.saturating_add(other.cache_write_1h)
+}
+
+@derive(Eq, Show)
+pub struct Record {
+    pub id: str
+    pub provider: Provider
+    pub at: i64
+    pub model: str
+    pub session: str = ""
+    pub project: str = ""
+    pub tokens: Tokens
+    /// The processing speed the provider logged when it was not the standard one.
+    pub speed: Option<str> = .None
+    /// Usage cost reported by this account's provider. Never inferred from a model price.
+    pub reported_cost: Option<f64> = .None
+    pub source: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub struct Credits { pub used: f64, pub limit: f64 }
+
+@derive(Eq, Show)
+pub struct Limit {
+    pub label: str
+    pub used_percent: f64
+    pub resets_at: Option<i64> = .None
+    pub minutes: Option<u64> = .None
+    pub credits: Option<Credits> = .None
+}
+pub fn Limit.remaining(l: Limit) -> f64 { std.num.clamp(100.0 - l.used_percent, 0.0, 100.0) }
+pub fn Limit.expired(l: Limit, now: i64) -> bool { if l.resets_at is .Some(at) { at <= now } else { false } }
+
+@derive(Eq, Show)
+pub struct Status {
+    pub provider: Provider
+    pub detail: str = "Connect a source to see usage"
+    pub plan: Option<str> = .None
+    pub limits: Vec<Limit> = []
+    pub checked_at: Option<i64> = .None
+    pub stale: bool = true
+    pub connected: bool = false
+    pub detected: bool = false
+    pub installations: Vec<str> = []
+    pub sources: u64 = 0
+    pub fingerprint: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct Snapshot {
+    pub records: Vec<Record> = []
+    pub providers: Vec<Status>
+    pub refreshed_at: Option<i64> = .None
+    pub notices: Vec<str> = []
+}
+pub fn Snapshot.new() -> Snapshot { Snapshot { providers: [Status { provider: p } for p in PROVIDERS] } }
+/// An older cache may lack a provider that is supported since, or list them in another order.
+pub fn Snapshot.normalize(mut s: Snapshot) {
+    let held = std.mem.take(mut s.providers)
+    for p in PROVIDERS {
+        let found = false
+        for i in 0..held.len() {
+            let at = held.len() - 1 - i
+            if held[at].provider == p { s.providers.push(held[at].clone()); found = true; break }
+        }
+        if !found { s.providers.push(Status { provider: p }) }
+    }
+}

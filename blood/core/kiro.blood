@@ -1,0 +1,201 @@
+/// Kiro credits are account allowances, never token counts or dollar spend. Kiro's own command
+/// reports them, or Kiro's app has them saved. This app never reads the login and sends nothing
+/// to AWS in Kiro's name.
+namespace usage
+
+/// Minutes in the calendar month that ends at `at`.
+pub fn month_before(at: i64) -> Option<u64> {
+    let t = std.time.utc(std.time.Timestamp { ns: at })
+    let .Some(day) = std.time.add_months_checked(t.date, -1) else { return .None }
+    .Some(((std.time.days_from_civil(t.date) - std.time.days_from_civil(day)) * 1440).to_u64())
+}
+
+priv fn amount(data: Json, precise: str, rough: str) -> Option<f64> {
+    let n = data.get(precise).float() ?? data.get(rough).float() ?? -1.0
+    if n >= 0.0 && !n.is_infinite() { .Some(n) } else { .None }
+}
+priv fn credit_window(data: Json, label: str, reset: Json) -> Option<Limit> {
+    let .Some(used) = amount(data, "currentUsageWithPrecision", "currentUsage") else { return .None }
+    let .Some(limit) = amount(data, "usageLimitWithPrecision", "usageLimit") else { return .None }
+    if limit <= 0.0 { return .None }
+    // Kiro's total includes paid overage, which is not part of the allowance.
+    let used = std.num.max(used - (amount(data, "currentOveragesWithPrecision", "currentOverages") ?? 0.0), 0.0)
+    let .Some(l) = window(label, .Some(used / limit * 100.0), reset, .None) else { return .None }
+    l.credits = .Some(Credits { used, limit })
+    .Some(l)
+}
+priv fn is_active(status: Json) -> bool { if status.text() is .Some(s) { s == "ACTIVE" } else { true } }
+
+pub fn kiro_limits(body: Json, now: i64) -> Vec<Limit> {
+    let own = body.get("usageBreakdownList")
+    let buckets = if own.is_missing() { body.get("usageBreakdowns") } else { own }
+    let limits: Vec<Limit> = []
+    for i in 0..buckets.count() {
+        let data = buckets.item(i)
+        let named = data.get("resourceType")
+        let kind = if named.is_missing() { data.get("type") } else { named }
+        if !(kind.is("CREDIT") || (buckets.count() == 1 && kind.text() is .None)) { continue }
+        let first = data.get("resetDate")
+        let second = data.get("nextDateReset")
+        let reset = if !first.is_null() { first } else if !second.is_null() { second } else { body.get("nextDateReset") }
+        if credit_window(data, "Monthly credits", reset) is .Some(l) {
+            // The plan's credits start over every calendar month, so their pace can be read.
+            // Trial and bonus credits only expire.
+            if l.resets_at is .Some(at) { l.minutes = month_before(at) }
+            limits.push(l)
+        }
+        let trial = data.get("freeTrialUsage")
+        if is_active(trial.get("freeTrialStatus")) && credit_window(trial, "Trial credits", trial.get("expiryDate")) is .Some(l) { limits.push(l) }
+        let bonuses = data.get("bonuses")
+        for b in 0..bonuses.count() {
+            let bonus = bonuses.item(b)
+            let expiry = if bonus.get("expiryDate").is_missing() { bonus.get("expiresAt") } else { bonus.get("expiryDate") }
+            if is_active(bonus.get("status")) && credit_window(bonus, "Bonus credits", expiry) is .Some(l) && (bonus.get("status").text() is .Some(_) || !l.expired(now)) { limits.push(l) }
+        }
+    }
+    limits
+}
+
+@derive(Eq, Show) pub struct SavedLimits { pub limits: Vec<Limit>, pub checked_at: i64 }
+/// The credits the Kiro app last showed.
+pub fn kiro_saved(homes: Vec<str>) -> Option<SavedLimits> needs { std.sys.Fs, std.sys.Clock, Native } fails { Failed } {
+    let newest: Option<SavedLimits> = .None
+    for home in homes {
+        let path = under(home, "User/globalStorage/state.vscdb")
+        if !exists(path) { continue }
+        let .Some(db) = Db.read_only(path) else { fail Failed { why: "Kiro's saved credits could not be read" } }
+        let raw = item(db, "kiro.kiroAgent")
+        db.close()
+        let .Some(raw) = raw else { continue }
+        let .Some(state) = parse(raw) else { fail Failed { why: "Kiro's saved credits could not be read" } }
+        let state = Json.of(state).get("kiro.resourceNotifications.usageState")
+        let limits = kiro_limits(state, std.time.wall_ns())
+        let at = if state.get("timestamp").int() is .Some(ms) { millis(ms) ?? 0 } else { 0 }
+        let older = if newest is .Some(n) { n.checked_at < at } else { true }
+        if !limits.is_empty() && at != 0 && older { newest = .Some(SavedLimits { limits, checked_at: at }) }
+    }
+    newest
+}
+/// A value that an editor such as Kiro or Cursor keeps under this name.
+priv fn item(db: Db, key: str) -> Option<str> needs { Native } { db.first_text("SELECT value FROM ItemTable WHERE key='$key'") }
+
+// ---- what `kiro-cli` prints for `/usage`
+
+/// The words without colors or the frame around them.
+priv fn plain(text: str) -> str {
+    let out = ""
+    // 0 outside a code, 1 after its start, 2 in a color, 3 in a title.
+    let state: u64 = 0
+    for c in text.chars() {
+        if state == 0 {
+            if c == 0x1b { state = 1 } else if c == 0x2503 || c == 0x2502 { out.push(" ") } else { out.push_char(c) }
+        } else if state == 1 { state = if c == '[' { 2 } else if c == ']' { 3 } else { 0 } }
+        else if state == 2 { if c >= '@' && c <= '~' { state = 0 } }
+        else if c == 7 { state = 0 }
+    }
+    out
+}
+priv fn credit_number(text: str) -> Option<f64> {
+    let .Some(n) = (try std.num.parse_f64(text.trim().replace(",", ""))).ok() else { return .None }
+    if n >= 0.0 && !n.is_infinite() { .Some(n) } else { .None }
+}
+priv fn place(text: str, what: str) -> Option<u64> { (try text.find(what)).ok() }
+/// "2027-01-01", or "01/01" for the next one. Kiro's months start at midnight UTC.
+priv fn report_reset(text: str, now: i64) -> Option<i64> {
+    let .Some(at) = place(text, "resets on ") else { return .None }
+    let from = at + 10
+    let to = from
+    while to < text.len() && (text.byte(to) >= '0' && text.byte(to) <= '9' || text.byte(to) == '-' || text.byte(to) == '/') { to += 1 }
+    let date = text[from..to].clone()
+    if (try std.time.parse_date(date)).ok() is .Some(d) { return .Some(std.time.days_from_civil(d) * DAY) }
+    let parts = date.split("/")
+    if parts.len() != 2 { return .None }
+    let today = std.time.utc(std.time.Timestamp { ns: now }).date
+    let .Some(month) = std.time.Month.check((std.num.parse_u64(parts[0]) ?? 0).to_u8()) else { return .None }
+    let .Some(day) = std.time.Day.check((std.num.parse_u64(parts[1]) ?? 0).to_u8()) else { return .None }
+    let .Some(d) = (try std.time.date(today.year, month, day)).ok() else { return .None }
+    let d = if d > today { d } else { std.time.add_months(d, 12) }
+    .Some(std.time.days_from_civil(d) * DAY)
+}
+priv fn credits_of(label: str, used: Option<f64>, limit: Option<f64>) -> Option<Limit> {
+    let .Some(used) = used else { return .None }
+    let .Some(limit) = limit else { return .None }
+    if limit <= 0.0 { return .None }
+    .Some(Limit { label: label.clone(), used_percent: std.num.clamp(used / limit * 100.0, 0.0, 100.0), credits: .Some(Credits { used, limit }) })
+}
+/// "Launch grant: 5.25/100 credits used, expires in 7 days"
+priv fn bonus_line(line: str, now: i64) -> Option<Limit> {
+    let .Some(end) = place(line, " credits used") else { return .None }
+    let amounts = line[0..end].clone()
+    if (try amounts.rfind(" ")).ok() is .Some(space) { amounts = amounts[space + 1..].clone() }
+    let .Some(slash) = place(amounts, "/") else { return .None }
+    let .Some(l) = credits_of("Bonus credits", credit_number(amounts[0..slash]), credit_number(amounts[slash + 1..])) else { return .None }
+    if place(line, "expires in ") is .Some(from) {
+        let rest = line[from + 11..].clone()
+        if place(rest, " day") is .Some(end) && (try std.num.parse_i64(rest[0..end].trim())).ok() is .Some(days) && days >= 0 && days <= 3660 { l.resets_at = .Some(now + days * DAY) }
+    }
+    .Some(l)
+}
+/// Nothing when this is not a report with its numbers.
+pub fn kiro_report(text: str, now: i64) -> Option<Live> {
+    let text = plain(text)
+    let live = Live {}
+    if place(text, " covered in plan") is .Some(end) && (try text[0..end].rfind("(")).ok() is .Some(open) {
+        let covered = text[open + 1..end].clone()
+        let parts = covered.split(" of ")
+        if parts.len() >= 2 && credits_of("Monthly credits", credit_number(parts[0]), credit_number(parts[1])) is .Some(l) {
+            l.resets_at = report_reset(text, now)
+            if l.resets_at is .Some(at) { l.minutes = month_before(at) }
+            live.limits.push(l)
+        }
+    }
+    let shared = false
+    for line in text.lines() {
+        let line = line.trim()
+        if bonus_line(line, now) is .Some(l) { live.limits.push(l) }
+        // Shared credits have no limit of one's own: "Credits (0.22 used)".
+        if line.starts_with("Credits (") && line.contains(" used)") { shared = true }
+        if live.plan is .None { for p in line.split("|") { if p.trim().starts_with("KIRO ") && live.plan is .None { live.plan = .Some(p.trim()) } } }
+    }
+    if live.limits.is_empty() && !shared { .None } else { .Some(live) }
+}
+
+pub fn read_kiro(program: str) -> Live needs { std.sys.Fs, Variables, std.sys.Clock, std.sys.Process, Native } fails { Refusal } {
+    let asking = Ask { program: program.clone(), seconds: 20, set: ["NO_COLOR=1"], errors: true }
+    // Asking for a report while signed out would open a sign-in page.
+    let account = run(Ask { args: ["whoami"], ..asking.clone() })?
+    if std.text.lower(account.text).contains("not logged in") { fail Refusal { why: "Sign in to Kiro or run kiro-cli login to read credit limits", signed_out: true } }
+    if !account.success { fail Refusal { why: "Kiro could not read its credits just now. Refresh to try again." } }
+    // Kiro CLI 3 would hand the words "/usage" to a model, which costs credits. `--v2` is the
+    // documented way to the part that answers with the report.
+    let output = run(Ask { args: ["chat", "--no-interactive", "/usage", "--v2"], seconds: 45, ..asking.clone() })?
+    if !output.success && output.text.contains("--v2") && version_in(run(Ask { args: ["--version"], seconds: 10, ..asking.clone() })?.text) is .Some(v) && v.major < 3 {
+        output = run(Ask { args: ["chat", "--no-interactive", "/usage"], seconds: 45, ..asking })?
+    }
+    kiro_report(output.text, std.time.wall_ns()) ?? { fail Refusal { why: "Kiro could not read its credits just now. Refresh to try again." } }
+}
+priv fn kiro_from_tool(program: str, recent: Mutex<Recent>) -> Live needs { std.sys.Fs, Variables, std.sys.Clock, std.sys.Process, Native } fails { Refusal } {
+    // Every report leaves an empty chat behind in Kiro, so it is not asked for on each refresh.
+    let now = std.sys.Clock.now()
+    let held = recent.with { mut r => if r.kiro_at != 0 && now - r.kiro_at < KEEP { Option.Some(r.kiro.clone()) } else { Option.None } }
+    if held is .Some(live) { return live }
+    // Without a connection Kiro would open a sign-in page instead.
+    if http(Request { method: "HEAD", url: "https://kiro.dev/" }).status == 0 { fail Refusal { why: "Kiro could not be reached. Cached values are retained." } }
+    let live = read_kiro(program)?
+    live.checked_at = .Some(std.time.wall_ns())
+    recent.with { mut r => r.kiro_at = std.num.max(now, 1); r.kiro = live.clone() }
+    live
+}
+pub fn fetch_kiro(homes: Vec<str>, recent: Mutex<Recent>) -> Live needs { std.sys.Fs, Variables, std.sys.Clock, std.sys.Process, Native } fails { Refusal } {
+    let used = false
+    for home in homes { used = used || is_file(under(home, "data.sqlite3")) }
+    let left = Refusal { why: "Open Kiro and sign in to read credit limits", signed_out: true }
+    if used && find_tool("kiro-cli") is .Some(program) {
+        match try kiro_from_tool(program, recent) { .Ok(live) => return live, .Err(e) => { if !e.signed_out { fail e.clone() }; left = e.clone() } }
+    }
+    match try kiro_saved(homes) {
+        .Ok(.Some(saved)) => Live { limits: saved.limits.clone(), checked_at: .Some(saved.checked_at) }
+        .Ok(.None) => fail left
+        .Err(e) => fail Refusal { why: e.why.clone() }
+    }
+}

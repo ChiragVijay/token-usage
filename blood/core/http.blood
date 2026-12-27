@@ -1,0 +1,37 @@
+/// HTTPS through the system's own client. Plain HTTP is refused.
+namespace usage
+
+pub struct Request {
+    pub method: str = "GET"
+    pub url: str
+    pub headers: Vec<str> = []
+    pub body: str = ""
+    pub connect_ms: u64 = 5000
+    pub total_ms: u64 = 12000
+    /// The longest answer that is accepted.
+    pub most: u64 = 16_777_216
+    pub follow: bool = false
+}
+/// `status` is 0 when the server was not reached and negative when the answer was too long.
+pub struct Answer { pub status: i64, pub body: std.bytes.Bytes }
+
+priv fn wire(r: Request) -> str {
+    let head = std.text.join(r.headers, "\n")
+    "${r.method}\n${r.url}\n${r.connect_ms}\n${r.total_ms}\n${r.most}\n${if r.follow { 1u64 } else { 0u64 }}\n$head${if head.is_empty() { "" } else { "\n" }}\n${r.body}"
+}
+pub fn http(r: Request) -> Answer needs { Native } {
+    let blob: u64 = 0
+    let status = Native.http(wire(r), "", mut blob)
+    let n = Native.blob_len(blob)
+    let body = std.bytes.Bytes.zeroed(n)
+    let _ = Native.blob_read(blob, mut body.slice_mut(0, n))
+    Native.blob_free(blob)
+    Answer { status, body }
+}
+/// Saves the answer as a file and returns the status, or -2 when the file could not be written.
+pub fn http_to_file(r: Request, path: str) -> i64 needs { Native } {
+    let blob: u64 = 0
+    let status = Native.http(wire(r), path, mut blob)
+    Native.blob_free(blob)
+    status
+}

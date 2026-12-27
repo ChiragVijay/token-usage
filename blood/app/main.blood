@@ -17,7 +17,7 @@ fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, token_usage.native.Native, Wake } {
+    provide { std.sys.Host, ui.WindowHost, usage.Native, Wake } {
         let t0 = std.perf.now_ns()
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
@@ -45,11 +45,11 @@ pub fn main() -> u8 {
                 started = true
                 std.sys.Stdio.eprintln("first turn after ${(std.perf.now_ns() - t0) / 1000} us")
                 let _ = Wake.window(r.window_handle(.Main))
-                std.sys.Stdio.eprintln("tray ${token_usage.native.Native.tray_open(pixels.view_of(), 32)}, title bar ${token_usage.native.Native.title_bar(0x101418, 0xffffff, 1)}")
-                let _ = token_usage.native.Native.notify("Token Usage", "Claude runs out Friday", "")
+                std.sys.Stdio.eprintln("tray ${usage.Native.tray_open(pixels.view_of(), 32)}, title bar ${usage.Native.title_bar(0x101418, 0xffffff, 1)}")
+                let _ = usage.Native.notify("Token Usage", "Claude runs out Friday", "")
             }
-            let e = token_usage.native.Event {}
-            while token_usage.native.Native.next(mut e, mut text.items.slice_mut(0, 1024)) == 1 {
+            let e = usage.Event {}
+            while usage.Native.next(mut e, mut text.items.slice_mut(0, 1024)) == 1 {
                 std.sys.Stdio.eprintln("event ${e.kind} ${e.a} ${e.b} ${e.c} ${e.d}")
                 let m: Option<Msg> = match e.kind {
                     1 => .Some(.Menu(e.a))
@@ -65,7 +65,7 @@ pub fn main() -> u8 {
                 if s.ticks == 9 { return 0 }
             }
         }
-        token_usage.native.Native.tray_close()
+        usage.Native.tray_close()
         0
     }
 }

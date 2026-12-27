@@ -72,6 +72,7 @@ void tu_blob_free(uint64_t blob);
 uint64_t tu_db_open(const uint8_t *path, size_t path_len, uint32_t read_only, uint32_t busy_ms);
 void tu_db_close(uint64_t db);
 uint64_t tu_db_run(uint64_t db, const uint8_t *sql, size_t sql_len); // several statements, no rows
+uint64_t tu_db_damaged(uint64_t db); // whether the last error says the file itself is broken
 uint64_t tu_db_prepare(uint64_t db, const uint8_t *sql, size_t sql_len);
 void tu_db_finish(uint64_t statement);
 uint64_t tu_db_bind_text(uint64_t statement, uint32_t at, const uint8_t *text, size_t text_len);

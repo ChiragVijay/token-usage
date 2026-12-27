@@ -108,6 +108,7 @@ static void spread(const char *name, double *v, int n) {
     printf("%s_median %.2f\n%s_p95 %.2f\n%s_worst %.2f\n", name, v[n / 2], name, v[(int)(n * .95)], name, v[n - 1]);
 }
 int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
     d = XOpenDisplay(NULL);
     int error;
     XSetErrorHandler(ignore);

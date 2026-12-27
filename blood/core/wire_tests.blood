@@ -1,0 +1,27 @@
+namespace usage
+
+test "a snapshot survives being written and read" {
+    let s = Snapshot.new()
+    s.records.push(Record {
+        id: "a", provider: .Claude, at: 1_798_000_000_123_000_000, model: "claude \"x\"\n", project: "é", session: "s"
+        tokens: Tokens { input: 1, output: 2, cache_read: 3, cache_write: 9, cache_write_1h: 4 }, speed: .Some("fast"), reported_cost: .Some(1.0), source: "C:\\x"
+    })
+    s.providers[1].limits.push(Limit { label: "Weekly", used_percent: 12.5, resets_at: .Some(1_798_000_000_000_000_000), minutes: .Some(10080), credits: .Some(Credits { used: 1.0, limit: 20.25 }) })
+    s.refreshed_at = .Some(1_798_000_000_000_000_001)
+    s.notices.push("n")
+    let bytes = write_snapshot(s)
+    let text = bytes.to_str()?
+    assert text.contains("\"timestamp\":\"2026-12-23T04:26:40.123Z\"")
+    assert text.contains("\"reported_cost\":1.0")
+    assert read_snapshot(bytes.view_of())? == s
+}
+test "times read as the record IDs need them" {
+    let out = std.bytes.Bytes.new()
+    push_time(mut out, 1_798_000_000_000_000_000, true)
+    assert out.to_str()? == "2026-12-23 04:26:40 UTC"
+    out.clear()
+    push_time(mut out, 1_798_000_000_000_120_000, false)
+    assert out.to_str()? == "2026-12-23T04:26:40.000120Z"
+    assert number_text(3.0) == "3.0"
+    assert number_text(0.05) == "0.05"
+}

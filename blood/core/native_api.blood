@@ -1,5 +1,5 @@
 /// The C functions in `native/`, and the safe Blood calls the app uses.
-namespace token_usage.native
+namespace usage
 
 /// Something that happened outside the window. `kind` is one of the constants below.
 @repr(C) @derive(Copy)
@@ -18,7 +18,7 @@ pub const ALERT_FAILED: u32 = 4
 pub const WORK: u32 = 5
 pub const PICKED: u32 = 6
 
-pub extern service Native {
+pub shareable extern service Native {
     fn next(mut out: Event, mut text: [u8]) -> u64 = "tu_next"
     fn wake() -> u64 = "tu_wake"
     fn tray_open(rgba: [u8], size: u32) -> u64 = "tu_tray_open"
@@ -46,6 +46,7 @@ pub extern service Native {
     fn db_open(path: [u8], read_only: u32, busy_ms: u32) -> u64 = "tu_db_open"
     fn db_close(db: u64) = "tu_db_close"
     fn db_run(db: u64, sql: [u8]) -> u64 = "tu_db_run"
+    fn db_damaged(db: u64) -> u64 = "tu_db_damaged"
     fn db_prepare(db: u64, sql: [u8]) -> u64 = "tu_db_prepare"
     fn db_finish(statement: u64) = "tu_db_finish"
     fn db_bind_text(statement: u64, at: u32, text: [u8]) -> u64 = "tu_db_bind_text"

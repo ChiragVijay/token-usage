@@ -38,6 +38,10 @@ uint64_t tu_db_run(uint64_t db, const uint8_t *sql, size_t len) {
     free(text);
     return status == SQLITE_OK;
 }
+uint64_t tu_db_damaged(uint64_t db) {
+    int code = sqlite3_errcode(DB(db));
+    return code == SQLITE_NOTADB || code == SQLITE_CORRUPT;
+}
 uint64_t tu_db_prepare(uint64_t db, const uint8_t *sql, size_t len) {
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(DB(db), (const char *)sql, (int)len, &st, NULL) != SQLITE_OK) return 0;
