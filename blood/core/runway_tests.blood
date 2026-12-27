@@ -1,0 +1,148 @@
+/// Forecasts and warnings. The cases are those of the Rust version.
+namespace usage
+
+const NOW: i64 = 1_796_000_000_000_000_000
+priv fn week(label: str, used: f64, minutes: u64, ahead: i64) -> Limit { Limit { label: label.clone(), used_percent: used, resets_at: .Some(NOW + ahead * HOUR), minutes: .Some(minutes) } }
+priv fn out_in(l: Limit) -> Option<i64> { if forecast(l, NOW) is .RunsOut(at) { .Some((at - NOW) / HOUR) } else { .None } }
+
+test "fast use runs out before the reset" {
+    let h = out_in(week("Weekly", 80.0, 10080, 84)) ?? 0
+    assert h >= 20 && h <= 22
+    assert forecast(week("Weekly", 40.0, 10080, 84), NOW) == .Lasts
+    assert forecast(week("Weekly", 100.0, 10080, 10), NOW) == .RunsOut(NOW)
+}
+test "a busy start to the week is not a forecast" {
+    assert forecast(week("Weekly", 11.0, 10080, 166), NOW) == .TooEarly
+    assert forecast(week("Weekly", 49.0, 10080, 152), NOW) == .TooEarly
+    assert out_in(week("Weekly", 49.0, 10080, 151)) is .Some(_)
+    assert forecast(week("Weekly", 0.0, 10080, 151), NOW) == .Lasts
+    assert forecast(week("Weekly", 5.0, 10080, 151), NOW) == .Lasts
+    assert forecast(week("Monthly", 30.0, 43200, 720 - 71), NOW) == .TooEarly
+    assert out_in(week("Monthly", 30.0, 43200, 720 - 72)) is .Some(_)
+}
+test "heavy early use warns at once" {
+    assert out_in(week("Weekly", 50.0, 10080, 164)) == .Some(4)
+    let fresh = week("Weekly", 60.0, 10080, 168)
+    assert forecast(fresh, NOW) == .TooEarly
+    fresh.resets_at = .Some(NOW + (10080 + 5) * MINUTE)
+    assert forecast(fresh, NOW) == .TooEarly
+}
+priv fn ends(minutes: u64, ahead: f64, gap: f64) -> Forecast {
+    let gone = minutes.to_f64() / 60.0 - ahead - gap
+    let l = week("Any", 100.0 * gone / (gone + ahead), minutes, 0)
+    l.resets_at = .Some(NOW + ((ahead + gap) * 3600.0).to_i64() * SECOND)
+    forecast(l, NOW)
+}
+test "running out shortly before the reset is a close call" {
+    assert ends(10080, 48.0, 8.3) is .Close(_)
+    assert ends(10080, 48.0, 8.5) is .RunsOut(_)
+    assert ends(43200, 96.0, 35.5) is .Close(_)
+    assert ends(43200, 96.0, 36.5) is .RunsOut(_)
+    assert ends(10080, 48.0, 0.1) is .Close(_)
+    assert ends(10080, 48.0, -0.1) == .Lasts
+    assert ends(10080, 12.1, 1.0) is .Close(_)
+    assert ends(10080, 11.9, 1.0) is .RunsOut(_)
+    assert ends(43200, 2.0, 0.5) is .RunsOut(_)
+}
+test "a window of unknown length has no forecast" {
+    let trial = week("Trial credits", 40.0, 10080, 84)
+    trial.minutes = .None
+    assert forecast(trial, NOW) == .Unknown
+    trial.minutes = .Some(18446744073709551615)
+    assert forecast(trial, NOW) == .Unknown
+    trial.resets_at = .None
+    assert forecast(trial, NOW) == .Unknown
+    assert forecast(week("Weekly", 90.0, 10080, -1), NOW) == .Unknown
+}
+priv fn binds(p: Provider, limits: Vec<Limit>) -> str {
+    let s = Status { provider: p, limits: limits.clone() }
+    if binding(s, NOW) is .Some(i) { s.limits[i].label.clone() } else { "" }
+}
+test "the soonest long window binds and sessions are separate" {
+    let close = week("Weekly", 51.0, 10080, 84)
+    let room = week("Weekly | Opus", 55.0, 10080, 60)
+    assert forecast(close, NOW) is .Close(_)
+    assert binds(.Claude, [room.clone(), close.clone()]) == "Weekly"
+    assert binds(.Claude, [room.clone(), close.clone(), week("Weekly | Fable", 80.0, 10080, 84)]) == "Weekly | Fable"
+    assert binds(.Claude, [week("Weekly | Opus", 45.0, 10080, 160), week("Weekly", 60.0, 10080, 100)]) == "Weekly"
+    let all: Vec<Limit> = [week("5-hour session", 50.0, 300, 2), week("Weekly", 40.0, 10080, 84), week("Weekly | Opus", 80.0, 10080, 84)]
+    assert binds(.Claude, all) == "Weekly | Opus"
+    assert session(Status { provider: .Claude, limits: all }) == .Some(0)
+    let trial = week("Trial credits", 100.0, 43200, 300)
+    trial.credits = .Some(Credits { used: 100.0, limit: 100.0 })
+    let month = week("Monthly credits", 40.0, 43200, 300)
+    month.credits = .Some(Credits { used: 40.0, limit: 100.0 })
+    assert binds(.Kiro, [trial.clone(), month]) == "Monthly credits"
+    assert binds(.Kiro, [trial]) == "Trial credits"
+}
+
+// ---- warnings
+
+priv fn hour(h: f64) -> i64 { NOW + (h * 3600.0).to_i64() * SECOND }
+/// A weekly limit read at `at`, resetting at hour 100.
+priv fn read_at(left: f64, at: f64, reset: f64 = 100.0) -> Status {
+    Status { provider: .Claude, limits: [Limit { label: "Weekly", used_percent: 100.0 - left, resets_at: .Some(hour(reset)), minutes: .Some(10080) }], checked_at: .Some(hour(at)), stale: false }
+}
+priv fn kinds(mut t: Told, s: Status, at: f64) -> str {
+    joined([match a.kind { .RunsOut(_) => "runs out", .Spent => "spent", .Reset => "reset" } for a in t.check([s.clone()], hour(at))], ", ")
+}
+test "a warning goes out once per window even after a restart" {
+    let t = Told {}
+    assert kinds(mut t, read_at(70.0, 0.0), 0.0) == ""
+    assert kinds(mut t, read_at(20.0, 10.0), 10.0) == "runs out"
+    assert kinds(mut t, read_at(20.0, 10.0), 10.1) == ""
+    t = read_told(write_told(t))
+    assert kinds(mut t, read_at(19.0, 70.0), 70.0) == ""
+    assert kinds(mut t, read_at(4.0, 71.0), 71.0) == ""
+    assert kinds(mut t, read_at(0.0, 72.0), 72.0) == ""
+    assert kinds(mut t, read_at(0.0, 72.0), 100.0) == "reset"
+    assert kinds(mut t, read_at(40.0, 150.0, 268.0), 150.0) == "runs out"
+}
+test "calm, short and old limits stay quiet" {
+    let t = Told {}
+    assert kinds(mut t, read_at(48.8, 16.0), 16.0) == ""
+    assert kinds(mut t, read_at(85.0, -66.0), -66.0) == ""
+    assert kinds(mut t, read_at(48.8, 16.0), 100.0) == ""
+    let both = read_at(90.0, 0.0)
+    both.limits.push(Limit { label: "5-hour session", used_percent: 100.0, resets_at: .Some(hour(2.0)), minutes: .Some(300) })
+    assert kinds(mut t, both, 0.0) == ""
+    let stale = read_at(20.0, 10.0)
+    stale.stale = true
+    assert kinds(mut t, stale, 10.0) == ""
+    assert kinds(mut t, read_at(20.0, 10.0), 12.5) == ""
+    assert kinds(mut t, read_at(20.0, 10.0), 11.0) == "runs out"
+    let u = Told {}
+    assert kinds(mut u, read_at(0.0, 50.0), 50.0) == "spent"
+}
+test "a reset is news for a day" {
+    let later: [f64; 3] = [100.0, 123.0, 125.0]
+    let news: [str; 3] = ["reset", "reset", ""]
+    for i in 0..3 {
+        let t = Told {}
+        let _ = kinds(mut t, read_at(20.0, 10.0), 10.0)
+        let old = read_at(20.0, 10.0)
+        old.stale = true
+        assert kinds(mut t, old, later[i]) == news[i]
+        assert kinds(mut t, old, later[i]) == ""
+    }
+}
+test "an early reset is told from a corrected date" {
+    let t = Told {}
+    let _ = kinds(mut t, read_at(20.0, 10.0), 10.0)
+    let a = t.clone()
+    assert kinds(mut a, read_at(18.0, 11.0, 101.0), 11.0) == ""
+    let b = t.clone()
+    assert kinds(mut b, read_at(100.0, 11.0, 179.0), 11.0) == "reset"
+    assert kinds(mut t, read_at(18.0, 11.0, 120.0), 11.0) == "runs out"
+}
+test "another account or a tool left out is not back" {
+    let t = Told {}
+    let first = read_at(20.0, 10.0)
+    first.fingerprint = .Some("first")
+    let _ = kinds(mut t, first, 10.0)
+    let left_out = t.clone()
+    assert left_out.check([], hour(101.0)).is_empty()
+    let other = read_at(100.0, 11.0, 179.0)
+    other.fingerprint = .Some("other")
+    assert kinds(mut t, other, 11.0) == ""
+}

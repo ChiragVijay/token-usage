@@ -1,0 +1,108 @@
+/// What each account's limits read as, on answers shaped like the real ones. The cases are those of
+/// the Rust version.
+namespace usage
+
+priv fn json(text: str) -> std.json.Value { parse(text) ?? .Null }
+priv fn shares(limits: Vec<Limit>) -> str { joined(["${l.label}=${number_text(l.used_percent)}" for l in limits], "; ") }
+priv fn at_time(text: str) -> i64 { date(text) ?? 0 }
+
+test "claude weekly caps for one model are shown once" {
+    let v = json("{\"limits\":[{\"kind\":\"session\",\"percent\":10,\"resets_at\":null},{\"kind\":\"weekly_all\",\"percent\":40,\"resets_at\":\"2026-12-28T00:00:00Z\"},{\"kind\":\"weekly_scoped\",\"percent\":72,\"resets_at\":\"2026-12-28T00:00:00Z\",\"scope\":{\"model\":{\"display_name\":\"Fable\"}}},{\"kind\":\"weekly_scoped\",\"percent\":55,\"scope\":{\"model\":{\"display_name\":\"Opus\"}}},{\"kind\":\"weekly_scoped\",\"scope\":{\"model\":{\"display_name\":\"Sonnet\"}}}]}")
+    let limits = claude_limits(Json.of(v))
+    assert shares(limits) == "5-hour session=10.0; Weekly=40.0; Weekly | Fable=72.0; Weekly | Opus=55.0"
+    assert limits[2].resets_at is .Some(_)
+}
+test "chatgpt windows, resets and plans" {
+    let zero = json("{\"rateLimits\":{\"primary\":{\"usedPercent\":30,\"windowDurationMins\":10080,\"resetsAt\":0},\"secondary\":null}}")
+    let limits = codex_limits(Json.of(zero))
+    assert shares(limits) == "Weekly=30.0" && limits[0].resets_at is .None
+    let many = json("{\"rateLimits\":{\"primary\":{\"usedPercent\":99}},\"rateLimitsByLimitId\":{\"codex\":{\"primary\":{\"usedPercent\":25,\"windowDurationMins\":43200,\"resetsAt\":1791000000}}}}")
+    let main = codex_limits(Json.of(many))
+    assert shares(main) == "Monthly=25.0" && main[0].resets_at == .Some(1_791_000_000 * SECOND)
+    let keys: [str; 6] = ["prolite", "pro", "promax", "self_serve_business_prolite", "plus", "something_new"]
+    let names: [str; 6] = ["Pro 100", "Pro 200", "Pro 500", "Business Premium", "plus", "something_new"]
+    for i in 0..6 { assert codex_plan(keys[i]) == names[i] }
+}
+test "cursor shares are kept between nothing and all" {
+    let v = json("{\"billingCycleEnd\":\"1791000000000\",\"planUsage\":{\"totalPercentUsed\":120,\"apiPercentUsed\":25}}")
+    let limits = cursor_limits(Json.of(v))
+    assert limits[0].remaining() == 0.0 && limits[1].remaining() == 75.0
+    assert limits[0].resets_at is .Some(_)
+}
+test "cursor events that look the same both count, in cents" {
+    let e = "{\"timestamp\":\"1790946000000\",\"model\":\"gpt-5.4\",\"tokenUsage\":{\"inputTokens\":10,\"outputTokens\":5,\"cacheReadTokens\":20,\"cacheWriteTokens\":2,\"totalCents\":50}}"
+    let v = json("[$e,$e]")
+    let seen = Map.new<str, u64>()
+    let out: Vec<Record> = []
+    let _ = try cursor_events(Json.of(v), "account-hash", mut seen, mut out)
+    assert out.len() == 2 && out[0].id != out[1].id
+    assert out[0].reported_cost == .Some(0.5) && out[0].tokens.total() == 37
+}
+test "antigravity buckets" {
+    let v = json("{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"buckets\":[{\"id\":\"gemini-5h\",\"remaining_fraction\":1,\"disabled\":true},{\"id\":\"gemini-weekly\",\"remaining_fraction\":0.25,\"reset_time\":\"1970-01-01T00:00:00Z\"},{\"id\":\"gemini-argon-wtu-weekly\",\"remaining_fraction\":0.5,\"reset_time\":\"2026-12-28T00:00:00Z\"}]}]}}}")
+    let limits = antigravity_limits(Json.of(v)) ?? []
+    assert limits.len() == 2 && limits[0].used_percent == 75.0 && limits[0].resets_at is .None
+    assert limits[1].label.contains("Argon")
+    let groups = "[{\"buckets\":[{\"id\":\"gemini-5h\",\"remaining_fraction\":0.75},{\"id\":\"gemini-weekly\",\"remaining_fraction\":0.5},{\"id\":\"3p-5h\",\"remaining_fraction\":0.2},{\"id\":\"3p-weekly\"},{\"id\":\"gemini-image-5h\",\"remaining_fraction\":0.1},{\"id\":\"gemini-5h\",\"remaining_fraction\":0.01}]}]"
+    let many = json("{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":$groups}}}")
+    assert joined([number_text(l.remaining()) for l in antigravity_limits(Json.of(many)) ?? []], " ") == "75.0 50.0 20.0"
+    let failed = json("{\"status\":\"ERROR\",\"command\":{\"data\":{\"groups\":$groups}}}")
+    assert antigravity_limits(Json.of(failed)) is .None
+    let empty = json("{\"status\":\"SUCCESS\"}")
+    assert antigravity_limits(Json.of(empty)) is .None
+}
+test "kiro credits keep trials, bonuses and overage apart" {
+    let now = 1_798_000_000 * SECOND
+    let v = json("{\"nextDateReset\":1785542400.0,\"usageBreakdownList\":[{\"resourceType\":\"OTHER\",\"currentUsage\":1,\"usageLimit\":10},{\"resourceType\":\"CREDIT\",\"currentUsageWithPrecision\":9943.38,\"usageLimitWithPrecision\":10000.0,\"freeTrialUsage\":{\"currentUsage\":10.5,\"usageLimit\":500.0,\"freeTrialStatus\":\"ACTIVE\",\"expiryDate\":\"2026-11-01T00:00:00Z\"},\"bonuses\":[{\"currentUsage\":1,\"usageLimit\":25,\"status\":\"EXPIRED\"},{\"currentUsage\":2,\"usageLimit\":50,\"status\":\"ACTIVE\"}]}]}")
+    let limits = kiro_limits(Json.of(v), now)
+    assert limits.len() == 3 && limits[0].resets_at == .Some(1_785_542_400 * SECOND)
+    assert fixed(limits[0].used_percent, 4) == "99.4338" && limits[1].used_percent == 2.1
+    let over = json("{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"currentUsageWithPrecision\":1250.5,\"usageLimitWithPrecision\":1000.0,\"currentOveragesWithPrecision\":250.5,\"nextDateReset\":1798761600.0}]}")
+    let capped = kiro_limits(Json.of(over), now)
+    assert capped[0].credits == .Some(Credits { used: 1000.0, limit: 1000.0 }) && capped[0].used_percent == 100.0
+    let dated = json("{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"currentUsage\":1,\"usageLimit\":1000,\"bonuses\":[{\"currentUsage\":1,\"usageLimit\":25,\"expiresAt\":1797000000},{\"currentUsage\":2,\"usageLimit\":50,\"expiresAt\":1799000000}]}]}")
+    let left = kiro_limits(Json.of(dated), now)
+    assert left.len() == 2 && left[1].credits == .Some(Credits { used: 2.0, limit: 50.0 })
+    let feb = json("{\"nextDateReset\":\"2027-03-01T00:00:00Z\",\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"currentUsage\":880,\"usageLimit\":1000,\"freeTrialUsage\":{\"freeTrialStatus\":\"ACTIVE\",\"currentUsage\":1,\"usageLimit\":50,\"expiryDate\":\"2027-02-10T00:00:00Z\"}}]}")
+    let month = kiro_limits(Json.of(feb), now)
+    assert month[0].label == "Monthly credits" && month[0].minutes == .Some(28 * 1440)
+    assert month[1].label == "Trial credits" && month[1].minutes is .None
+    let nothing = json("{\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"currentUsage\":3,\"usageLimit\":0}]}")
+    assert kiro_limits(Json.of(nothing), now).is_empty()
+}
+test "kiro's own report reads as credits" {
+    let now = 1_798_200_000 * SECOND
+    let framed = "\u{1b}[1m┃            | KIRO FREE      ┃\u{1b}[0m\n┃ Monthly credits: ┃\n┃ ████ 25% (resets on 01/01) ┃\n┃ (12.50 of 50 covered in plan) ┃\n┃ Bonus credits: ┃\n┃ 1.5/100 credits used, expires in 88 days ┃\n"
+    let current = "Estimated Usage | resets on 2027-01-01 | KIRO POWER\nBonus credits\nlaunch2026: 2,505.18/4,000 credits used, expires in 26 days\nCredits (1,234.5 of 10,000 covered in plan), 12.3%\n"
+    let texts: [str; 2] = [framed, current]
+    let plans: [str; 2] = ["KIRO FREE", "KIRO POWER"]
+    let held: [Credits; 2] = [Credits { used: 12.5, limit: 50.0 }, Credits { used: 1234.5, limit: 10000.0 }]
+    let bonus: [f64; 2] = [100.0, 4000.0]
+    for i in 0..2 {
+        let .Some(l) = kiro_report(texts[i], now) else { assert false; return }
+        assert l.plan == .Some(plans[i].clone())
+        assert l.limits[0].credits == .Some(held[i])
+        assert l.limits[0].resets_at == .Some(at_time("2027-01-01T00:00:00Z")) && l.limits[0].minutes == .Some(31 * 1440)
+        assert l.limits[1].label == "Bonus credits"
+        let limit = if l.limits[1].credits is .Some(c) { c.limit } else { 0.0 }
+        assert limit == bonus[i] && (l.limits[1].resets_at ?? 0) > now
+    }
+    let .Some(shared) = kiro_report("KIRO POWER | x\nCredits (0.22 used)\n", now) else { assert false; return }
+    assert shared.limits.is_empty()
+    assert kiro_report("Plan: KIRO POWER | 1 usage breakdowns", now) is .None
+    assert kiro_report("I can't look up your usage from here.", now) is .None
+}
+test "opencode go windows" {
+    let now = at_time("2026-10-03T12:00:00Z")
+    let v = json("{\"usage\":{\"rolling\":{\"percent\":0,\"resetsAt\":\"2026-10-03T17:00:00Z\"},\"weekly\":{\"percent\":30,\"resetsAt\":\"2026-10-05T00:00:00Z\"},\"monthly\":{\"percent\":60,\"resetsAt\":\"2026-11-01T00:00:00Z\"}}}")
+    let limits = (try opencode_limits(Json.of(v), now)).ok() ?? []
+    assert limits[0].resets_at is .None && limits[1].remaining() == 70.0 && limits[2].resets_at is .Some(_)
+    let empty = json("{\"usage\":{}}")
+    assert (try opencode_limits(Json.of(empty), now)).is_err()
+    let later = at_time("2026-12-16T09:00:00Z")
+    let w = "\"resetsAt\":\"2027-01-12T09:00:00Z\"}"
+    let long = json("{\"usage\":{\"rolling\":{\"percent\":0,$w,\"weekly\":{\"percent\":0,$w,\"monthly\":{\"percent\":12,$w}}")
+    let month = (try opencode_limits(Json.of(long), later)).ok() ?? []
+    assert month[2].minutes == .Some(31 * 24 * 60)
+    assert forecast(month[2], later) == .Lasts
+}

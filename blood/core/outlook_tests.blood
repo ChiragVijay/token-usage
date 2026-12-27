@@ -1,0 +1,190 @@
+/// What the window says about limits. The cases are those of the Rust version.
+namespace usage
+
+/// Noon on Saturday, December 5, 2026, where the test runs.
+priv fn noon() -> i64 needs { std.sys.Clock } { local_midnight(std.time.days_from_civil(local(1_796_470_000 * SECOND).date)) + 12 * HOUR }
+priv fn hours(x: f64) -> i64 { (x * 3600.0).to_i64() * SECOND }
+priv fn limit_of(label: str, left: f64, ahead: f64, minutes: u64) -> Limit needs { std.sys.Clock } {
+    Limit { label: label.clone(), used_percent: 100.0 - left, resets_at: .Some(noon() + hours(ahead)), minutes: .Some(minutes) }
+}
+priv fn row_of(p: Provider, limits: Vec<Limit>) -> LimitRow needs { std.sys.Clock } {
+    limit_row(Status { provider: p, plan: .Some("pro"), limits: limits.clone(), checked_at: .Some(noon()), stale: false }, Config {}, false, noon())
+}
+priv fn weekly(p: Provider, left: f64) -> LimitRow needs { std.sys.Clock } { row_of(p, [limit_of("Weekly", left, 108.0, 10080)]) }
+priv fn just_started(p: Provider) -> LimitRow needs { std.sys.Clock } { row_of(p, [limit_of("Weekly", 89.0, 166.0, 10080)]) }
+priv fn said(rows: Vec<LimitRow>) -> str needs { std.sys.Clock } { let w = headline(rows, noon()); "${w.title}/${w.note}" }
+priv fn listed_facts(facts: Vec<Fact>) -> str { joined(["${f.name}=${f.value}" for f in facts], "; ") }
+
+test "the headline names what runs out and who has room" {
+    provide { std.sys.Host } {
+        let rows: Vec<LimitRow> = [weekly(.Claude, 25.0), weekly(.Cursor, 92.0), weekly(.Codex, 78.0)]
+        assert ((rows[0].out_at() ?? 0) - noon()) / HOUR == 20
+        assert said(rows) == "Claude Code runs out Sunday/Cursor has the most room, 92% left."
+        assert rows[0].says(noon(), false) == "Runs out Sun, resets Thu"
+        assert rows[0].says(noon(), true) == "Runs out Sun"
+        assert rows[0].terms() == "Pro, weekly"
+    }
+}
+test "the first to run out leads and the others follow" {
+    provide { std.sys.Host } {
+        assert said([weekly(.Claude, 25.0), weekly(.Kiro, 30.0)]) == "Claude Code runs out Sunday/Kiro runs out Sunday."
+        assert said([weekly(.Claude, 25.0), weekly(.Kiro, 30.0), weekly(.Codex, 40.0)]).ends_with("/Kiro and ChatGPT also run out early.")
+        let today = said([weekly(.Claude, 3.0), weekly(.Cursor, 92.0)])
+        assert today.starts_with("Claude Code runs out today at 13:")
+        assert today.ends_with("/It resets Thu 00:00. Cursor has the most room, 92% left.")
+    }
+}
+test "a spent allowance is used up and not about to run out" {
+    provide { std.sys.Host } {
+        let gone = weekly(.Claude, 0.0)
+        assert said([gone.clone(), weekly(.Codex, 78.0)]) == "Claude Code is used up/It resets Thu 00:00. ChatGPT has the most room, 78% left."
+        assert gone.says(noon(), false) == "Used up, resets Thu"
+        assert gone.alarm(noon())
+        assert said([]).starts_with("No limits to show yet/")
+        assert said([weekly(.Cursor, 92.0)]).starts_with("Everything lasts until it resets/")
+    }
+}
+test "a limit on some models is not the whole tool" {
+    provide { std.sys.Host } {
+        let fable = limit_of("Weekly | Fable", 0.0, 108.0, 10080)
+        assert said([row_of(.Claude, [limit_of("Weekly", 60.0, 108.0, 10080), fable.clone()])]).starts_with("Claude Code's Fable limit is used up/")
+        assert said([row_of(.Claude, [limit_of("Weekly", 0.0, 108.0, 10080), fable.clone()])]).starts_with("Claude Code is used up/")
+        assert said([row_of(.Cursor, [limit_of("Monthly", 60.0, 300.0, 43200), limit_of("Other models", 0.0, 300.0, 43200)])]).starts_with("Cursor's other models limit is used up/")
+        let gemini: Vec<Limit> = [limit_of("Gemini | 5-hour", 0.0, 2.0, 300), limit_of("Gemini | weekly", 80.0, 108.0, 10080), limit_of("Claude / GPT | weekly", 90.0, 108.0, 10080)]
+        assert said([row_of(.Antigravity, gemini)]).starts_with("Antigravity's Gemini limit is used up until 14:00/")
+        let paused = said([row_of(.Claude, [limit_of("5-hour session", 0.0, 2.0, 300), limit_of("Weekly", 80.0, 108.0, 10080)])])
+        assert paused.starts_with("Claude Code is paused until 14:00/")
+        assert !paused.contains("most room")
+    }
+}
+test "a missing limit says what to do" {
+    provide { std.sys.Host } {
+        let out = limit_row(Status { provider: .Cursor, detail: "Sign in to Cursor CLI" }, Config {}, false, noon())
+        assert out.says(noon(), false) == "Signed out. Sign in with Cursor."
+        for detail in [
+            "Cursor could not be reached.", "This ChatGPT account did not report subscription limits", "OpenCode did not report all Go usage windows"
+            "Cursor's weekly allowance is unavailable. Previous results are retained."
+        ] { assert limit_row(Status { provider: .Cursor, detail: detail.clone() }, Config {}, false, noon()).gap == .Some(.Failed) }
+        assert limit_row(Status { provider: .Cursor, detail: "Update the Codex command-line tool to read its limits." }, Config {}, false, noon()).gap == .Some(.Tool)
+        assert limit_row(Status { provider: .Cursor }, Config { online: false }, false, noon()).gap == .Some(.Offline)
+        assert limit_row(Status { provider: .Cursor, checked_at: .Some(noon()), stale: false }, Config {}, false, noon()).says(noon(), false) == "No limit reported"
+    }
+}
+test "a week that just started gets no warning and no promise" {
+    provide { std.sys.Host } {
+        let fresh = just_started(.Codex)
+        assert fresh.out_at() is .None
+        assert !fresh.alarm(noon())
+        assert fresh.says(noon(), true) == "Resets in 7 days"
+        assert fresh.says(noon(), false) == "Resets in 7 days"
+        assert listed_facts(fresh.details(noon())) == "Dotted line, time left=99% of the week; Resets=Dec 12 10:00; Will it last?=Too early to tell"
+        assert said([just_started(.Codex)]) == "Too early to tell what will last/ChatGPT has the most room, 89% left."
+        assert said([just_started(.Codex), weekly(.Kiro, 70.0)]) == "Nothing is on track to run out/It is too early to tell for ChatGPT. ChatGPT has the most room, 89% left."
+        assert said([weekly(.Claude, 25.0), just_started(.Codex)]) == "Claude Code runs out Sunday/ChatGPT has the most room, 89% left."
+    }
+}
+test "a close call is calm" {
+    provide { std.sys.Host } {
+        let close = row_of(.Kiro, [limit_of("Weekly", 48.0, 84.0, 10080)])
+        assert close.says(noon(), false) == "Might just last, resets in 4 days"
+        assert close.says(noon(), true) == "Might just last"
+        assert !close.alarm(noon()) && close.out_at() is .None
+        assert listed_facts(close.details(noon())) == "Dotted line, time left=50% of the week; Might run out=About Tue 17:30; Resets=Wed 00:00; To last until the reset=14% a day; Used so far=15% a day"
+        assert said([close.clone()]) == "Kiro might just last/"
+        assert said([close.clone(), just_started(.Codex)]) == "Kiro might just last/It is too early to tell for ChatGPT. ChatGPT has the most room, 89% left."
+        assert said([weekly(.Claude, 25.0), close.clone(), weekly(.Cursor, 92.0)]) == "Claude Code runs out Sunday/Cursor has the most room, 92% left."
+    }
+}
+test "heavy use at the start still warns" {
+    provide { std.sys.Host } {
+        let r = row_of(.Claude, [limit_of("Weekly", 45.0, 160.0, 10080)])
+        assert r.alarm(noon())
+        assert said([r.clone()]).starts_with("Claude Code runs out today at 18:")
+        let facts = listed_facts(r.details(noon()))
+        assert facts.contains("Used so far=55% in 8h 0m")
+        assert facts.contains("Runs out=About 18:30 today")
+    }
+}
+test "the phrase names days and adds times when they are needed" {
+    provide { std.sys.Host } {
+        let cases: [(f64, f64, str); 7] = [
+            (92.0, 108.0, "Lasts until it resets in 5 days"), (92.0, 20.0, "Lasts until it resets tomorrow"), (92.0, 6.0, "Lasts until it resets today at 18:00")
+            (3.0, 108.0, "Runs out today 13:50, resets Thu"), (2.0, 8.0, "Runs out today 15:20, resets 20:00"), (12.0, 34.0, "Runs out Sun 06:20, resets 22:00")
+            (0.0, 6.0, "Used up, resets today 18:00")
+        ]
+        for c in cases { assert row_of(.Codex, [limit_of("Weekly", c.0, c.1, 10080)]).says(noon(), false) == c.2 }
+        assert weekly(.Codex, 92.0).says(noon(), true) == "Lasts, resets in 5 days"
+        let trial = limit_of("Trial credits", 60.0, 200.0, 10080)
+        trial.minutes = .None
+        let r = row_of(.Kiro, [trial])
+        assert r.says(noon(), false) == "Resets in 8 days"
+        assert said([r.clone()]).starts_with("Nothing is on track to run out/")
+        assert listed_facts(r.details(noon())) == "Resets=Dec 13 20:00"
+    }
+}
+test "the details say what the line is and the daily pace" {
+    provide { std.sys.Host } {
+        assert listed_facts(weekly(.Claude, 25.0).details(noon())) == "Dotted line, time left=64% of the week; Runs out=About Sun 08:00; Resets=Thu 00:00; To last until the reset=5.6% a day; Used so far=30% a day"
+        assert listed_facts(weekly(.Claude, 0.0).details(noon())) == "Resets=Thu 00:00"
+        assert listed_facts(weekly(.Claude, 100.0).details(noon())).contains("Used so far=Nothing yet")
+        let c = limit_of("Monthly credits", 21.0, 134.0, 43200)
+        c.credits = .Some(Credits { used: 790.0, limit: 1000.0 })
+        assert listed_facts(row_of(.Kiro, [c.clone()]).details(noon())) == "Dotted line, time left=19% of the month; Credits left=210 of 1,000; Resets=Fri 02:00; To last until the reset=About 38 a day; Used so far=About 32 a day"
+        assert row_of(.Kiro, [c.clone()]).terms() == "Pro, monthly"
+        assert listed_facts(row_of(.Claude, [limit_of("Weekly", 25.0, 108.0, 10080), limit_of("Weekly | Opus", 48.0, 108.0, 10080)]).facts(noon())).contains("Opus weekly=")
+    }
+}
+test "the line and the warning agree once the window is under way" {
+    provide { std.sys.Host } {
+        for at in 0..31 {
+            for left in 1..100 {
+                let r = row_of(.Claude, [limit_of("Weekly", left.to_f64(), (1 + at * 5).to_f64(), 10080)])
+                let line = r.time_left(noon()) ?? 0.0
+                let away = line - left.to_f64()
+                if away > 0.01 || away < -0.01 { assert (r.forecast is .RunsOut(_) || r.forecast is .Close(_)) == (away > 0.0) }
+            }
+        }
+    }
+}
+test "a passed reset reads as full, and what runs out comes first" {
+    provide { std.sys.Host } {
+        let r = row_of(.Codex, [limit_of("Weekly", 20.0, -1.0, 10080)])
+        assert r.left(noon()) == .Some(100.0)
+        assert r.says(noon(), true) == "Just reset"
+        assert r.time_left(noon()) is .None
+        let rows: Vec<LimitRow> = [weekly(.Cursor, 92.0), weekly(.Codex, 78.0), weekly(.Kiro, 30.0), weekly(.Claude, 25.0)]
+        sort_rows(mut rows, noon())
+        assert joined([r.provider.key() for r in rows], " ") == "claude kiro codex cursor"
+    }
+}
+test "spans and percents read short" {
+    provide { std.sys.Host } {
+        let now = noon()
+        assert span_text(now, now + 181 * MINUTE) == "3h 1m"
+        assert span_text(now, now + 52 * HOUR) == "2d 4h"
+        assert span_text(now, now - HOUR) == "0m"
+        assert joined([percent(0.4), percent(99.7), percent(0.0)], " ") == "<1% 99% 0%"
+        assert when(now + 19 * DAY, now) == "Dec 24"
+        assert when(now + 6 * DAY, now) == "Fri 12:00"
+        assert when(now + 160 * HOUR, now) == "Dec 12"
+    }
+}
+priv fn alert_of(p: Provider, label: str, kind: AlertKind, left: f64) -> Alert needs { std.sys.Clock } { Alert { provider: p, label: label.clone(), kind, left, resets_at: noon() + 108 * HOUR } }
+priv fn told_as(alerts: Vec<Alert>, privacy: bool) -> str needs { std.sys.Clock } { joined(["${n.title}/${n.body}" for n in notices(alerts, privacy, noon())], "\n") }
+test "a notification says what runs out and when it is back" {
+    provide { std.sys.Host } {
+        let sunday: AlertKind = .RunsOut(noon() + 20 * HOUR)
+        let today: AlertKind = .RunsOut(noon() + 200 * MINUTE)
+        assert told_as([alert_of(.Claude, "Weekly", sunday, 25.0)], false) == "Claude Code runs out Sunday/25% left on its weekly limit. It resets Thu 00:00."
+        assert told_as([alert_of(.Kiro, "Monthly credits", sunday, 12.0)], false) == "Kiro runs out Sunday/12% of its monthly credits left. They reset Thu 00:00."
+        assert told_as([alert_of(.Claude, "Weekly | Opus", .Spent, 0.0)], false) == "Claude Code's Opus limit is used up/Its Opus weekly limit resets Thu 00:00."
+        assert told_as([alert_of(.Claude, "Weekly", .Reset, 100.0)], false) == "Claude Code has reset/Its weekly limit started over."
+        assert told_as([], false) == ""
+        assert told_as([alert_of(.Kiro, "Monthly credits", sunday, 12.0), alert_of(.Claude, "Weekly", today, 6.0)], false) == "Claude Code runs out today at 15:20/6% left on its weekly limit. It resets Thu 00:00. Kiro runs out Sunday."
+        assert told_as([alert_of(.Claude, "Weekly", .Reset, 100.0), alert_of(.Codex, "Weekly", .Reset, 100.0), alert_of(.Kiro, "Monthly credits", sunday, 12.0)], false).contains("\nClaude Code and ChatGPT have reset/")
+        assert told_as([alert_of(.Claude, "Weekly", .Reset, 100.0), alert_of(.Claude, "Weekly | Opus", .Reset, 100.0)], false).starts_with("Claude Code has reset/")
+        let hidden = told_as([alert_of(.Claude, "Weekly", .Spent, 0.0), alert_of(.Kiro, "Monthly credits", .Reset, 100.0)], true)
+        assert !hidden.contains("Claude") && !hidden.contains("Kiro")
+        for c in hidden.chars() { assert !(c >= '0' && c <= '9') }
+    }
+}
