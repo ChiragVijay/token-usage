@@ -344,17 +344,9 @@ pub struct ProjectRow {
     /// The same usage by account, without session counts.
     pub providers: [Totals; Provider::COUNT],
 }
-#[derive(Debug, Clone)]
-pub struct MixBucket {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
-    pub tokens: Tokens,
-}
-/// Breakdowns that complement [`Analysis`]: token types over time and
-/// per-project totals.
+/// The breakdown by project that complements [`Analysis`].
 #[derive(Debug, Clone)]
 pub struct Insights {
-    pub mix: Vec<MixBucket>,
     pub projects: Vec<ProjectRow>,
 }
 pub fn insights(
@@ -364,34 +356,11 @@ pub fn insights(
     provider: Option<Provider>,
     now: DateTime<Utc>,
 ) -> Insights {
-    let first = period.start(now);
-    let bounds = period.buckets(now);
-    let bucket_count = bounds.len() as i64;
-    let mut result = Insights {
-        mix: bounds
-            .into_iter()
-            .map(|(start, end)| MixBucket {
-                start,
-                end,
-                tokens: Tokens::default(),
-            })
-            .collect(),
-        projects: vec![],
-    };
     let mut projects: BTreeMap<String, (Totals, [Totals; Provider::COUNT])> = BTreeMap::new();
     let mut project_sessions: BTreeMap<String, BTreeSet<(Provider, String)>> = BTreeMap::new();
     for record in &snapshot.records {
         if !config.enabled[record.provider.index()] || !matches(record, period, provider, now) {
             continue;
-        }
-        let index = period
-            .bucket_index(first, record.timestamp)
-            .min(bucket_count - 1);
-        if let Some(bucket) = usize::try_from(index)
-            .ok()
-            .and_then(|index| result.mix.get_mut(index))
-        {
-            bucket.tokens.add(&record.tokens);
         }
         let (totals, providers) = projects.entry(record.project.clone()).or_default();
         add(totals, record);
@@ -403,7 +372,7 @@ pub fn insights(
                 .insert((record.provider, record.session.clone()));
         }
     }
-    result.projects = projects
+    let mut projects = projects
         .into_iter()
         .map(|(project, (mut totals, providers))| {
             totals.sessions = project_sessions.get(&project).map_or(0, BTreeSet::len);
@@ -413,11 +382,9 @@ pub fn insights(
                 providers,
             }
         })
-        .collect();
-    result
-        .projects
-        .sort_by_key(|row| std::cmp::Reverse(row.totals.tokens.total()));
-    result
+        .collect::<Vec<_>>();
+    projects.sort_by_key(|row| std::cmp::Reverse(row.totals.tokens.total()));
+    Insights { projects }
 }
 pub fn export_csv(
     path: &Path,

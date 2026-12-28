@@ -115,7 +115,7 @@ fn averages_leave_out_usage_that_has_no_session_or_no_price() {
 }
 
 #[test]
-fn insights_group_projects_and_mix() {
+fn insights_group_usage_by_project() {
     let first = record("model-a");
     let mut other = record("model-b");
     other.id = "b".into();
@@ -138,14 +138,12 @@ fn insights_group_projects_and_mix() {
         .unwrap();
     assert_eq!(sample.totals.events, 1);
     assert_eq!(sample.totals.sessions, 1);
-    let mix = insights
-        .mix
+    let tokens: u64 = insights
+        .projects
         .iter()
-        .fold(Tokens::default(), |mut sum, bucket| {
-            sum.add(&bucket.tokens);
-            sum
-        });
-    assert_eq!(mix.total(), first.tokens.total() * 2);
+        .map(|row| row.totals.tokens.total())
+        .sum();
+    assert_eq!(tokens, first.tokens.total() * 2);
     let claude_only = analytics::insights(
         &snapshot,
         &Config::default(),
