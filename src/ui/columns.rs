@@ -102,7 +102,7 @@ fn paint(
 }
 
 /// The last 30 days at a glance, without an axis.
-pub(super) fn spark(analysis: &Analysis, dark: bool) -> impl IntoElement + use<> {
+pub(super) fn spark(analysis: &Analysis, dark: bool, grow: f32) -> impl IntoElement + use<> {
     let series = series(analysis, true);
     let cost = !series.is_empty();
     let series = if cost {
@@ -134,7 +134,7 @@ pub(super) fn spark(analysis: &Analysis, dark: bool) -> impl IntoElement + use<>
         },
     )
     .w_full()
-    .h(px(52.))
+    .h(px(52. * grow))
 }
 
 impl Dashboard {
@@ -143,6 +143,7 @@ impl Dashboard {
         analysis: &Analysis,
         cost: bool,
         width: f32,
+        grow: f32,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let theme = self.theme();
@@ -349,7 +350,7 @@ impl Dashboard {
             .gap(px(SPACE_XS))
             .child(
                 div()
-                    .h(px(HEIGHT))
+                    .h(px(HEIGHT * grow))
                     .flex()
                     .child(
                         tabular(div())
