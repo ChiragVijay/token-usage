@@ -115,7 +115,7 @@ fn averages_leave_out_usage_that_has_no_session_or_no_price() {
 }
 
 #[test]
-fn insights_group_projects_mix_and_local_hours() {
+fn insights_group_projects_and_mix() {
     let first = record("model-a");
     let mut other = record("model-b");
     other.id = "b".into();
@@ -146,8 +146,6 @@ fn insights_group_projects_mix_and_local_hours() {
             sum
         });
     assert_eq!(mix.total(), first.tokens.total() * 2);
-    let heat: u64 = insights.heatmap.iter().flatten().sum();
-    assert_eq!(heat, mix.total());
     let claude_only = analytics::insights(
         &snapshot,
         &Config::default(),

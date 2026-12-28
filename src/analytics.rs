@@ -350,13 +350,11 @@ pub struct MixBucket {
     pub end: DateTime<Utc>,
     pub tokens: Tokens,
 }
-/// Breakdowns that complement [`Analysis`]: token types over time, local
-/// weekday/hour activity, and per-project totals.
+/// Breakdowns that complement [`Analysis`]: token types over time and
+/// per-project totals.
 #[derive(Debug, Clone)]
 pub struct Insights {
     pub mix: Vec<MixBucket>,
-    /// Tokens by local weekday (Monday = 0) and local hour.
-    pub heatmap: [[u64; 24]; 7],
     pub projects: Vec<ProjectRow>,
 }
 pub fn insights(
@@ -366,7 +364,6 @@ pub fn insights(
     provider: Option<Provider>,
     now: DateTime<Utc>,
 ) -> Insights {
-    use chrono::{Datelike, Timelike};
     let first = period.start(now);
     let bounds = period.buckets(now);
     let bucket_count = bounds.len() as i64;
@@ -379,7 +376,6 @@ pub fn insights(
                 tokens: Tokens::default(),
             })
             .collect(),
-        heatmap: [[0; 24]; 7],
         projects: vec![],
     };
     let mut projects: BTreeMap<String, (Totals, [Totals; Provider::COUNT])> = BTreeMap::new();
@@ -397,10 +393,6 @@ pub fn insights(
         {
             bucket.tokens.add(&record.tokens);
         }
-        let local = record.timestamp.with_timezone(&Local);
-        let cell = &mut result.heatmap[local.weekday().num_days_from_monday() as usize]
-            [local.hour() as usize];
-        *cell = cell.saturating_add(record.tokens.total());
         let (totals, providers) = projects.entry(record.project.clone()).or_default();
         add(totals, record);
         add(&mut providers[record.provider.index()], record);
