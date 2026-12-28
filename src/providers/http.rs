@@ -7,7 +7,17 @@ use reqwest::blocking::RequestBuilder;
 use serde_json::Value;
 #[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
-use std::{fs::File, path::Path};
+use std::{fmt, fs::File, path::Path};
+
+/// The service refused this sign-in. Another one on this computer may still work.
+#[derive(Debug)]
+pub(super) struct Rejected(pub Provider);
+impl fmt::Display for Rejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Sign in to {} again, then refresh", self.0.name())
+    }
+}
+impl std::error::Error for Rejected {}
 
 pub(super) fn read(path: &Path) -> Option<Value> {
     File::open(path)
@@ -77,7 +87,7 @@ pub(super) fn response(request: RequestBuilder, provider: Provider) -> Result<Va
         );
     }
     if matches!(response.status().as_u16(), 401 | 403) {
-        bail!("Sign in to {} again, then refresh", provider.name());
+        bail!(Rejected(provider));
     }
     if !response.status().is_success() {
         bail!(
