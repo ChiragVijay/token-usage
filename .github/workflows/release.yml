@@ -1,7 +1,7 @@
 name: Release
 
-# The only workflow. It tests and builds side by side, and changes nothing in
-# the repository or on the releases page until every job has passed.
+# Publish Windows after the Linux and Windows checks pass. Attach the Mac
+# installer to the same release once its own tests and packaging pass.
 on:
   workflow_dispatch:
     inputs:
@@ -140,11 +140,11 @@ jobs:
           name: macos
           path: token-usage-*.dmg
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   publish:
-    name: Publish
-    needs: [version, test, windows, macos]
+    name: Publish Windows release
+    needs: [version, test, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -157,15 +157,13 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
+          name: windows
           path: downloads
-          merge-multiple: true
       - name: Prepare downloads
         working-directory: downloads
         run: |
           # Already-installed clients select the names without a version.
           cp "token-usage-${VERSION}.exe" token-usage.exe
-          cp "token-usage-${VERSION}.dmg" token-usage.dmg
-          ls -l
       - name: Commit the version
         if: inputs.bump != 'finish'
         run: |
@@ -192,8 +190,44 @@ jobs:
           fi
           gh release upload "$TAG" downloads/* --clobber
           gh release edit "$TAG" --draft=false --target "$built" \
-            --notes "Token Usage ${VERSION}. Downloads: token-usage-${VERSION}.exe and token-usage-${VERSION}.dmg.
+            --notes "Token Usage ${VERSION}. Windows download: token-usage-${VERSION}.exe.
 
-          macOS: This free build is ad-hoc signed and is not notarized by Apple. If macOS blocks the DMG, attempt to open it, then go to System Settings > Privacy & Security > Open Anyway and confirm. After mounting, drag Token Usage.app into Applications. If the app is also blocked, repeat Open Anyway for the installed app. Only approve downloads you trust from this repository.
+          macOS build pending.
 
           The unversioned downloads are the copies the in-app updater fetches."
+
+  publish-macos:
+    name: Add macOS installer to the release
+    needs: [version, publish, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: v${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos
+          path: downloads
+      - name: Attach macOS downloads
+        working-directory: downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="$(gh release view "$TAG" --json body,isDraft \
+            --jq 'select(.isDraft == false) | .body')"
+          if [ -z "$notes" ]; then
+            echo "::error::Expected a published release with notes for $TAG."
+            exit 1
+          fi
+          cp "token-usage-${VERSION}.dmg" token-usage.dmg
+          gh release upload "$TAG" "token-usage-${VERSION}.dmg" token-usage.dmg --clobber
+
+          pending='macOS build pending.'
+          available="macOS download: token-usage-${VERSION}.dmg.
+
+          macOS: This free build is ad-hoc signed and is not notarized by Apple. If macOS blocks the DMG, attempt to open it, then go to System Settings > Privacy & Security > Open Anyway and confirm. After mounting, drag Token Usage.app into Applications. If the app is also blocked, repeat Open Anyway for the installed app. Only approve downloads you trust from this repository."
+          if [[ "$notes" == *"$pending"* ]]; then
+            printf '%s\n' "${notes/"$pending"/"$available"}" | gh release edit "$TAG" --notes-file -
+          fi
