@@ -18,6 +18,8 @@ pub struct LiveData {
     pub history_error: Option<String>,
     /// When the limits were read, if that was not just now.
     pub checked_at: Option<DateTime<Utc>>,
+    /// A hash of the account that answered, for a tool with more than one sign-in.
+    pub account: Option<String>,
 }
 pub(super) fn fingerprint(provider: Provider, homes: &[PathBuf]) -> Result<Option<String>> {
     match provider {

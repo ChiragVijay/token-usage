@@ -111,9 +111,7 @@ pub fn homes(provider: Provider, config: &Config) -> Vec<PathBuf> {
                 .unwrap_or_else(|| home.join(".config"))
                 .join("cursor"),
         );
-        if cfg!(target_os = "macos") {
-            paths.push(home.join("Library/Application Support/Cursor"));
-        }
+        paths.push(editor_home("Cursor", &home));
     }
     paths.extend(config.custom_homes[provider.index()].iter().cloned());
     distinct_paths(paths)
@@ -256,9 +254,19 @@ pub fn collect_with(
                     status.plan = None;
                     status.checked_at = None;
                 }
-                status.account_fingerprint = fingerprint;
+                let before = status.account_fingerprint.clone();
+                // A failed Cursor check does not say whose account it was.
+                if provider != Provider::Cursor {
+                    status.account_fingerprint = fingerprint;
+                }
                 match result {
                     Ok(data) => {
+                        if provider == Provider::Cursor {
+                            status.account_fingerprint = data.account;
+                            if before.is_some() && before != status.account_fingerprint {
+                                forget_cursor_account(&mut snapshot.records);
+                            }
+                        }
                         status.limits = data.limits;
                         status.plan = data.plan;
                         let checked_at = data.checked_at.unwrap_or_else(Utc::now);
@@ -340,6 +348,13 @@ pub fn collect_with(
     Ok(snapshot)
 }
 
+/// Drops the history read from a Cursor account, for when another one answers.
+/// If its own history then fails to load, the first one's is not shown for it.
+fn forget_cursor_account(records: &mut Vec<crate::model::UsageRecord>) {
+    records
+        .retain(|record| record.provider != Provider::Cursor || record.source != cursor::ACCOUNT);
+}
+
 fn describe(
     status: &mut crate::model::ProviderStatus,
     error: Option<&str>,
@@ -358,6 +373,8 @@ fn describe(
             format!("Account history{sep}across your machines")
         } else if status.provider == Provider::Kiro {
             "Live credit allowance".into()
+        } else if status.provider == Provider::OpenCode && status.account_fingerprint.is_none() {
+            opencode::NO_KEY.into()
         } else if status.limits.is_empty() {
             format!("Local history{sep}no subscription limits reported")
         } else if status.sources > 0 || !history {
@@ -395,4 +412,28 @@ fn describe(
             status.provider.name()
         )
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_cursor_account_takes_the_first_ones_history_with_it() {
+        let event = serde_json::json!({"timestamp": "1792060056178", "model": "composer",
+            "tokenUsage": {"inputTokens": 1}});
+        let account = cursor::parse_cursor_events(&[event], "first").unwrap();
+        let mut csv = account[0].clone();
+        csv.source = "usage.csv".into();
+        let mut codex = account[0].clone();
+        codex.provider = Provider::Codex;
+        let mut records = vec![account[0].clone(), csv, codex];
+        forget_cursor_account(&mut records);
+        assert_eq!(records.len(), 2);
+        assert!(
+            records.iter().all(|record| {
+                record.provider != Provider::Cursor || record.source == "usage.csv"
+            })
+        );
+    }
 }

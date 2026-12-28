@@ -121,7 +121,11 @@ impl Tray {
         self.shown = wanted;
         #[cfg(not(target_os = "linux"))]
         if let (Some(icon), Ok(image)) = (&self.icon, glyph(wanted.0, wanted.1)) {
-            let _ = icon.set_icon_with_as_template(Some(image), cfg!(target_os = "macos"));
+            // The template call does nothing outside macOS, and still answers Ok.
+            #[cfg(target_os = "macos")]
+            let _ = icon.set_icon_with_as_template(Some(image), true);
+            #[cfg(not(target_os = "macos"))]
+            let _ = icon.set_icon(Some(image));
         }
         #[cfg(target_os = "linux")]
         gtk::glib::MainContext::default().invoke(move || {

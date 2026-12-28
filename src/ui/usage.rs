@@ -10,8 +10,11 @@ use token_usage::{
 };
 
 pub(super) const HEADER_HEIGHT: f32 = 48.;
-/// Wider windows get wider margins, not longer bands.
-const MAX_WIDTH: f32 = 1440.;
+/// The window width up to which everything keeps its usual size.
+const USUAL_WIDTH: f32 = 1440.;
+/// The width at which it has grown to `MOST_GROWTH`. Past it only margins grow.
+const MAX_WIDTH: f32 = 2560.;
+const MOST_GROWTH: f32 = 1.4;
 /// Rows listed before "Show all", and the most that are ever listed.
 const FIRST_ROWS: usize = 6;
 const MOST_ROWS: usize = 60;
@@ -70,6 +73,11 @@ pub(super) fn alpha(color: u32, alpha: f32) -> Rgba {
 /// Column widths of a band row, by window width.
 #[derive(Clone, Copy)]
 struct Columns {
+    /// The whole page, with its padding.
+    page: f32,
+    /// How much larger than usual to draw, from 1, so a big window is used
+    /// for bigger bands and words and not only for longer ones.
+    grow: f32,
     pad: f32,
     gap: f32,
     name: f32,
@@ -89,7 +97,11 @@ impl Columns {
         } else {
             (12., 16., 136., 92., 112.)
         };
-        let row = (width.min(MAX_WIDTH) - pad * 2. - ROW_PAD * 2.).max(0.);
+        let page = width.min(MAX_WIDTH);
+        let large = (page - USUAL_WIDTH).max(0.) / (MAX_WIDTH - USUAL_WIDTH);
+        let grow = 1. + large * (MOST_GROWTH - 1.);
+        let [pad, gap, name, figure, side] = [pad, gap, name, figure, side].map(|v| v * grow);
+        let row = (page - pad * 2. - ROW_PAD * 2.).max(0.);
         let stacked = width < 780.;
         let bar = if stacked {
             row
@@ -97,6 +109,8 @@ impl Columns {
             row - name - figure - side - CHEVRON - gap * 4.
         };
         Self {
+            page,
+            grow,
             pad,
             gap,
             name,
@@ -123,6 +137,7 @@ struct Bar {
     /// Where the dotted line goes, 0 to 1.
     line: Option<f32>,
     stacked: bool,
+    grow: f32,
 }
 /// A bar fills its column, or its own line in a narrow window.
 fn bar_place(bar: Div, stacked: bool) -> Div {
@@ -392,8 +407,9 @@ impl Dashboard {
     pub(super) fn usage_page(&self, width: f32, cx: &Context<Self>) -> Div {
         let columns = Columns::new(width);
         let page = div()
-            .w_full()
-            .max_w(px(MAX_WIDTH))
+            // Not a full width with a maximum: content was then laid out for the
+            // full one, and ran off the right edge of a large window.
+            .w(px(columns.page))
             .mx_auto()
             .px(px(columns.pad))
             .pt(px(SPACE_XS))
@@ -425,19 +441,20 @@ impl Dashboard {
             .gap(px(if limits { SPACE_XS } else { SPACE_2XS }))
             .child(
                 tabular(div())
-                    .text_size(px(match (limits, columns.stacked) {
-                        (true, false) => 32.,
-                        (true, true) => 24.,
-                        (false, false) => 44.,
-                        (false, true) => 34.,
-                    }))
+                    .text_size(px(columns.grow
+                        * match (limits, columns.stacked) {
+                            (true, false) => 32.,
+                            (true, true) => 24.,
+                            (false, false) => 44.,
+                            (false, true) => 34.,
+                        }))
                     .line_height(relative(1.15))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
             .child(
                 tabular(div())
-                    .text_size(px(16.))
+                    .text_size(px(16. * columns.grow))
                     .text_color(rgb(theme_muted(self)))
                     .child(note),
             );
@@ -491,7 +508,11 @@ impl Dashboard {
         let left = row.left(now).filter(|_| !hidden);
         // The pointer wins over the keyboard, so only one band shows its details.
         let pointed = self.spotlight.or(self.band_focused) == Some(provider) && !hidden;
-        let height = if columns.stacked { 40. } else { 54. };
+        let height = if columns.stacked {
+            40.
+        } else {
+            54. * columns.grow
+        };
         let bar = self.bar(Bar {
             provider,
             share: left.unwrap_or(0.) as f32 / 100.,
@@ -508,6 +529,7 @@ impl Dashboard {
                 .filter(|_| pointed || open && !hidden)
                 .map(|left| left as f32 / 100.),
             stacked: columns.stacked,
+            grow: columns.grow,
         });
         // An open band already shows these.
         let details = if pointed && !open {
@@ -527,7 +549,11 @@ impl Dashboard {
                 Some(left) => cell
                     .child(
                         div()
-                            .text_size(px(if columns.stacked { 22. } else { 28. }))
+                            .text_size(px(if columns.stacked {
+                                22.
+                            } else {
+                                28. * columns.grow
+                            }))
                             .line_height(relative(1.1))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(outlook::percent(left)),
@@ -536,7 +562,7 @@ impl Dashboard {
                 None => cell.child(small(
                     if hidden {
                         analytics::hidden_value()
-                    } else if row.gap == Some(Gap::NoLimit) {
+                    } else if matches!(row.gap, Some(Gap::NoLimit | Gap::NoKey)) {
                         ""
                     } else {
                         "No reading"
@@ -551,14 +577,18 @@ impl Dashboard {
             .flex_col()
             .child(
                 div()
-                    .text_size(px(18.))
+                    .text_size(px(18. * columns.grow))
                     .line_height(relative(1.3))
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
                     .child(row.name()),
             )
             .when(!terms.is_empty(), |name| {
-                name.child(small(terms, theme).truncate())
+                name.child(
+                    small(terms, theme)
+                        .text_size(px(14. * columns.grow))
+                        .truncate(),
+                )
             });
         let chevron = icon(if open { "chevron-up" } else { "chevron" }, theme).size(px(CHEVRON));
         let line = self
@@ -589,9 +619,9 @@ impl Dashboard {
                         .child(chevron),
                 )
                 .child(bar)
-                .children(self.session_line(row, true))
+                .children(self.session_line(row, true, columns.grow))
         } else {
-            line.h(px(72.))
+            line.h(px(72. * columns.grow))
                 .items_center()
                 .gap(px(columns.gap))
                 .child(name.w(px(columns.name)).flex_shrink_0())
@@ -601,7 +631,7 @@ impl Dashboard {
                     div()
                         .w(px(columns.side))
                         .flex_shrink_0()
-                        .children(self.session_line(row, false)),
+                        .children(self.session_line(row, false, columns.grow)),
                 )
                 .child(chevron)
         };
@@ -675,14 +705,15 @@ impl Dashboard {
     }
 
     /// The short window beside the long one.
-    fn session_line(&self, row: &LimitRow, wide: bool) -> Option<Div> {
+    fn session_line(&self, row: &LimitRow, wide: bool, grow: f32) -> Option<Div> {
         let theme = self.theme();
         let now = self.now;
         if self.config.privacy {
             return None;
         }
         let Some(limit) = &row.session else {
-            return (!wide && row.main.is_some()).then(|| caption("No 5-hour limit", theme));
+            return (!wide && row.main.is_some())
+                .then(|| caption("No 5-hour limit", theme).text_size(px(TYPE_CAPTION * grow)));
         };
         // A window past its reset is full again; the next refresh confirms it.
         let left = if limit.expired(now) {
@@ -705,7 +736,7 @@ impl Dashboard {
         let line = div()
             .flex()
             .justify_between()
-            .text_size(px(TYPE_CAPTION))
+            .text_size(px(TYPE_CAPTION * grow))
             .line_height(relative(1.25))
             .child(div().text_color(rgb(theme.muted)).child("5-hour"));
         Some(if wide {
@@ -727,11 +758,11 @@ impl Dashboard {
                         color(row.provider, self.config.dark)
                     },
                     theme.track,
-                    5.,
+                    5. * grow,
                 ))
                 .child(
                     tabular(caption(resets, theme))
-                        .text_size(px(12.))
+                        .text_size(px(12. * grow))
                         .text_color(rgb(theme.muted))
                         .truncate(),
                 )
@@ -784,7 +815,7 @@ impl Dashboard {
                         .gap_y(px(SPACE_M))
                         .children(facts.into_iter().map(|fact| {
                             div()
-                                .w(px(176.))
+                                .w(px(176. * columns.grow))
                                 .flex()
                                 .flex_col()
                                 .gap(px(SPACE_2XS))
@@ -813,7 +844,7 @@ impl Dashboard {
         let radius = px(if bar.height > 30. { 12. } else { 6. });
         let filled = share * bar.width;
         // About how wide the words are, with the space before them.
-        let words = bar.text.len() as f32 * if bar.alarm { 7.4 } else { 6.6 } + 16.;
+        let words = bar.text.len() as f32 * if bar.alarm { 7.4 } else { 6.6 } * bar.grow + 16.;
         let need = words + 14.;
         let room = bar.width - filled;
         let after = share < 0.55 && room >= need || room > filled.max(need);
@@ -886,7 +917,7 @@ impl Dashboard {
                     .flex()
                     .items_center()
                     .whitespace_nowrap()
-                    .text_size(px(TYPE_BODY))
+                    .text_size(px(TYPE_BODY * bar.grow))
                     .text_color(rgb(if bar.alarm { theme.danger } else { theme.ink }))
                     .when(bar.alarm, |text| text.font_weight(FontWeight::SEMIBOLD))
                     .child(bar.text),
@@ -955,7 +986,7 @@ impl Dashboard {
                                 .child(label(name, theme))
                                 .child(
                                     tabular(div())
-                                        .text_size(px(20.))
+                                        .text_size(px(20. * columns.grow))
                                         .line_height(relative(1.25))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(value),
@@ -969,7 +1000,7 @@ impl Dashboard {
                                     .flex()
                                     .flex_col()
                                     .gap(px(5.))
-                                    .child(columns::spark(&month, self.config.dark))
+                                    .child(columns::spark(&month, self.config.dark, columns.grow))
                                     .children(ends),
                             )
                         })
@@ -1044,11 +1075,13 @@ impl Dashboard {
             .flex()
             .flex_col()
             .gap(px(18.))
-            .child(
-                div()
-                    .px(px(ROW_PAD + 2.))
-                    .child(self.columns_chart(&analysis, cost, width, cx)),
-            )
+            .child(div().px(px(ROW_PAD + 2.)).child(self.columns_chart(
+                &analysis,
+                cost,
+                width,
+                columns.grow,
+                cx,
+            )))
             // Why these figures may be missing something.
             .children(
                 self.data()
@@ -1132,11 +1165,11 @@ impl Dashboard {
                     rows.push(
                         div()
                             .px(px(ROW_PAD + 2.))
-                            .min_h(px(48.))
+                            .min_h(px(48. * columns.grow))
                             .flex()
                             .items_center()
                             .gap(px(columns.gap))
-                            .child(tool_name(provider.account_name(), columns.name))
+                            .child(tool_name(provider.account_name(), columns))
                             .child(
                                 div()
                                     .flex_1()
@@ -1158,12 +1191,17 @@ impl Dashboard {
                 } else {
                     share as f32
                 },
-                height: if columns.stacked { 28. } else { 36. },
+                height: if columns.stacked {
+                    28.
+                } else {
+                    36. * columns.grow
+                },
                 width: columns.bar,
                 text: self.share_words(totals, cost, share),
                 alarm: false,
                 line: None,
                 stacked: columns.stacked,
+                grow: columns.grow,
             });
             let line = self.flow_line(
                 provider.account_name().into(),
@@ -1345,77 +1383,84 @@ impl Dashboard {
         let sum = measure(&analysis.totals, cost).max(f64::MIN_POSITIVE);
         rows.truncate(if self.all_rows { MOST_ROWS } else { FIRST_ROWS });
         let shown = rows.len();
-        let mut out =
-            rows.into_iter()
-                .map(|(name, value, figure, parts)| {
-                    let share = (value / sum) as f32;
-                    let hidden = self.config.privacy;
-                    let height = if columns.stacked { 28. } else { 36. };
-                    let bar =
-                        div()
-                            .h(px(height))
-                            .flex_1()
-                            .min_w_0()
-                            .when(columns.stacked, |bar| bar.flex_none().w_full())
-                            .rounded(px(12.))
-                            .overflow_hidden()
-                            .bg(rgb(theme.well))
-                            .flex()
-                            .items_center()
-                            .when(!hidden && share > 0., |bar| {
-                                let last = parts.len().saturating_sub(1);
-                                bar.child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(share))
-                                        .min_w(px(4.))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .gap(px(2.))
-                                        .children(parts.iter().enumerate().map(
-                                            |(index, (provider, part))| {
-                                                let paint = band(*provider, dark);
+        let mut out = rows
+            .into_iter()
+            .map(|(name, value, figure, parts)| {
+                let share = (value / sum) as f32;
+                let hidden = self.config.privacy;
+                let height = if columns.stacked {
+                    28.
+                } else {
+                    36. * columns.grow
+                };
+                let bar = div()
+                    .h(px(height))
+                    .flex_1()
+                    .min_w_0()
+                    .when(columns.stacked, |bar| bar.flex_none().w_full())
+                    .rounded(px(12.))
+                    .overflow_hidden()
+                    .bg(rgb(theme.well))
+                    .flex()
+                    .items_center()
+                    .when(!hidden && share > 0., |bar| {
+                        let last = parts.len().saturating_sub(1);
+                        bar.child(
+                            div()
+                                .h_full()
+                                .w(relative(share))
+                                .min_w(px(4.))
+                                .flex_shrink_0()
+                                .flex()
+                                .gap(px(2.))
+                                .children(parts.iter().enumerate().map(
+                                    |(index, (provider, part))| {
+                                        let paint = band(*provider, dark);
+                                        div()
+                                            .relative()
+                                            .h_full()
+                                            .flex_basis(relative((part / value) as f32))
+                                            .min_w(px(3.))
+                                            .when(index == 0, |s| s.rounded_l(px(12.)))
+                                            .when(index == last && share > 0.985, |s| {
+                                                s.rounded_r(px(12.))
+                                            })
+                                            .bg(rgb(paint.fill))
+                                            .child(
                                                 div()
-                                                    .relative()
+                                                    .absolute()
+                                                    .right_0()
+                                                    .top_0()
                                                     .h_full()
-                                                    .flex_basis(relative((part / value) as f32))
-                                                    .min_w(px(3.))
-                                                    .when(index == 0, |s| s.rounded_l(px(12.)))
-                                                    .when(index == last && share > 0.985, |s| {
-                                                        s.rounded_r(px(12.))
-                                                    })
-                                                    .bg(rgb(paint.fill))
-                                                    .child(
-                                                        div()
-                                                            .absolute()
-                                                            .right_0()
-                                                            .top_0()
-                                                            .h_full()
-                                                            .w(px(3.))
-                                                            .bg(rgb(paint.edge)),
-                                                    )
-                                            },
-                                        )),
-                                )
-                            })
-                            .child(tabular(div()).px(px(14.)).whitespace_nowrap().child(
-                                if hidden {
-                                    analytics::hidden_value().into()
-                                } else if value > 0. {
-                                    outlook::percent(share as f64 * 100.)
-                                } else {
-                                    "No price".into()
-                                },
-                            ));
-                    let tools = match parts.as_slice() {
-                        [] => String::new(),
-                        [(provider, _)] => provider.account_name().into(),
-                        parts => format!("{} tools", parts.len()),
-                    };
-                    self.flow_line(name, columns, bar, figure, tools, None)
-                        .into_any_element()
-                })
-                .collect::<Vec<_>>();
+                                                    .w(px(3.))
+                                                    .bg(rgb(paint.edge)),
+                                            )
+                                    },
+                                )),
+                        )
+                    })
+                    .child(
+                        tabular(div())
+                            .px(px(14.))
+                            .text_size(px(TYPE_BODY * columns.grow))
+                            .whitespace_nowrap()
+                            .child(if hidden {
+                                analytics::hidden_value().into()
+                            } else if value > 0. {
+                                outlook::percent(share as f64 * 100.)
+                            } else {
+                                "No price".into()
+                            }),
+                    );
+                let tools = match parts.as_slice() {
+                    [] => String::new(),
+                    [(provider, _)] => provider.account_name().into(),
+                    parts => format!("{} tools", parts.len()),
+                };
+                self.flow_line(name, columns, bar, figure, tools, None)
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
         if total > FIRST_ROWS {
             let listed = total.min(MOST_ROWS);
             out.push(
@@ -1472,11 +1517,17 @@ impl Dashboard {
         let figure = tabular(div())
             .flex()
             .justify_end()
-            .text_size(px(if columns.stacked { 18. } else { 21. }))
+            .text_size(px(if columns.stacked {
+                18.
+            } else {
+                21. * columns.grow
+            }))
             .font_weight(FontWeight::SEMIBOLD)
             .whitespace_nowrap()
             .child(figure);
-        let note = tabular(small(note, theme)).truncate();
+        let note = tabular(small(note, theme))
+            .text_size(px(14. * columns.grow))
+            .truncate();
         let chevron = open
             .map(|open| icon(if open { "chevron-up" } else { "chevron" }, theme).size(px(CHEVRON)));
         if columns.stacked {
@@ -1507,12 +1558,12 @@ impl Dashboard {
         }
         // Rows without a button around them line up with rows that have its ring.
         div()
-            .h(px(48.))
+            .h(px(48. * columns.grow))
             .px(px(ROW_PAD + if open.is_some() { 0. } else { 2. }))
             .flex()
             .items_center()
             .gap(px(columns.gap))
-            .child(tool_name(name, columns.name))
+            .child(tool_name(name, columns))
             .child(bar)
             .child(figure.w(px(columns.figure + 8.)).flex_shrink_0())
             .child(
@@ -1962,12 +2013,12 @@ pub(super) fn sessions(view: &Dashboard, totals: &Totals) -> String {
         }
     )
 }
-fn tool_name(name: impl Into<SharedString>, width: f32) -> Div {
+fn tool_name(name: impl Into<SharedString>, columns: Columns) -> Div {
     div()
-        .w(px(width))
+        .w(px(columns.name))
         .flex_shrink_0()
         .truncate()
-        .text_size(px(17.))
+        .text_size(px(17. * columns.grow))
         .font_weight(FontWeight::SEMIBOLD)
         .child(name.into())
 }
@@ -2087,6 +2138,28 @@ mod tests {
             let columns = Columns::new(width);
             assert!(columns.bar >= 250., "{width}: {}", columns.bar);
             assert!(columns.bar <= width, "{width}");
+        }
+    }
+
+    #[test]
+    fn a_large_window_is_used_and_a_usual_one_is_left_alone() {
+        for width in [420., 1040., 1280., 1440.] {
+            let columns = Columns::new(width);
+            assert_eq!((columns.page, columns.grow), (width, 1.), "{width}");
+        }
+        let (full_hd, large, wall) = (
+            Columns::new(1920.),
+            Columns::new(2560.),
+            Columns::new(3840.),
+        );
+        assert_eq!((full_hd.page, large.page, wall.page), (1920., 2560., 2560.));
+        assert!(full_hd.grow > 1. && large.grow > full_hd.grow);
+        assert_eq!(wall.grow, large.grow);
+        // The columns of a row still add up to the page.
+        for c in [full_hd, large, wall] {
+            let row = c.bar + c.name + c.figure + c.side + super::CHEVRON + c.gap * 4.;
+            let page = row + (c.pad + super::ROW_PAD) * 2.;
+            assert!((page - c.page).abs() < 0.1, "{page} {}", c.page);
         }
     }
 }

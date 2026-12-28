@@ -39,6 +39,33 @@ pub enum Gap {
     Failed,
     /// The tool answered and has no limit.
     NoLimit,
+    /// OpenCode without a key for Go, the only plan of its that has limits.
+    NoKey,
+}
+
+/// Why a tool without a main limit has none.
+pub fn gap(status: &ProviderStatus, online: bool, checking: bool) -> Gap {
+    let detail = status.detail.to_lowercase();
+    if !online {
+        Gap::Offline
+    } else if status.checked_at.is_some() && !status.stale {
+        if status.provider == Provider::OpenCode && status.account_fingerprint.is_none() {
+            Gap::NoKey
+        } else {
+            Gap::NoLimit
+        }
+    } else if checking {
+        Gap::Checking
+    } else if detail.contains("command-line tool") {
+        Gap::Tool
+    } else if ["could not", "returned", "retained", "did not report"]
+        .iter()
+        .any(|failure| detail.contains(failure))
+    {
+        Gap::Failed
+    } else {
+        Gap::SignIn
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -92,25 +119,7 @@ impl LimitRow {
         let forecast = main
             .as_ref()
             .map_or(Forecast::Unknown, |limit| runway::forecast(limit, now));
-        let gap = main.is_none().then(|| {
-            let detail = status.detail.to_lowercase();
-            if !config.online {
-                Gap::Offline
-            } else if status.checked_at.is_some() && !status.stale {
-                Gap::NoLimit
-            } else if checking {
-                Gap::Checking
-            } else if detail.contains("command-line tool") {
-                Gap::Tool
-            } else if ["could not", "returned", "retained", "did not report"]
-                .iter()
-                .any(|failure| detail.contains(failure))
-            {
-                Gap::Failed
-            } else {
-                Gap::SignIn
-            }
-        });
+        let gap = main.is_none().then(|| gap(status, config.online, checking));
         // A reading kept from an earlier check says so once it is worth knowing.
         let old = status
             .checked_at
@@ -227,6 +236,8 @@ impl LimitRow {
                 (Gap::Failed, false) => "The check failed. Refresh to try again.".into(),
                 (Gap::NoLimit, true) => "No limit".into(),
                 (Gap::NoLimit, false) => "No limit reported".into(),
+                (Gap::NoKey, true) => "No Go key".into(),
+                (Gap::NoKey, false) => "No Go key. Connect OpenCode Go to see limits.".into(),
             },
         }
     }
@@ -234,7 +245,7 @@ impl LimitRow {
         match self.state(now) {
             State::Spent { .. } | State::Runs { .. } => Group::Early,
             State::Gap(Gap::SignIn | Gap::Tool | Gap::Failed | Gap::Offline) => Group::Needs,
-            State::Gap(Gap::NoLimit) => Group::Free,
+            State::Gap(Gap::NoLimit | Gap::NoKey) => Group::Free,
             _ => Group::Room,
         }
     }
@@ -1027,6 +1038,24 @@ mod tests {
         });
         assert_eq!(none.says(noon(), false), "No limit reported");
         assert_eq!(none.group(noon()), Group::Free);
+        // Without a Go key OpenCode is never asked, which is no fault to warn about.
+        let opencode = |key: Option<&str>| {
+            let mut status = ProviderStatus::empty(Provider::OpenCode);
+            status.checked_at = Some(noon());
+            status.stale = false;
+            status.account_fingerprint = key.map(Into::into);
+            LimitRow::new(&status, &Config::default(), String::new(), false, noon())
+        };
+        let no_key = opencode(None);
+        assert_eq!(
+            no_key.says(noon(), false),
+            "No Go key. Connect OpenCode Go to see limits."
+        );
+        assert!(!no_key.alarm(noon()));
+        assert_eq!(
+            opencode(Some("key")).state(noon()),
+            State::Gap(Gap::NoLimit)
+        );
     }
 
     /// A week that started two hours ago, with 11% used.

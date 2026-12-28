@@ -41,10 +41,16 @@ impl Dashboard {
             .collect::<Vec<_>>();
         let status = self.data().providers.get(provider.index());
         let detected = status.is_some_and(|status| status.detected);
-        // The status line already says when sign-in is missing.
-        let needs_sign_in = status.is_some_and(|status| {
-            status.detected && !(status.connected && status.checked_at.is_some())
+        let gap = status.map(|status| {
+            let checking = self.loading || self.refreshing;
+            outlook::gap(status, self.config.online, checking)
         });
+        // The status line already says when sign-in is missing. A failed check may
+        // mention it as one thing to look at, and that stays.
+        let needs_sign_in = gap != Some(outlook::Gap::Failed)
+            && status.is_some_and(|status| {
+                status.detected && !(status.connected && status.checked_at.is_some())
+            });
         let summary = row.caption.clone().and_then(|caption| {
             let kept = caption
                 .split(token_usage::analytics::separator())
@@ -58,6 +64,10 @@ impl Dashboard {
         });
         let (dot, state) = match status {
             _ if !on => (theme.faint, "Off".to_string()),
+            Some(_) if gap == Some(outlook::Gap::NoKey) => (
+                theme.faint,
+                "Local history only. Connect OpenCode Go to see limits".to_string(),
+            ),
             Some(status) if status.connected && status.checked_at.is_some() => {
                 let checked = status
                     .checked_at
@@ -80,7 +90,16 @@ impl Dashboard {
             }
             Some(status) if status.detected => (
                 theme.warn,
-                "Found on this computer. Sign in to see limits.".to_string(),
+                format!(
+                    "Found on this computer. {}",
+                    match gap {
+                        Some(outlook::Gap::Checking) => "Checking its limits",
+                        Some(outlook::Gap::Offline) => "Online checks are off",
+                        Some(outlook::Gap::Tool) => "Its command-line tool is missing or too old",
+                        Some(outlook::Gap::Failed) => "The last check failed",
+                        _ => "Sign in to see limits",
+                    }
+                ),
             ),
             _ => (theme.faint, "Not found on this computer".to_string()),
         };

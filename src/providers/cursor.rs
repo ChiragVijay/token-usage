@@ -1,6 +1,6 @@
 use super::{
     history::{date, hash, token_key, uint},
-    http::{keychain, read, response, token, window},
+    http::{Rejected, keychain, read, response, token, window},
     live::LiveData,
 };
 use crate::model::{LimitWindow, Provider, Tokens, UsageRecord};
@@ -187,29 +187,52 @@ fn number(value: &Value) -> Option<f64> {
 }
 
 pub fn fetch(client: &Client, homes: &[PathBuf], history: bool) -> Result<LiveData> {
-    let provider = Provider::Cursor;
-
-    let access = std::env::var("CURSOR_AUTH_TOKEN")
+    let chosen = std::env::var("CURSOR_AUTH_TOKEN")
         .ok()
         .filter(|v| !v.is_empty())
         .or_else(|| {
             std::env::var("CURSOR_ACCESS_TOKEN")
                 .ok()
                 .filter(|v| !v.is_empty())
-        })
-        .or_else(|| {
-            homes.iter().find_map(|home| {
-                read(&home.join("auth.json")).and_then(|auth| token(&auth, "/accessToken"))
-            })
         });
-    let Login { access, subject } = match access {
-        Some(access) => Some(Login {
-            subject: subject(&access),
-            access,
-        }),
-        None => cursor_desktop_login(homes)?,
+    let ask = |login: Login| account(client, login, history);
+    // A sign-in given on purpose is the only one used.
+    if let Some(access) = chosen {
+        return ask(Login::new(access));
     }
-    .context("Sign in to Cursor CLI, or import a usage CSV")?;
+    let cli = homes
+        .iter()
+        .filter_map(|home| token(&read(&home.join("auth.json"))?, "/accessToken"))
+        .map(Login::new);
+    first_accepted(cli, || cursor_desktop_login(homes), ask)
+}
+
+/// Asks with each command-line sign-in, then with the desktop app's. The command
+/// line keeps its file after the sign-in expires, also when only the app is used.
+fn first_accepted<T>(
+    cli: impl Iterator<Item = Login>,
+    desktop: impl FnOnce() -> Result<Option<Login>>,
+    ask: impl Fn(Login) -> Result<T>,
+) -> Result<T> {
+    let mut rejected = None;
+    for login in cli {
+        match ask(login) {
+            Err(error) if error.is::<Rejected>() => rejected = Some(error),
+            result => return result,
+        }
+    }
+    match (desktop(), rejected) {
+        (Ok(Some(login)), _) => ask(login),
+        (_, Some(error)) => Err(error),
+        (Err(error), None) => Err(error),
+        (Ok(None), None) => bail!("Sign in to Cursor CLI, or import a usage CSV"),
+    }
+}
+
+/// The limits, and the history if wanted, of one signed-in account.
+fn account(client: &Client, login: Login, history: bool) -> Result<LiveData> {
+    let provider = Provider::Cursor;
+    let Login { access, subject } = login;
     let rpc = |method: &str| {
         response(
             client
@@ -270,6 +293,7 @@ pub fn fetch(client: &Client, homes: &[PathBuf], history: bool) -> Result<LiveDa
         records,
         history_error,
         checked_at: None,
+        account: subject.as_deref().map(hash),
     })
 }
 fn plan_name(sand: &Value, plan: &Value, body: &Value, summary: &Value) -> Option<String> {
@@ -288,6 +312,14 @@ fn plan_name(sand: &Value, plan: &Value, body: &Value, summary: &Value) -> Optio
 struct Login {
     access: String,
     subject: Option<String>,
+}
+impl Login {
+    fn new(access: String) -> Self {
+        Self {
+            subject: subject(&access),
+            access,
+        }
+    }
 }
 fn subject(access: &str) -> Option<String> {
     let claims: Value = access
@@ -333,10 +365,7 @@ fn cursor_desktop_login(homes: &[PathBuf]) -> Result<Option<Login>> {
         }
     }
     if let Some(access) = keychain("cursor-access-token", Some("cursor-user")) {
-        return Ok(Some(Login {
-            subject: subject(&access),
-            access,
-        }));
+        return Ok(Some(Login::new(access)));
     }
     match decode_error {
         Some(error) => Err(error),
@@ -446,6 +475,35 @@ pub fn parse_cursor_events(events: &[Value], account: &str) -> Result<Vec<UsageR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_command_line_sign_in_gives_way_to_the_app() {
+        let login = |name: &str| Login::new(name.into());
+        let ask = |login: Login| match login.access.as_str() {
+            "expired" => bail!(Rejected(Provider::Cursor)),
+            "offline" => bail!("Cursor could not be reached."),
+            _ => Ok(login.access),
+        };
+        let run = |cli: &[&str], desktop: Result<Option<Login>>| {
+            let cli = cli.iter().map(|name| login(name)).collect::<Vec<_>>();
+            first_accepted(cli.into_iter(), || desktop, ask).map_err(|error| error.to_string())
+        };
+        assert_eq!(run(&["cli"], Ok(Some(login("app")))).unwrap(), "cli");
+        assert_eq!(run(&["expired"], Ok(Some(login("app")))).unwrap(), "app");
+        assert_eq!(run(&[], Ok(Some(login("app")))).unwrap(), "app");
+        // Only a refusal moves on; a lost connection says nothing about the sign-in.
+        assert!(run(&["offline"], Ok(Some(login("app")))).is_err());
+        let again = "Sign in to Cursor again, then refresh";
+        assert_eq!(run(&["expired"], Ok(None)).unwrap_err(), again);
+        assert_eq!(
+            run(&["expired"], Err(anyhow::anyhow!("unreadable"))).unwrap_err(),
+            again
+        );
+        assert_eq!(
+            run(&[], Err(anyhow::anyhow!("unreadable"))).unwrap_err(),
+            "unreadable"
+        );
+    }
 
     fn monthly() -> Value {
         json!({"billingCycleStart":"2026-10-01T00:00:00Z","billingCycleEnd":"2026-11-01T00:00:00Z",

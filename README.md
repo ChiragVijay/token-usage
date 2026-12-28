@@ -52,7 +52,7 @@ Token Usage asks each provider's own tool for your limits where the provider off
 | Kiro | The `/usage` report of `kiro-cli`, at most every 15 minutes because each one leaves an empty chat in Kiro. Without the command, the credits the Kiro app last showed |
 | Antigravity | The `agy` command, once you have signed in there |
 | OpenCode Go | OpenCode's documented usage address, with your Go key |
-| Cursor | Cursor's account services, with your saved Cursor sign-in. This is not something Cursor documents or has approved for other apps. Importing its CSV export is the alternative for history |
+| Cursor | Cursor's account services, with your saved Cursor sign-in: the command line's, or the app's when that one is refused. This is not something Cursor documents or has approved for other apps. Importing its CSV export is the alternative for history |
 
 None of these asks a model or uses up your allowance. Local history is read from files on this computer.
 

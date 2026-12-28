@@ -12,6 +12,9 @@ use reqwest::blocking::Client;
 use serde_json::Value;
 use std::path::PathBuf;
 
+/// What the status says when OpenCode is used without its Go plan.
+pub const NO_KEY: &str = "Only OpenCode Go has limits. Connect it in OpenCode, then refresh.";
+
 pub(super) fn fingerprint(homes: &[PathBuf]) -> Result<Option<String>> {
     Ok(go_key(homes)?.map(|key| crate::providers::history::hash(&key)))
 }
