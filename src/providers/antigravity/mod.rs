@@ -77,7 +77,7 @@ pub fn fetch(homes: &[PathBuf]) -> Result<LiveData> {
             "Run agy once and sign in to read Antigravity limits"
         ));
     }
-    // Not held while `agy` runs: the window may be waiting in `ask_again`.
+    // Not held while `agy` runs: the window must not wait in `ask_again`.
     let paused = failed().is_some_and(|at| at.elapsed() <= PAUSE);
     if !paused {
         let data = read(&program);

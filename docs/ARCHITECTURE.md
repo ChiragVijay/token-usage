@@ -64,7 +64,7 @@ Two details matter when you add up tokens. `input` never includes cached tokens,
 
 Results are merged as they arrive, and each one is passed to a `progress` callback. Limits therefore show up without waiting for a long history to be read. The finished snapshot is saved once, at the end.
 
-One tool failing does not stop the others. The error text goes into that tool's `detail`, and its older limits stay, marked `stale`. They are cleared when the tool turns out to be signed out (`tool::SignedOut`), or when the OpenCode key is gone or different, because they could belong to another account.
+One tool failing does not stop the others. The error text goes into that tool's `detail`, and its older limits stay, marked `stale`. They are cleared when the tool turns out to be signed out (`tool::SignedOut`), or when the OpenCode key is gone or different, because they could belong to another account. For the same reason, Cursor's account history is dropped when a different Cursor account answers.
 
 ### Limits
 
@@ -148,7 +148,7 @@ The app and the `usage` command share this folder. The command reads the setting
 
 - **The order of `Provider` is part of the settings file.** `settings.json` stores the tools' switches and folders as lists in that order. Add a new tool at the end, and never reorder them.
 - **A changed parser needs a new database version.** Cached records are reused while a file stays the same. Raise `user_version` in `src/store.rs`, or old results remain. If record IDs changed too, look at `forget_renamed_records` there.
-- **Error wording has an effect.** `LimitRow::new` in `src/ui/outlook.rs` reads words such as "command-line tool" and "could not" in a tool's `detail` to choose between "install it", "try again" and "sign in". Settings recognizes some lines by their exact text as well, in `reported_error` in `src/connections.rs`.
+- **Error wording has an effect.** `outlook::gap` in `src/ui/outlook.rs` reads words such as "command-line tool" and "could not" in a tool's `detail` to choose between "install it", "try again" and "sign in". Settings recognizes some lines by their exact text as well, in `reported_error` in `src/connections.rs`.
 - **Display privacy is applied where a value is drawn.** Use `Dashboard::money`, `number` and `count` for new figures, so they are hidden with the rest.
 - **System-specific code is not compiled everywhere.** Much of the install, update, tray and notification code is behind `cfg`. A build on one system says nothing about the others.
 

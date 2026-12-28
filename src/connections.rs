@@ -405,6 +405,8 @@ fn reported_error(detail: &str) -> bool {
         format!("Account history{sep}across your machines"),
         "Local history + live account limits".to_string(),
         "Live account limits".to_string(),
+        format!("Local history{sep}no subscription limits reported"),
+        crate::providers::opencode::NO_KEY.to_string(),
         "Cached Cursor account history".to_string(),
         "Credits as Kiro last showed them".to_string(),
         format!("Detected on this device{sep}no local usage yet"),
@@ -932,6 +934,7 @@ mod tests {
         assert!(reported_error("Sign in expired"));
         assert!(!reported_error("Credits as Kiro last showed them"));
         assert!(!reported_error(""));
+        assert!(!reported_error(crate::providers::opencode::NO_KEY));
         let detail = "Limit reached \u{2014} retry".to_string();
         let plain = plain_text(&detail);
         assert!(!forbidden(&plain));

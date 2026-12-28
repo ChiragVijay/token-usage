@@ -181,6 +181,8 @@ pub struct Dashboard {
     band_focused: Option<Provider>,
     refreshing: bool,
     pending_refresh: bool,
+    /// The next refresh was asked for, so it also asks a tool that just failed.
+    refresh_asked: bool,
     tray_attempted: bool,
     tray_error: Option<String>,
     last_minute: Instant,
@@ -365,6 +367,7 @@ impl Dashboard {
             band_focused: None,
             refreshing: false,
             pending_refresh: false,
+            refresh_asked: false,
             tray_attempted: false,
             tray_error: None,
             last_minute: Instant::now(),
@@ -511,6 +514,10 @@ impl Dashboard {
         }
         self.refreshing = true;
         self.pending_refresh = false;
+        // Here and not at the click: a check still running could fail in between.
+        if std::mem::take(&mut self.refresh_asked) {
+            providers::antigravity::ask_again();
+        }
         self.last_refresh = (Instant::now(), SystemTime::now());
         let config = self.config.clone();
         let previous = self.live.clone();
@@ -649,6 +656,7 @@ impl Dashboard {
                         let key = (view.config_revision, view.version);
                         view.connections_key = Some(key);
                         view.connections_wanted = Some(key);
+                        view.refresh_asked = true;
                         view.refresh(cx);
                     }
                     Err(reject) => {
@@ -1142,7 +1150,7 @@ impl Dashboard {
                 self.hovered = None;
             }
             UiAction::Refresh => {
-                providers::antigravity::ask_again();
+                self.refresh_asked = true;
                 self.refresh(cx)
             }
             UiAction::Sort(table, column) => match table {
@@ -1224,6 +1232,7 @@ impl Dashboard {
             UiAction::Online => {
                 self.config.online = !self.config.online;
                 self.save(cx);
+                self.refresh_asked = true;
                 self.refresh(cx);
                 if !self.config.online {
                     self.message(
@@ -1427,7 +1436,9 @@ impl Render for Dashboard {
             .filter(|_| self.keyboard);
         let theme = self.theme();
         let viewport = window.viewport_size();
-        let width = f32::from(viewport.width);
+        // A window that draws its own frame, as on GNOME, keeps room for its shadow.
+        let frame = gpui_component::window_paddings(window);
+        let width = f32::from(viewport.width - frame.left - frame.right);
         let height = f32::from(viewport.height);
         let content = {
             let page = match self.page {

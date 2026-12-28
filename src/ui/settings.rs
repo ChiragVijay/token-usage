@@ -41,10 +41,16 @@ impl Dashboard {
             .collect::<Vec<_>>();
         let status = self.data().providers.get(provider.index());
         let detected = status.is_some_and(|status| status.detected);
-        // The status line already says when sign-in is missing.
-        let needs_sign_in = status.is_some_and(|status| {
-            status.detected && !(status.connected && status.checked_at.is_some())
+        let gap = status.map(|status| {
+            let checking = self.loading || self.refreshing;
+            outlook::gap(status, self.config.online, checking)
         });
+        // The status line already says when sign-in is missing. A failed check may
+        // mention it as one thing to look at, and that stays.
+        let needs_sign_in = gap != Some(outlook::Gap::Failed)
+            && status.is_some_and(|status| {
+                status.detected && !(status.connected && status.checked_at.is_some())
+            });
         let summary = row.caption.clone().and_then(|caption| {
             let kept = caption
                 .split(token_usage::analytics::separator())
@@ -55,10 +61,6 @@ impl Dashboard {
                     .replace(", Cached", ", cached")
                     .replace(", Live", ", live")
             })
-        });
-        let gap = status.map(|status| {
-            let checking = self.loading || self.refreshing;
-            outlook::gap(status, self.config.online, checking)
         });
         let (dot, state) = match status {
             _ if !on => (theme.faint, "Off".to_string()),

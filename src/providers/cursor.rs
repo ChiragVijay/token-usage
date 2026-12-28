@@ -293,6 +293,7 @@ fn account(client: &Client, login: Login, history: bool) -> Result<LiveData> {
         records,
         history_error,
         checked_at: None,
+        account: subject.as_deref().map(hash),
     })
 }
 fn plan_name(sand: &Value, plan: &Value, body: &Value, summary: &Value) -> Option<String> {
