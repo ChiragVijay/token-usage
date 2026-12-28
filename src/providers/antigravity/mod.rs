@@ -11,7 +11,7 @@ pub use quota::limits;
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -43,12 +43,25 @@ fn read(program: &Path) -> Option<LiveData> {
     })
 }
 
+/// When `agy` last failed to answer. It takes a long time to say so, so the
+/// checks in the background then leave it alone for a while.
+static FAILED: Mutex<Option<Instant>> = Mutex::new(None);
+const PAUSE: Duration = Duration::from_secs(15 * 60);
+
+fn failed() -> MutexGuard<'static, Option<Instant>> {
+    FAILED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The next check asks `agy` even if it has just failed. For a refresh that
+/// someone asked for.
+pub fn ask_again() {
+    *failed() = None;
+}
+
 /// Asks `agy` and nothing else. Google's terms keep the login for its own
 /// software and do not name the running app as something others may ask, so
 /// neither is touched here.
 pub fn fetch(homes: &[PathBuf]) -> Result<LiveData> {
-    // An `agy` that cannot answer takes a long time to say so.
-    static FAILED: Mutex<Option<Instant>> = Mutex::new(None);
     let Some(program) = tool::find("agy", &[]) else {
         bail!("Install agy, the Antigravity command-line tool, to read its limits.");
     };
@@ -64,17 +77,16 @@ pub fn fetch(homes: &[PathBuf]) -> Result<LiveData> {
             "Run agy once and sign in to read Antigravity limits"
         ));
     }
-    let mut failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
-    if failed.is_none_or(|at| at.elapsed() > Duration::from_secs(15 * 60)) {
+    // Not held while `agy` runs: the window may be waiting in `ask_again`.
+    let paused = failed().is_some_and(|at| at.elapsed() <= PAUSE);
+    if !paused {
         let data = read(&program);
-        *failed = data.is_none().then(Instant::now);
+        *failed() = data.is_none().then(Instant::now);
         if let Some(data) = data {
             return Ok(data);
         }
     }
-    bail!(
-        "agy could not read its limits. Check that it is signed in, then try again in 15 minutes."
-    )
+    bail!("agy could not read its limits. Check that it is signed in, then refresh.")
 }
 
 #[cfg(all(test, unix))]

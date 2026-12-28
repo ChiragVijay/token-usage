@@ -358,6 +358,8 @@ fn describe(
             format!("Account history{sep}across your machines")
         } else if status.provider == Provider::Kiro {
             "Live credit allowance".into()
+        } else if status.provider == Provider::OpenCode && status.account_fingerprint.is_none() {
+            "Only OpenCode Go has limits. Connect it in OpenCode, then refresh.".into()
         } else if status.limits.is_empty() {
             format!("Local history{sep}no subscription limits reported")
         } else if status.sources > 0 || !history {

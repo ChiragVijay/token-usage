@@ -562,7 +562,7 @@ impl Dashboard {
                 None => cell.child(small(
                     if hidden {
                         analytics::hidden_value()
-                    } else if row.gap == Some(Gap::NoLimit) {
+                    } else if matches!(row.gap, Some(Gap::NoLimit | Gap::NoKey)) {
                         ""
                     } else {
                         "No reading"

@@ -1141,7 +1141,10 @@ impl Dashboard {
                 self.activity_page = 0;
                 self.hovered = None;
             }
-            UiAction::Refresh => self.refresh(cx),
+            UiAction::Refresh => {
+                providers::antigravity::ask_again();
+                self.refresh(cx)
+            }
             UiAction::Sort(table, column) => match table {
                 Table::Activity => {
                     self.activity_sort.select(column);
