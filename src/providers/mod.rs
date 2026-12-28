@@ -182,11 +182,13 @@ pub fn collect_with(
     }
     let (sender, receiver) = mpsc::channel();
     let mut pending = 0;
+    let mut scanned = vec![];
     for provider in Provider::ALL {
         if !config.enabled[provider.index()] {
             continue;
         }
         let directories = homes(provider, config);
+        scanned.extend(directories.iter().cloned());
         let check_account = config.online
             && (snapshot.providers[provider.index()].detected
                 || snapshot.providers[provider.index()].connected
@@ -330,10 +332,11 @@ pub fn collect_with(
         snapshot.refreshed_at = Some(Utc::now());
         progress(&snapshot);
     }
-    store
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .save(&snapshot)?;
+    let store = store.lock().unwrap_or_else(|poison| poison.into_inner());
+    // Leftovers only take space, so a failure here waits for the next refresh.
+    let _ = store.forget(|path| local::deleted(path, &scanned));
+    store.save(&snapshot)?;
+    let _ = store.shrink();
     Ok(snapshot)
 }
 

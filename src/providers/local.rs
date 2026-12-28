@@ -44,6 +44,27 @@ pub fn fingerprint(path: &Path) -> Result<(u64, u64)> {
         u64::from_le_bytes(digest.finalize()[..8].try_into().unwrap()),
     ))
 }
+/// Whether a history file was deleted from one of these folders, and is not just
+/// out of reach. Its folder must still be there, with nothing but missing names on
+/// the way to the file: a link may lead to a drive that is not connected.
+pub fn deleted(path: &Path, homes: &[std::path::PathBuf]) -> bool {
+    // The innermost one, as a folder inside another may be a drive of its own.
+    let Some(home) = homes
+        .iter()
+        .filter(|home| path.starts_with(home))
+        .max_by_key(|home| home.components().count())
+    else {
+        return false;
+    };
+    path.ancestors()
+        .map(|place| (place, std::fs::symlink_metadata(place)))
+        .find(|(_, found)| {
+            !matches!(found, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        })
+        .is_some_and(|(place, found)| {
+            place != path && place.starts_with(home) && found.is_ok_and(|found| found.is_dir())
+        })
+}
 pub fn table(connection: &Connection, name: &str) -> Result<bool> {
     Ok(connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
@@ -72,6 +93,20 @@ pub fn files(root: &Path, prefix: &str, suffix: &str) -> Result<Vec<std::path::P
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_file_missing_from_a_folder_that_is_there_was_deleted() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let home = dir.path().join("home");
+        let drive = home.join("drive");
+        std::fs::create_dir_all(home.join("projects")).unwrap();
+        std::fs::write(home.join("projects/kept"), b"").unwrap();
+        let homes = [home.clone(), drive.clone()];
+        assert!(deleted(&home.join("projects/file"), &homes));
+        assert!(deleted(&home.join("gone/folder/file"), &homes));
+        assert!(!deleted(&home.join("projects/kept"), &homes));
+        assert!(!deleted(&drive.join("projects/file"), &homes));
+        assert!(!deleted(&dir.path().join("elsewhere/file"), &homes));
+    }
     #[test]
     fn cache_fingerprint_includes_live_wal_changes() {
         let dir = tempfile::TempDir::new().unwrap();

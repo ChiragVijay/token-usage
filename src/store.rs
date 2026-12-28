@@ -126,4 +126,41 @@ impl Store {
         self.0.execute("INSERT INTO files VALUES(?1,?2,?3,?4,?5) ON CONFLICT(path) DO UPDATE SET size=excluded.size,modified=excluded.modified,records=excluded.records,fork=excluded.fork", params![path.to_string_lossy(), size as i64, modified as i64, serde_json::to_string(records)?, fork.map(serde_json::to_string).transpose()?])?;
         Ok(())
     }
+    /// Drops the saved records of history files that `gone` says were deleted.
+    pub fn forget(&self, gone: impl Fn(&Path) -> bool) -> Result<()> {
+        let paths = self
+            .0
+            .prepare("SELECT path FROM files")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Looked up before the transaction, so a slow disk never holds the database.
+        let paths = paths
+            .into_iter()
+            // A name that is not Unicode was saved with this mark in it, so the
+            // file cannot be found by the saved path.
+            .filter(|path| !path.contains(char::REPLACEMENT_CHARACTER) && gone(Path::new(path)))
+            .collect::<Vec<_>>();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let transaction = self.0.unchecked_transaction()?;
+        for path in paths {
+            transaction.execute("DELETE FROM files WHERE path=?1", [path])?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+    /// Gives unused space back to the disk. SQLite fills it again by itself, so
+    /// the file is only rewritten when much of it is empty.
+    pub fn shrink(&self) -> Result<()> {
+        let count = |name: &str| {
+            self.0
+                .query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, i64>(0))
+        };
+        let (unused, pages) = (count("freelist_count")?, count("page_count")?);
+        if unused * count("page_size")? >= 1 << 20 && unused * 4 >= pages {
+            self.0.execute_batch("VACUUM;")?;
+        }
+        Ok(())
+    }
 }

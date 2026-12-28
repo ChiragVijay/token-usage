@@ -87,6 +87,7 @@ The first four go through `src/providers/tool.rs`. It finds the program, runs it
 
 - **The tools' own files are never changed.** Databases are opened read-only, through `local::database` or the same SQLite setting.
 - **Unchanged files are not read again.** Parsed records are cached by path, size and modification time. For a database, its `-wal` file counts too, since new rows land there first. Cursor CSVs and the Codex usage inside OpenCode are read each time.
+- **Results of deleted files are dropped.** At the end of a refresh, `local::deleted` looks for files that are gone while their tool's folder is still there. Results from a drive that is not connected, or from a tool that is switched off, stay. `Store::shrink` rewrites the database when at least 1 MB and a quarter of it is unused.
 - **The same usage counts once.** Tools copy lines when a session is resumed or forked. Record IDs are built so that copies get the same ID, and the fullest copy wins. Forked Codex sessions have new IDs, so `remove_copied_usage` drops the lines that repeat the parent.
 - **A bad file does not erase its usage.** The records it gave last time are kept, and a notice says that something could not be read.
 
