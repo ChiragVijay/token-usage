@@ -112,26 +112,6 @@ impl Period {
             _ => 86400,
         }
     }
-    pub fn chart_title(self) -> String {
-        format!(
-            "Usage{}{}",
-            separator(),
-            match self {
-                Self::TwoHours => "5-minute intervals",
-                Self::Today | Self::Day => "hourly",
-                _ => "daily",
-            }
-        )
-    }
-    pub fn bucket_label(self, at: DateTime<Utc>) -> String {
-        at.with_timezone(&Local)
-            .format(if self.bucket_seconds() < 86400 {
-                "%H:%M"
-            } else {
-                "%b %-d"
-            })
-            .to_string()
-    }
 }
 
 fn local_midnight(date: chrono::NaiveDate, fallback: DateTime<Utc>) -> DateTime<Utc> {
@@ -187,6 +167,7 @@ impl Totals {
 pub struct ModelRow {
     pub model: String,
     pub provider: Provider,
+    /// Without session counts.
     pub totals: Totals,
 }
 #[derive(Debug, Clone)]
@@ -194,7 +175,6 @@ pub struct Bucket {
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
     pub cost: [f64; Provider::COUNT],
-    pub cost_rows: [usize; Provider::COUNT],
     pub tokens: [u64; Provider::COUNT],
 }
 #[derive(Debug, Clone)]
@@ -267,13 +247,11 @@ pub fn analyze(
                 start,
                 end,
                 cost: [0.0; Provider::COUNT],
-                cost_rows: [0; Provider::COUNT],
                 tokens: [0; Provider::COUNT],
             })
             .collect(),
     };
     let mut models: BTreeMap<(Provider, String), Totals> = BTreeMap::new();
-    let mut model_sessions: BTreeMap<(Provider, String), BTreeSet<String>> = BTreeMap::new();
     let mut sessions = BTreeSet::new();
     for record in &snapshot.records {
         if !config.enabled[record.provider.index()]
@@ -294,10 +272,6 @@ pub fn analyze(
         );
         if !record.session.is_empty() {
             sessions.insert((record.provider, record.session.clone()));
-            model_sessions
-                .entry((record.provider, record.model.clone()))
-                .or_default()
-                .insert(record.session.clone());
         }
         let index = period
             .bucket_index(first, record.timestamp)
@@ -310,7 +284,6 @@ pub fn analyze(
                 bucket.tokens[record.provider.index()].saturating_add(record.tokens.total());
             if let Some((cost, _)) = record_cost(record) {
                 bucket.cost[record.provider.index()] += cost;
-                bucket.cost_rows[record.provider.index()] += 1;
             }
         }
     }
@@ -320,15 +293,10 @@ pub fn analyze(
     }
     analysis.models = models
         .into_iter()
-        .map(|((provider, model), mut totals)| {
-            totals.sessions = model_sessions
-                .get(&(provider, model.clone()))
-                .map_or(0, BTreeSet::len);
-            ModelRow {
-                model,
-                provider,
-                totals,
-            }
+        .map(|((provider, model), totals)| ModelRow {
+            model,
+            provider,
+            totals,
         })
         .collect();
     analysis
@@ -340,8 +308,9 @@ pub fn analyze(
 pub struct ProjectRow {
     /// Empty when the source did not report a project.
     pub project: String,
+    /// Without session counts.
     pub totals: Totals,
-    /// The same usage by account, without session counts.
+    /// The same usage by account.
     pub providers: [Totals; Provider::COUNT],
 }
 /// The breakdown by project that complements [`Analysis`].
@@ -357,7 +326,6 @@ pub fn insights(
     now: DateTime<Utc>,
 ) -> Insights {
     let mut projects: BTreeMap<String, (Totals, [Totals; Provider::COUNT])> = BTreeMap::new();
-    let mut project_sessions: BTreeMap<String, BTreeSet<(Provider, String)>> = BTreeMap::new();
     for record in &snapshot.records {
         if !config.enabled[record.provider.index()] || !matches(record, period, provider, now) {
             continue;
@@ -365,22 +333,13 @@ pub fn insights(
         let (totals, providers) = projects.entry(record.project.clone()).or_default();
         add(totals, record);
         add(&mut providers[record.provider.index()], record);
-        if !record.session.is_empty() {
-            project_sessions
-                .entry(record.project.clone())
-                .or_default()
-                .insert((record.provider, record.session.clone()));
-        }
     }
     let mut projects = projects
         .into_iter()
-        .map(|(project, (mut totals, providers))| {
-            totals.sessions = project_sessions.get(&project).map_or(0, BTreeSet::len);
-            ProjectRow {
-                project,
-                totals,
-                providers,
-            }
+        .map(|(project, (totals, providers))| ProjectRow {
+            project,
+            totals,
+            providers,
         })
         .collect::<Vec<_>>();
     projects.sort_by_key(|row| std::cmp::Reverse(row.totals.tokens.total()));
@@ -550,10 +509,5 @@ mod tests {
         assert!(separator().is_ascii());
         assert_eq!(hidden_value(), "****");
         assert!(hidden_value().is_ascii());
-        assert_eq!(
-            super::Period::Day.chart_title(),
-            format!("Usage{}hourly", separator())
-        );
-        assert!(super::Period::TwoHours.chart_title().is_ascii());
     }
 }

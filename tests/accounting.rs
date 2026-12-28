@@ -41,7 +41,7 @@ fn token_line(total: u64, input: u64, cache: u64, output: u64) -> String {
 }
 
 #[test]
-fn model_sessions_count_unique_sessions_per_account_and_model() {
+fn sessions_are_counted_once_per_account() {
     let first = record("model-a");
     let mut repeated = first.clone();
     repeated.id = "repeated".into();
@@ -64,18 +64,8 @@ fn model_sessions_count_unique_sessions_per_account_and_model() {
         ..Default::default()
     };
     let analysis = analytics::analyze(&snapshot, &Config::default(), Period::Day, None, Utc::now());
-    let count = |provider, model| {
-        analysis
-            .models
-            .iter()
-            .find(|r| r.provider == provider && r.model == model)
-            .unwrap()
-            .totals
-            .sessions
-    };
-    assert_eq!(count(Provider::Codex, "model-a"), 2);
-    assert_eq!(count(Provider::Codex, "model-b"), 1);
-    assert_eq!(count(Provider::Claude, "model-a"), 1);
+    assert_eq!(analysis.providers[Provider::Codex.index()].sessions, 2);
+    assert_eq!(analysis.providers[Provider::Claude.index()].sessions, 1);
     assert_eq!(analysis.totals.sessions, 3);
 }
 
@@ -137,7 +127,6 @@ fn insights_group_usage_by_project() {
         .find(|row| row.project == "sample")
         .unwrap();
     assert_eq!(sample.totals.events, 1);
-    assert_eq!(sample.totals.sessions, 1);
     let tokens: u64 = insights
         .projects
         .iter()
@@ -567,14 +556,6 @@ fn rolling_ranges_filter_exact_boundaries_and_reconcile_chart_buckets() {
                 .map(|bucket| bucket.tokens.iter().sum::<u64>())
                 .sum::<u64>(),
             analysis.totals.tokens.total()
-        );
-        assert_eq!(
-            analysis
-                .buckets
-                .iter()
-                .map(|bucket| bucket.cost_rows.iter().sum::<usize>())
-                .sum::<usize>(),
-            3
         );
         assert_eq!(
             analysis
