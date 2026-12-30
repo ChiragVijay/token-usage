@@ -43,7 +43,7 @@ fn main() {
             },
             move |window, cx| {
                 #[cfg(windows)]
-                ui::ignore_display_changes(window);
+                ui::follow_screens(window);
                 #[cfg(target_os = "linux")]
                 if in_tray {
                     window.minimize_window();

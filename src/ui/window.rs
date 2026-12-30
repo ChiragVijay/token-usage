@@ -166,21 +166,24 @@ pub fn show(window: &Window, cx: &App) {
 /// Leaves the window as it is when a screen is connected, removed or wakes up.
 ///
 /// GPUI answers that by showing its window in its normal size, whether it was
-/// hidden, minimized or maximized. Windows moves windows between screens itself.
+/// hidden, minimized or maximized. Windows moves open windows between screens
+/// itself. It leaves a hidden one where it was, so that one is moved when shown.
 #[cfg(target_os = "windows")]
-pub fn ignore_display_changes(window: &Window) {
+pub fn follow_screens(window: &Window) {
     if let Some(hwnd) = native_handle(window) {
-        keep_from_display_changes(hwnd);
+        watch_screens(hwnd);
     }
 }
 
 #[cfg(target_os = "windows")]
-fn keep_from_display_changes(hwnd: windows::Win32::Foundation::HWND) {
+fn watch_screens(hwnd: windows::Win32::Foundation::HWND) {
     use windows::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         UI::{
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-            WindowsAndMessaging::{DefWindowProcW, WM_DISPLAYCHANGE, WM_NCDESTROY},
+            WindowsAndMessaging::{
+                DefWindowProcW, WINDOWPOS, WM_DISPLAYCHANGE, WM_NCDESTROY, WM_WINDOWPOSCHANGING,
+            },
         },
     };
     const ID: usize = 1;
@@ -196,6 +199,12 @@ fn keep_from_display_changes(hwnd: windows::Win32::Foundation::HWND) {
         unsafe {
             match message {
                 WM_DISPLAYCHANGE => return DefWindowProcW(hwnd, message, wparam, lparam),
+                WM_WINDOWPOSCHANGING => {
+                    // Windows passes the move it is about to make, to be changed here.
+                    if let Some(place) = (lparam.0 as *mut WINDOWPOS).as_mut() {
+                        show_on_a_screen(hwnd, place);
+                    }
+                }
                 WM_NCDESTROY => {
                     let _ = RemoveWindowSubclass(hwnd, Some(before_gpui), ID);
                 }
@@ -206,6 +215,55 @@ fn keep_from_display_changes(hwnd: windows::Win32::Foundation::HWND) {
     }
     // Runs on the thread that owns the window, as this call requires.
     let _ = unsafe { SetWindowSubclass(hwnd, Some(before_gpui), ID, 0) };
+}
+
+/// Moves a window that is about to appear onto the nearest screen, if the one it
+/// was on is gone.
+#[cfg(target_os = "windows")]
+fn show_on_a_screen(
+    hwnd: windows::Win32::Foundation::HWND,
+    place: &mut windows::Win32::UI::WindowsAndMessaging::WINDOWPOS,
+) {
+    use windows::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
+            MonitorFromRect,
+        },
+        UI::WindowsAndMessaging::{GetWindowRect, IsIconic, SWP_NOMOVE, SWP_SHOWWINDOW},
+    };
+    let mut at = RECT::default();
+    unsafe {
+        // Windows places a minimized window itself, and a move sets its own place.
+        if !place.flags.contains(SWP_SHOWWINDOW | SWP_NOMOVE)
+            || IsIconic(hwnd).as_bool()
+            || GetWindowRect(hwnd, &mut at).is_err()
+        {
+            return;
+        }
+        let title = RECT {
+            bottom: at.top + TITLE_BAR as i32,
+            ..at
+        };
+        if !MonitorFromRect(&title, MONITOR_DEFAULTTONULL).is_invalid() {
+            return;
+        }
+        let mut screen = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let nearest = MonitorFromRect(&at, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(nearest, &mut screen).as_bool() {
+            return;
+        }
+        let room = screen.rcWork;
+        place.x = at
+            .left
+            .min(room.right - (at.right - at.left))
+            .max(room.left);
+        place.y = at.top.min(room.bottom - (at.bottom - at.top)).max(room.top);
+        place.flags &= !SWP_NOMOVE;
+    }
 }
 
 /// Whether the window is on the screen. Only Windows can show it from outside.
@@ -557,15 +615,17 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_hidden_window_stays_hidden_when_the_screens_change() {
+    fn a_hidden_window_waits_through_a_change_of_screens() {
         use windows::{
             Win32::{
                 Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+                Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow},
                 UI::{
                     Shell::{DefSubclassProc, SetWindowSubclass},
                     WindowsAndMessaging::{
-                        CreateWindowExW, DestroyWindow, IsWindowVisible, SW_HIDE, SW_SHOWNORMAL,
-                        SendMessageW, ShowWindow, WINDOW_EX_STYLE, WM_DISPLAYCHANGE,
+                        CreateWindowExW, DestroyWindow, IsWindowVisible, SW_HIDE, SW_SHOW,
+                        SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+                        SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_DISPLAYCHANGE,
                         WS_OVERLAPPEDWINDOW,
                     },
                 },
@@ -587,11 +647,12 @@ mod tests {
             }
             unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
         }
+        let title = w!("Change of screens");
         unsafe {
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("STATIC"),
-                w!("Display change test"),
+                title,
                 WS_OVERLAPPEDWINDOW,
                 0,
                 0,
@@ -604,14 +665,23 @@ mod tests {
             )
             .unwrap();
             assert!(SetWindowSubclass(hwnd, Some(like_gpui), 2, 0).as_bool());
-            let change = || SendMessageW(hwnd, WM_DISPLAYCHANGE, None, None);
-            change();
-            assert!(IsWindowVisible(hwnd).as_bool(), "the stand-in shows it");
+            let shown = || IsWindowVisible(hwnd).as_bool();
+            SendMessageW(hwnd, WM_DISPLAYCHANGE, None, None);
+            assert!(shown(), "the stand-in shows the window as GPUI does");
 
             let _ = ShowWindow(hwnd, SW_HIDE);
-            super::keep_from_display_changes(hwnd);
-            change();
-            assert!(!IsWindowVisible(hwnd).as_bool());
+            super::watch_screens(hwnd);
+            SendMessageW(hwnd, WM_DISPLAYCHANGE, None, None);
+            assert!(!shown());
+
+            // The screen it was on is gone. Opening it must not leave it there.
+            let away = 30_000;
+            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            SetWindowPos(hwnd, None, away, away, 0, 0, flags).unwrap();
+            assert!(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_invalid());
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            assert!(shown());
+            assert!(!MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_invalid());
             DestroyWindow(hwnd).unwrap();
         }
     }

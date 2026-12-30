@@ -19,7 +19,7 @@ mod window;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use window::claim_single_instance;
 #[cfg(windows)]
-pub(crate) use window::ignore_display_changes;
+pub(crate) use window::follow_screens;
 pub(crate) use window::{WINDOW_TITLE, opening_place};
 
 use chrono::Utc;

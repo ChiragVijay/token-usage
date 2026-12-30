@@ -31,7 +31,7 @@ public static class U {
  public static int Stale(int pid,long mon,float w,float h){int n=0;var p=OpenProcess(0x438,false,pid);long a=0x10000;MBI m;var dead=BitConverter.GetBytes(mon+0x7770000L);
   while(VirtualQueryEx(p,(IntPtr)a,out m,(IntPtr)Marshal.SizeOf(typeof(MBI)))!=IntPtr.Zero){long z=m.size.ToInt64();
    if(m.state==0x1000&&m.type==0x20000&&m.prot==4&&z<(1L<<28)){var b=new byte[z];IntPtr r;ReadProcessMemory(p,m.b,b,(IntPtr)z,out r);long k=r.ToInt64();
-    for(long i=0;i+8<=k;i+=8)if(BitConverter.ToInt64(b,(int)i)==mon){bool ok=false;for(long j=Math.Max(0,i-80);j<i+80&&j+8<=k;j+=4)if(BitConverter.ToSingle(b,(int)j)==w&&BitConverter.ToSingle(b,(int)j+4)==h)ok=true;
+    for(long i=0;i+8<=k;i+=8)if(BitConverter.ToInt64(b,(int)i)==mon){bool ok=false;for(long j=Math.Max(0,i-80);j<i+80&&j+8<=k;j+=4)if((BitConverter.ToSingle(b,(int)j)==w&&BitConverter.ToSingle(b,(int)j+4)==h)||(BitConverter.ToSingle(b,(int)j)==1280f&&BitConverter.ToSingle(b,(int)j+4)==720f))ok=true;
      if(ok){IntPtr o;if(WriteProcessMemory(p,(IntPtr)(m.b.ToInt64()+i),dead,(IntPtr)8,out o))n++;}}}
    a=m.b.ToInt64()+z;if(a>=0x7fffffff0000L)break;}
   return n;}

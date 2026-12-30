@@ -28,5 +28,12 @@ jobs:
       - run: cargo build --locked --bin token-usage
       - shell: pwsh
         run: ./try/run.ps1 (Resolve-Path target/debug/token-usage.exe).Path fixed
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with: {components: clippy}
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
