@@ -163,6 +163,51 @@ pub fn show(window: &Window, cx: &App) {
     window.activate_window();
 }
 
+/// Leaves the window as it is when a screen is connected, removed or wakes up.
+///
+/// GPUI answers that by showing its window in its normal size, whether it was
+/// hidden, minimized or maximized. Windows moves windows between screens itself.
+#[cfg(target_os = "windows")]
+pub fn ignore_display_changes(window: &Window) {
+    if let Some(hwnd) = native_handle(window) {
+        keep_from_display_changes(hwnd);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn keep_from_display_changes(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{DefWindowProcW, WM_DISPLAYCHANGE, WM_NCDESTROY},
+        },
+    };
+    const ID: usize = 1;
+    /// Sees each message before GPUI does.
+    unsafe extern "system" fn before_gpui(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _: usize,
+        _: usize,
+    ) -> LRESULT {
+        unsafe {
+            match message {
+                WM_DISPLAYCHANGE => return DefWindowProcW(hwnd, message, wparam, lparam),
+                WM_NCDESTROY => {
+                    let _ = RemoveWindowSubclass(hwnd, Some(before_gpui), ID);
+                }
+                _ => {}
+            }
+            DefSubclassProc(hwnd, message, wparam, lparam)
+        }
+    }
+    // Runs on the thread that owns the window, as this call requires.
+    let _ = unsafe { SetWindowSubclass(hwnd, Some(before_gpui), ID, 0) };
+}
+
 /// Whether the window is on the screen. Only Windows can show it from outside.
 pub fn visible(window: &Window) -> bool {
     #[cfg(target_os = "windows")]
@@ -508,6 +553,67 @@ mod tests {
         );
         let fine = area(2000., 60., 800., 600.);
         assert_eq!(reachable(fine, screen), fine);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hidden_window_stays_hidden_when_the_screens_change() {
+        use windows::{
+            Win32::{
+                Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+                UI::{
+                    Shell::{DefSubclassProc, SetWindowSubclass},
+                    WindowsAndMessaging::{
+                        CreateWindowExW, DestroyWindow, IsWindowVisible, SW_HIDE, SW_SHOWNORMAL,
+                        SendMessageW, ShowWindow, WINDOW_EX_STYLE, WM_DISPLAYCHANGE,
+                        WS_OVERLAPPEDWINDOW,
+                    },
+                },
+            },
+            core::w,
+        };
+        /// What GPUI does when the screen its window was on has gone.
+        unsafe extern "system" fn like_gpui(
+            hwnd: HWND,
+            message: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+            _: usize,
+            _: usize,
+        ) -> LRESULT {
+            if message == WM_DISPLAYCHANGE {
+                let _ = unsafe { ShowWindow(hwnd, SW_SHOWNORMAL) };
+                return LRESULT(0);
+            }
+            unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+        }
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("Display change test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                400,
+                300,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(SetWindowSubclass(hwnd, Some(like_gpui), 2, 0).as_bool());
+            let change = || SendMessageW(hwnd, WM_DISPLAYCHANGE, None, None);
+            change();
+            assert!(IsWindowVisible(hwnd).as_bool(), "the stand-in shows it");
+
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            super::keep_from_display_changes(hwnd);
+            change();
+            assert!(!IsWindowVisible(hwnd).as_bool());
+            DestroyWindow(hwnd).unwrap();
+        }
     }
 
     #[test]

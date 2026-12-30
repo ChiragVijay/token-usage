@@ -42,6 +42,8 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
+                #[cfg(windows)]
+                ui::ignore_display_changes(window);
                 #[cfg(target_os = "linux")]
                 if in_tray {
                     window.minimize_window();

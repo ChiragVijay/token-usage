@@ -1,0 +1,32 @@
+name: Try display change
+on:
+  push:
+    branches: [try-display-change]
+permissions:
+  contents: read
+jobs:
+  old:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy: {fail-fast: false, matrix: {tag: [v0.4.0, v0.4.1]}}
+    env: {GH_TOKEN: "${{ github.token }}"}
+    steps:
+      - uses: actions/checkout@v7
+      - shell: pwsh
+        run: |
+          gh release download ${{ matrix.tag }} -p '*.exe' -D dl
+          ./try/run.ps1 (Get-ChildItem dl/*.exe).FullName ${{ matrix.tag }}
+  fixed:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with: {components: clippy}
+      - uses: actions/cache@v5
+        with: {path: "target\n~/.cargo/registry", key: "try-${{ github.sha }}", restore-keys: try-}
+      - run: cargo build --locked --bin token-usage
+      - shell: pwsh
+        run: ./try/run.ps1 (Resolve-Path target/debug/token-usage.exe).Path fixed
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
