@@ -62,11 +62,16 @@ The **Release** workflow is the only one. Pushes and pull requests start no chec
 1. Open **Actions → Release → Run workflow** and select `main`.
 2. Choose a `patch`, `minor`, or `major` version bump. Choose `finish` only when an earlier run committed the version and did not publish it; it builds and publishes the current version.
 3. Run the workflow. These jobs run side by side from the commit you started it on, with the new version set in each build:
-   - The tests run on Linux, macOS and Windows. Linux also checks formatting and the license notices, and runs Clippy.
+   - The tests run on Linux and Windows. Linux also checks formatting and the license notices, and runs Clippy.
    - The Windows job builds `token-usage-X.Y.Z.exe`.
-   - The Apple Silicon Mac job tests the update helper, builds the app, checks that it is ARM64, and builds `token-usage-X.Y.Z.dmg`. It then verifies and mounts the disk image. The app is ad-hoc signed; the DMG container is unsigned.
-4. When every job has passed, the publish job commits the version to `Cargo.toml` and `Cargo.lock` on the selected branch, together with anything pushed in the meantime. It uploads both files to a draft release, plus identical `token-usage.exe` and `token-usage.dmg` copies for updaters that require fixed filenames. It adds the macOS first-launch instructions to the release notes and publishes the release, which creates the `vX.Y.Z` tag, so desktop update checks can discover it.
+   - The Apple Silicon Mac job runs the tests on macOS, tests the update helper, builds the app, checks that it is ARM64, and builds `token-usage-X.Y.Z.dmg`. It then verifies and mounts the disk image. The app is ad-hoc signed; the DMG container is unsigned.
+4. When the Linux and Windows tests and the Windows build have passed, the publish job goes ahead without waiting for the Mac job. It commits the version to `Cargo.toml` and `Cargo.lock` on the selected branch, together with anything pushed in the meantime. It uploads the EXE to a draft release, plus an identical `token-usage.exe` for updaters that require a fixed filename. Then it publishes the release, which creates the `vX.Y.Z` tag, so desktop update checks can discover it. The release notes say that the macOS build is pending.
+5. When the Mac job has passed too, the last job adds the DMG and an identical `token-usage.dmg` to that release, and puts the macOS first-launch instructions in its notes.
 
-If a test or a build fails, nothing is committed or published. Fix it and start the workflow again. If only the publish job fails, use **Re-run failed jobs** within a day, while the built files are kept. After that, choose `finish`, whether or not the draft is there.
+What to do when something fails depends on the part:
+
+- **A Linux or Windows test, or the Windows build:** nothing is committed or published. Fix it and start the workflow again.
+- **The Windows publish job:** use **Re-run failed jobs** within a day, while the EXE is kept. After that, choose `finish` if the version was committed, whether or not the draft is there. If it was not, start the workflow again with the same bump.
+- **The Mac job, or adding its files:** the Windows release may already be out. Use **Re-run failed jobs**; the built DMG is kept for 7 days. `finish` does not work here, because it refuses a version that is already released. A re-run uses the same commit, so if the code needs a fix, publish a new version.
 
 The workflow needs permission to push the version commit and write releases; branch rules must allow that push.
