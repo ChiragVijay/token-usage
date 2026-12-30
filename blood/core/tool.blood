@@ -1,0 +1,181 @@
+/// Runs a provider's own command-line tool. Its login stays with that tool: this app asks it for
+/// the limits and never reads the login or calls the service.
+namespace usage
+
+/// Why limits could not be read, ready to show.
+@derive(Eq, Show)
+pub struct Refusal {
+    pub why: str
+    /// The tool itself says that nobody is signed in, so older limits are cleared.
+    pub signed_out: bool = false
+}
+/// What a check of an account found.
+@derive(Eq, Show)
+pub struct Live {
+    pub limits: Vec<Limit> = []
+    pub plan: Option<str> = .None
+    pub records: Vec<Record> = []
+    /// Why the account's usage history could not be read. Its limits still count.
+    pub history_error: Option<str> = .None
+    /// When the limits were read, if that was not just now.
+    pub checked_at: Option<i64> = .None
+}
+
+const OUTPUT_BYTES: u64 = 2_097_152
+
+priv fn is_absolute(p: str) -> bool {
+    let b: [u8] = p
+    if windows() { b.len() > 2 && (b[1] == ':' && (b[2] == '\\' || b[2] == '/') || b[0] == '\\' && b[1] == '\\') } else { p.starts_with("/") }
+}
+/// Folders a desktop app is not told about: one started from a menu does not get the PATH of a
+/// terminal.
+priv fn tool_folders() -> Vec<str> needs { std.sys.Fs, Variables, Native } {
+    let home = home_dir()
+    let all = search_path()
+    for f in [".local/bin", ".claude/local", ".bun/bin", ".volta/bin", ".npm-global/bin"] { all.push(under(home, f)) }
+    if windows() {
+        all.push(under(config_dir(), "npm"))
+        all.push(under(local_data_dir(), "Kiro-Cli"))
+    } else {
+        all.push("/opt/homebrew/bin")
+        all.push("/usr/local/bin")
+        let versions = under(home, ".nvm/versions/node")
+        let found = listed(versions)
+        for i in 0..found.len() { all.push(under(under(versions, found[found.len() - 1 - i].name), "bin")) }
+    }
+    // Never run a program out of whatever folder the app was started in.
+    let out: Vec<str> = []
+    for f in all { if is_absolute(f) && !out.contains(f) { out.push(f.clone()) } }
+    out
+}
+pub fn find_tool(name: str) -> Option<str> needs { std.sys.Fs, Variables, Native } {
+    let endings: Vec<str> = if windows() { [".exe", ".cmd"] } else { [""] }
+    for folder in tool_folders() {
+        for ending in endings { let path = under(folder, "$name$ending"); if is_file(path) { return .Some(path) } }
+    }
+    .None
+}
+
+pub struct Ask {
+    pub program: str
+    pub args: Vec<str> = []
+    pub seconds: u64
+    /// Variables to set, as NAME=VALUE.
+    pub set: Vec<str> = []
+    pub without: Vec<str> = []
+    /// Sent to the tool, which is then kept listening until a line answers.
+    pub input: str = ""
+    /// Reads what the tool writes to its error output too.
+    pub errors: bool = false
+}
+pub struct Said {
+    pub text: str
+    /// False when the tool failed, or had to be stopped.
+    pub success: bool
+}
+priv fn environment(a: Ask) -> Vec<str> needs { std.sys.Fs, Variables, Native } {
+    let all: Vec<str> = []
+    // Tools installed by npm start with `node`, which sits beside them.
+    let folders: Vec<str> = []
+    if (try std.path.parent(a.program)).ok() is .Some(own) { folders.push(own) }
+    folders.append_move(tool_folders())
+    all.push("PATH=${std.text.join(folders, if windows() { ";" } else { ":" })}")
+    for s in a.set { all.push(s.clone()) }
+    for v in Variables.all() {
+        let .Some(end) = (try v.find("=")).ok() else { continue }
+        let key = v[0..end].clone()
+        let taken = false
+        for s in all { if s.len() > end && s.byte(end) == '=' && std.text.eq_ignore_ascii_case(s[0..end], key) { taken = true } }
+        for w in a.without { if w == key { taken = true } }
+        if !taken { all.push(v.clone()) }
+    }
+    all
+}
+priv fn command_of(a: Ask) -> std.sys.Command needs { Variables } {
+    // npm's tools are scripts on Windows, which only its shell can start. Every argument is one
+    // of the app's own words.
+    if a.program.ends_with(".cmd") {
+        let line = "\"${a.program}\""
+        for arg in a.args { line.push(" \"$arg\"") }
+        return std.sys.Command.win_shell(variable("ComSpec") ?? "C:\\Windows\\System32\\cmd.exe", line)
+    }
+    let c = std.sys.command(a.program)
+    c.args = a.args.clone()
+    c
+}
+
+/// Runs until the tool ends, a line answers, or the time is up. What it says is never logged,
+/// because it can name the account.
+pub fn ask(a: Ask, answers: str -> bool) -> Said needs { std.sys.Fs, Variables, std.sys.Clock, std.sys.Process, Native } fails { Refusal } {
+    let c = command_of(a)
+    c.env = .Some(environment(a))
+    // An empty place to work in, so no project's settings are picked up.
+    let folder = own_file("tools")
+    if exists(folder) || (try std.sys.Fs.make_dir_all(folder)).is_ok() { c.cwd = folder }
+    let options = std.sys.SpawnOptions {
+        stdin: if a.input.is_empty() { .Null } else { .Pipe }, stdout: .Capture, stderr: if a.errors { .MergeStdout } else { .Null }
+        own_group: true, reset_sigpipe: true
+    }
+    let child = std.sys.spawn_io(c, options) catch { std.sys.IoError { .. } => fail Refusal { why: "The command-line tool could not be started" } }
+    // A tool that ends early says why in its output.
+    if !a.input.is_empty() { child.write_all(a.input) catch { std.sys.IoError { .. } => {} } }
+    let deadline = std.sys.Clock.now() + a.seconds * 1_000_000_000
+    let out = std.bytes.Bytes.new()
+    let (seen, done): (u64, bool) = (0, false)
+    while !done && out.len() < OUTPUT_BYTES {
+        let now = std.sys.Clock.now()
+        if now >= deadline { break }
+        let got = child.read_stdout_within(mut out, deadline - now) catch { std.sys.IoError { .. } => 0 }
+        if got == 0 { break }
+        while !done {
+            let end = std.bytes.find_byte(out.view_of(), seen, out.len(), '\n')
+            if end == out.len() { break }
+            done = answers(std.text.from_utf8_lossy(out.view_of()[seen..end]))
+            seen = end + 1
+        }
+    }
+    child.close_stdin()
+    // One that has answered gets a moment to put its files away.
+    if done { deadline = std.sys.Clock.now() + 5_000_000_000 }
+    let now = std.sys.Clock.now()
+    let ended = child.wait_within(if deadline > now { deadline - now } else { 0 }) catch { std.sys.IoError { .. } => .None }
+    let success = done
+    if ended is .Some(exit) {
+        success = done || exit is .Code(0)
+        let _ = try child.close_exit()
+    } else { child.abort() }
+    Said { text: std.text.from_utf8_lossy(out), success }
+}
+pub fn run(a: Ask) -> Said needs { std.sys.Fs, Variables, std.sys.Clock, std.sys.Process, Native } fails { Refusal } { ask(a, { _ => false })? }
+
+/// Whether a tool has been used with this folder. Others are not asked about, so none is set up
+/// by asking.
+pub fn is_used(home: str) -> bool needs { std.sys.Fs } {
+    for name in [".claude.json", ".credentials.json", "settings.json", "auth.json", "config.toml"] { if is_file(under(home, name)) { return true } }
+    false
+}
+
+@derive(Copy, Eq, Ord, Show) pub struct Version { pub major: u64, pub minor: u64, pub patch: u64 }
+/// X.Y.Z and nothing else.
+pub fn parse_version(word: str) -> Option<Version> {
+    let parts = word.split(".")
+    if parts.len() != 3 { return .None }
+    let n: [u64; 3] = [0; 3]
+    for i in 0..3 { if (try std.num.parse_u64(parts[i])).ok() is .Some(x) { n[i] = x } else { return .None } }
+    .Some(Version { major: n[0], minor: n[1], patch: n[2] })
+}
+/// The first X.Y.Z in what a tool says about its version.
+pub fn version_in(text: str) -> Option<Version> {
+    for word in words(text) {
+        let w = word.clone()
+        while w.starts_with("v") { w = w[1..].clone() }
+        if parse_version(w) is .Some(v) { return .Some(v) }
+    }
+    .None
+}
+/// The words of a text, whatever space is between them.
+pub fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in text.replace("\t", " ").replace("\n", " ").replace("\r", " ").split(" ") { if !w.is_empty() { out.push(w.clone()) } }
+    out
+}

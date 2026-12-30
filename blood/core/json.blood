@@ -1,0 +1,91 @@
+/// Reading JSON that other programs wrote.
+namespace usage
+
+// ---- a tool's answer, kept as a tree
+
+pub fn parse(bytes: [u8]) -> Option<std.json.Value> { (try std.json.decode_bytes<std.json.Value>(bytes)).ok() }
+
+/// A place in a document. A missing key reads as null at any depth, so a path into it needs no
+/// check at each step.
+pub struct Json { priv at: Option<view std.json.Value> }
+pub fn Json.of(v: std.json.Value) -> Json from { v } { Json { at: .Some(v) } }
+pub fn Json.get(j: Json, key: str) -> Json from { j } {
+    if j.at is .Some(v) { Json { at: v.get_view(key) } } else { Json { at: .None } }
+}
+pub fn Json.item(j: Json, i: u64) -> Json from { j } {
+    if j.at is .Some(v) { Json { at: v.at_view(i) } } else { Json { at: .None } }
+}
+pub fn Json.count(j: Json) -> u64 { if j.at is .Some(v) && v is .List(all) { all.len() } else { 0 } }
+pub fn Json.is_object(j: Json) -> bool { if j.at is .Some(v) { v.is_object() } else { false } }
+pub fn Json.is_list(j: Json) -> bool { if j.at is .Some(v) { v.is_array() } else { false } }
+pub fn Json.is_null(j: Json) -> bool { if j.at is .Some(v) { v.is_null() } else { true } }
+/// False also for a key that is there and null.
+pub fn Json.is_missing(j: Json) -> bool { j.at is .None }
+pub fn Json.text(j: Json) -> Option<str> { if j.at is .Some(v) { v.as_str() } else { .None } }
+pub fn Json.is(j: Json, want: str) -> bool { if j.at is .Some(v) && v.as_str_view() is .Some(s) { s == want } else { false } }
+pub fn Json.float(j: Json) -> Option<f64> { if j.at is .Some(v) { v.as_f64() } else { .None } }
+pub fn Json.int(j: Json) -> Option<i64> { if j.at is .Some(v) { v.as_i64() } else { .None } }
+pub fn Json.flag(j: Json) -> Option<bool> { if j.at is .Some(v) { v.as_bool() } else { .None } }
+pub fn Json.is_true(j: Json) -> bool { j.flag() == .Some(true) }
+pub fn Json.is_false(j: Json) -> bool { j.flag() == .Some(false) }
+/// The text without spaces around it, unless nothing is left.
+pub fn Json.token(j: Json) -> Option<str> {
+    let s = (j.text() ?? "").trim()
+    if s.is_empty() { .None } else { .Some(s) }
+}
+/// A count, which some tools write as text or with a decimal point.
+pub fn Json.uint(j: Json) -> u64 {
+    let .Some(v) = j.at else { return 0 }
+    if v.as_u64() is .Some(n) { return n }
+    if v.as_f64() is .Some(n) { return whole(n) }
+    if v.as_str_view() is .Some(s) { count_text(s) } else { 0 }
+}
+pub fn Json.copied(j: Json) -> std.json.Value { if j.at is .Some(v) { v.to_owned() } else { .Null } }
+/// The value as it was written, quotes and all.
+pub fn Json.written(j: Json) -> str { if j.at is .Some(v) { v.encode() } else { "null" } }
+priv fn whole(n: f64) -> u64 { if n >= 0.0 && n <= 18446744073709551615.0 { n.to_u64() } else { 0 } }
+priv fn count_text(s: str) -> u64 { std.num.parse_u64(s.replace(",", "")) ?? 0 }
+
+// ---- a line of a history. Those are many and long, so they are read from a flat form that
+// reuses its memory.
+
+pub fn node_text(n: std.json.DocNode, key: str) -> str { if n.get(key) is .Some(v) { v.as_str() ?? "" } else { "" } }
+pub fn node_is(n: std.json.DocNode, key: str, want: str) -> bool {
+    if n.get(key) is .Some(v) && v.as_str_bytes() is .Some(b) { b.eq(want) } else { false }
+}
+pub fn node_uint(n: std.json.DocNode, key: str) -> u64 {
+    let .Some(v) = n.get(key) else { return 0 }
+    if v.as_u64() is .Some(n) { return n }
+    if v.as_f64() is .Some(n) { return whole(n) }
+    if v.as_str() is .Some(s) { count_text(s) } else { 0 }
+}
+
+/// A moment as the tools write it: a time, a day, or seconds or milliseconds since 1970.
+pub fn date(value: str) -> Option<i64> {
+    if rfc3339(value) is .Some(at) { return .Some(at) }
+    let v: [u8] = value
+    if v.len() > 18 && v[10] == ' ' && rfc3339(value.replace(" ", "T")) is .Some(at) { return .Some(at) }
+    // "Never" is often a year that does not fit.
+    if v.len() > 18 && v[4] == '-' && std.text.cmp(value, "2262") == .Greater && rfc3339("2000${std.text.from_utf8_lossy(v[4..])}") is .Some(_) { return .Some(9_214_646_400 * SECOND) }
+    if (try std.time.parse_date(value)).ok() is .Some(d) { return .Some(std.time.days_from_civil(d) * DAY) }
+    let .Some(n) = (try std.num.parse_i64(value)).ok() else { return .None }
+    millis(if n < 10_000_000_000 { n.saturating_mul(1000) } else { n })
+}
+priv fn rfc3339(value: str) -> Option<i64> { try { .Some(std.time.parse_rfc3339(value)?.ns) } catch { std.Malformed { .. } => .None } }
+pub fn millis(ms: i64) -> Option<i64> { if ms < 9_223_372_036_000 && ms > -9_223_372_036_000 { .Some(ms * 1_000_000) } else { .None } }
+
+/// One reading of a limit.
+pub fn window(label: str, used: Option<f64>, reset: Json, minutes: Option<u64>) -> Option<Limit> {
+    let .Some(used) = used else { return .None }
+    if used.is_nan() || used.is_infinite() { return .None }
+    .Some(Limit { label: label.clone(), used_percent: std.num.clamp(used, 0.0, 100.0), resets_at: reset_time(reset), minutes })
+}
+priv fn reset_time(reset: Json) -> Option<i64> {
+    if reset.text() is .Some(s) {
+        return if date(s) is .Some(at) && at >= SECOND { .Some(at) } else { .None }
+    }
+    let at: i64 = 0
+    if reset.int() is .Some(n) { at = n } else if reset.float() is .Some(f) && f >= 0.0 && f < 9223372036854775807.0 { at = f.to_i64() }
+    // Services send 0 for "no reset", not for 1970.
+    if at <= 0 { .None } else if at > 10_000_000_000 { millis(at) } else { .Some(at * SECOND) }
+}

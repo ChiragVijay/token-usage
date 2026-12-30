@@ -1,0 +1,441 @@
+/// The program: starts the threads, runs the window loop, and carries out what a press asked for.
+namespace token_usage.app
+
+/// Checks wait this long after a start with the computer. The network may not be up yet.
+const STARTUP_WAIT: u64 = 30
+const SECOND: u64 = 1_000_000_000
+const FIRST_SIZE: ui.app.Size = ui.app.Size { w: 1280.0, h: 860.0 }
+/// Room for the title bar above the window's content.
+const TITLE_BAR: f32 = 32.0
+
+/// The lines to the threads.
+priv struct Lines {
+    refresh: std.sync.Channel<usage.Config>
+    sums: std.sync.Channel<Sum>
+    errands: std.sync.Channel<Errand>
+    trips: std.sync.Channel<Trip>
+}
+/// What the loop itself keeps.
+priv struct Clocks {
+    started: u64
+    start_at: u64
+    last_minute: u64
+    refreshed: usage.NextLook
+    update: usage.NextLook
+    place: Option<usage.Place> = .None
+    moved: bool = false
+    /// The window has been seen off the screen since it was last on it.
+    hidden: bool = false
+    /// The icon in the tray: with the alert dot, and for a light taskbar.
+    alert: bool = false
+    light: bool = false
+    tray_tried: bool = false
+    tip: str = "Token Usage"
+    /// The tray icon in physical pixels.
+    icon: [i32; 4] = [0; 4]
+    dark: Option<bool> = .None
+    choosing: Option<usage.Provider> = .None
+    quit: bool = false
+}
+const PICK_FOLDER: i32 = 1
+const PICK_CSV: i32 = 2
+const PICK_EXPORT: i32 = 3
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let in_tray = std.os.args().contains(usage.TRAY_ARGUMENT)
+        let env = usage.variables()
+        provide { usage.Variables.Held(move env), std.tasks.PoolTasks, usage.Native, Files, ui.WindowHost } {
+            // A downloaded copy installs itself, starts the installed one, and ends.
+            if usage.install_and_hand_over(in_tray) { return 0 }
+            if usage.Native.only_copy(if in_tray { 1 } else { 0 }, usage.data_dir()) == 0 { return 0 }
+            run(in_tray)
+        }
+        0
+    }
+}
+
+priv fn write_fonts() -> str needs { std.sys.Fs, usage.Variables, usage.Native, Files } {
+    let folder = usage.own_file("fonts")
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    for i in 0..FONTS.len() {
+        let path = std.path.join(folder, FONTS[i])
+        let size = if (try std.sys.Fs.stat(path)).ok() is .Some(s) { s.len } else { 0 }
+        if size != Files.len(i.to_u32()) { let _ = try std.sys.Fs.write_atomic(path, file(i.to_u32())) }
+    }
+    folder
+}
+const FONTS: [str; 6] = ["Figtree-Regular.ttf", "Figtree-Medium.ttf", "Figtree-SemiBold.ttf", "Figures-Regular.ttf", "Figures-Medium.ttf", "Figures-SemiBold.ttf"]
+
+/// Where the window opens: where it was last left while that is still on a screen, otherwise in
+/// the middle of the main one.
+priv fn opening_place() -> (ui.app.Size, Option<ui.app.Point>) needs { std.sys.Fs, usage.Variables, usage.Native } {
+    let saved = usage.load_place()
+    let screen = screen_at(if saved is .Some(p) { p.x.to_i32() + 100 } else { 0 }, if saved is .Some(p) { p.y.to_i32() + 30 } else { 0 })
+    if saved is .Some(p) && usage.Native.on_screen(p.x.to_i32() + 40, p.y.to_i32() + 10, 120, 40) == 1 {
+        let size = ui.app.Size { w: p.width.to_f32(), h: p.height.to_f32() }
+        let y = p.y.to_f32()
+        if screen is .Some(s) { size = ui.app.Size { w: std.num.min(size.w, s.w), h: std.num.min(size.h, s.h - TITLE_BAR) }; y = std.num.max(y, s.y) }
+        return (size, .Some(ui.app.Point { x: p.x.to_f32(), y }))
+    }
+    let .Some(s) = screen else { return (FIRST_SIZE, .None) }
+    let size = ui.app.Size { w: std.num.min(FIRST_SIZE.w, s.w), h: std.num.min(FIRST_SIZE.h, s.h - TITLE_BAR) }
+    (size, .Some(ui.app.Point { x: s.x + (s.w - size.w) / 2.0, y: s.y + (s.h - TITLE_BAR - size.h) / 2.0 }))
+}
+priv fn screen_at(x: i32, y: i32) -> Option<ui.Rect> needs { usage.Native } {
+    let r: [i32; 4] = [0; 4]
+    if usage.Native.screen(x, y, mut r) == 0 { return .None }
+    .Some(ui.Rect { x: r[0].to_f32(), y: r[1].to_f32(), w: r[2].to_f32(), h: r[3].to_f32() })
+}
+
+priv fn run(in_tray: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks, usage.Variables, usage.Native, Files, ui.WindowHost } {
+    let fonts = write_fonts()
+    let (config, problem): (usage.Config, str) = match try usage.load_config() { .Ok(c) => (c, ""), .Err(e) => (usage.Config {}, e.why.clone()) }
+    let (size, origin) = opening_place()
+
+    let news = std.sync.Channel.unbounded<News>()
+    let partial = std.sync.Channel.unbounded<usage.Snapshot>()
+    let lines = Lines { refresh: std.sync.Channel.unbounded<usage.Config>(), sums: std.sync.Channel.unbounded<Sum>(), errands: std.sync.Channel.unbounded<Errand>(), trips: std.sync.Channel.unbounded<Trip>() }
+    let history = Mutex.new(usage.Snapshot.new())
+    let prices = Mutex.new(usage.Prices {})
+    let now = std.sys.Clock.now()
+    let start_at = if in_tray { now + STARTUP_WAIT * SECOND } else { now }
+    let s = State {
+        config, live: usage.Snapshot.new(), now: std.time.wall_ns(), overview: Slot { value: usage.Analysis {} }, month: Slot { value: usage.Analysis {} }
+        today: Slot { value: usage.Analysis {} }, insights: Slot { value: usage.Insights {} }, visible: !in_tray, waiting: in_tray, told: usage.load_told()
+    }
+    if !problem.is_empty() { s.say(problem) }
+    let k = Clocks { started: now, start_at, last_minute: now, refreshed: usage.NextLook.after(s.config.refresh_seconds), update: usage.NextLook.after(if in_tray { STARTUP_WAIT } else { 0 }) }
+    let online = s.config.online
+
+    scope {
+        let errands = fork { errand_thread(lines.errands, news) }
+        let rest = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        rest.push_linear(fork { refresh_thread(lines.refresh, history, partial, news) })
+        rest.push_linear(fork { partial_thread(partial, history, news) })
+        rest.push_linear(fork { sum_thread(lines.sums, history, prices, news) })
+        rest.push_linear(fork { trip_thread(lines.trips, news) })
+        rest.push_linear(fork { price_thread(online, prices, news) })
+        window_loop(mut s, mut k, lines, news, fonts, size, origin)
+        // What was chosen is on disk before the program ends. The rest can stop where it is.
+        lines.errands.close()
+        errands.join_ok()
+        usage.Native.leave()
+        Vec.drain_with(move rest) { move t => t.join_ok() }
+    }
+    std.sync.Channel.release(move news)
+    std.sync.Channel.release(move partial)
+    let Lines { refresh, sums, errands, trips } = move lines
+    std.sync.Channel.release(move refresh)
+    std.sync.Channel.release(move sums)
+    std.sync.Channel.release(move errands)
+    std.sync.Channel.release(move trips)
+    let _ = Mutex.into_inner(move history)
+    let _ = Mutex.into_inner(move prices)
+}
+
+priv fn window_loop(mut s: State, mut k: Clocks, lines: Lines, news: std.sync.Channel<News>, fonts: str, size: ui.app.Size, origin: Option<ui.app.Point>)
+    needs { std.sys.Fs, std.sys.Clock, usage.Variables, usage.Native, Files, ui.WindowHost } {
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    r.set_idle_wait_ms(1000)
+    for i in 0..FONTS.len() { r.font(REGULAR + i.to_u8(), std.path.join(fonts, FONTS[i])) }
+    r.font(MONO, if usage.windows() { "Cascadia Mono" } else { "monospace" })
+    let text: Vec<u8> = Vec.filled<u8>(8192, 0)
+    let hooked = false
+    while !k.quit && r.next(mut s,
+        { (s: State, mut sh: ui.app.Shell<Win, Msg>) -> () => windows_of(s, mut sh, size, origin) },
+        { (w: Win, s: State, mut v: ui.View<Msg>) -> () => if w == .Main { main_window(s, mut v) } else { quick_view(s, mut v) } },
+        { (mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) -> () => s.perform(move m, mut c) }) {
+        if !hooked { hooked = true; let _ = Files.wake_window(r.window_handle(.Main)) }
+        housekeep(mut s, mut k, lines)
+        hear(mut s, mut k, lines, mut text)
+        read_news(mut s, mut k, lines, news)
+        carry_out(mut s, mut k, lines)
+        ask(mut s, r.window(.Main), lines)
+        if renew_icons(mut s, mut r) || s.dirty { s.dirty = false; r.invalidate_all(); r.wake_now() }
+        if k.dark != .Some(s.config.dark) && s.visible {
+            let t = s.theme()
+            if usage.Native.title_bar(t.bg, t.ink, if s.config.dark { 1 } else { 0 }) == 1 || !usage.windows() { k.dark = .Some(s.config.dark) }
+        }
+    }
+    if k.moved && k.place is .Some(p) { let _ = lines.errands.send(.Place(p)) }
+}
+priv fn windows_of(s: State, mut sh: ui.app.Shell<Win, Msg>, size: ui.app.Size, origin: Option<ui.app.Point>) {
+    let look: ui.tokens.Theme = if s.config.dark { .Dark } else { .Light }
+    sh.window_with(.Main, "Token Usage", ui.app.WindowSpec {
+        kind: .Standard { initial_size: size, initial_origin: origin, min: .Some(ui.app.Size { w: 420.0, h: 560.0 }), visible: s.visible, close: .Hide }, theme: look, motion: .Instant
+    })
+    sh.on_close(.Close)
+    sh.on_change { w => .Focus(.Main, w.focused) }
+    if s.quick {
+        sh.window_with(.Quick, "Quick view", ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size { w: QUICK_W, h: QUICK_H }, origin: .Some(s.quick_at), focus: .Activating }, theme: look, motion: .Instant })
+        sh.on_change { w => .Focus(.Quick, w.focused) }
+    }
+}
+priv fn renew_icons(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs { ui.WindowHost, Files } {
+    let drawn = false
+    let dark = s.config.dark
+    if r.window(.Main) is .Some(w) { let _ = r.with_window(.Main) { mut win => if s.icons.renew(mut win, w.scale, dark) { drawn = true } } }
+    if r.window(.Quick) is .Some(w) { let _ = r.with_window(.Quick) { mut win => if s.quick_icons.renew(mut win, w.scale, dark) { drawn = true } } }
+    else { s.quick_icons = Icons {} }
+    drawn
+}
+
+/// Asks for every value the page shows that is out of date.
+priv fn ask(mut s: State, window: Option<ui.WindowInfo>, lines: Lines) {
+    if s.loading { return () }
+    let config = s.listed_config()
+    let now = s.now
+    let month = s.scope(.Month)
+    if s.month.ask(month) { let _ = lines.sums.send(.Analysis { kind: .Month, scope: month, config: config.clone(), now }) }
+    let today = s.scope(.Today)
+    if s.today.ask(today) { let _ = lines.sums.send(.Analysis { kind: .Today, scope: today, config: config.clone(), now }) }
+    let scope = s.scope(s.period)
+    if s.overview.ask(scope) { let _ = lines.sums.send(.Analysis { kind: .Overview, scope, config: config.clone(), now }) }
+    if s.page == .Usage && s.mode != .Limits && s.insights.ask(scope) { let _ = lines.sums.send(.Insights { scope, config: config.clone(), now }) }
+    if s.page == .Activity && window is .Some(w) {
+        let count = page_size(s, w.w, w.h)
+        let filter = Filter { scope, only: s.only, query: std.text.trim(s.activity.query), costs: s.activity.costs, sort: s.activity.sort, privacy: s.config.privacy }
+        let wish = Wish { filter, start: s.activity.page * count, count }
+        if s.activity.wanted != .Some(wish.clone()) && !(s.activity.wanted is .None && s.activity.key == .Some(wish.clone())) {
+            s.activity.wanted = .Some(wish.clone())
+            let _ = lines.sums.send(.Find { wish, now })
+        }
+    }
+    if s.page == .Settings && !s.choosing && s.choices is .None {
+        let key = (s.config_revision, s.version)
+        if s.rows_key != .Some(key) { s.rows_key = .Some(key); let _ = lines.errands.send(.Rows { key, config: s.config.clone(), live: s.live.clone() }) }
+    }
+}
+
+priv fn refresh(mut s: State, mut k: Clocks, lines: Lines) needs { std.sys.Clock } {
+    if s.refreshing || s.loading { s.pending = true; return () }
+    s.refreshing = true
+    s.pending = false
+    s.dirty = true
+    k.refreshed = usage.NextLook.after(s.config.refresh_seconds)
+    let _ = lines.refresh.send(s.config.clone())
+}
+/// The clocks: the tray, the daily look for a version, the minute, the next refresh and the note.
+priv fn housekeep(mut s: State, mut k: Clocks, lines: Lines) needs { std.sys.Clock, usage.Native, Files, usage.Variables } {
+    let now = std.sys.Clock.now()
+    if !k.tray_tried {
+        k.tray_tried = true
+        k.light = usage.Native.light_taskbar() == 1
+        let up = usage.Native.tray_open(file(tray_file(false, k.light)), tray_size()) == 1
+        s.tray = .Some(up)
+        s.dirty = true
+        if up { show_tray(mut s, mut k) } else {
+            // Without the icon there would be no way to the window.
+            s.visible = true
+            s.waiting = false
+            s.say("System tray could not be initialized. Close the window to quit.")
+        }
+    }
+    if k.update.is_due() { check_update(mut s, mut k, lines, false) }
+    remember_place(mut s, mut k, lines)
+    if now - k.last_minute >= 60 * SECOND {
+        k.last_minute = now
+        s.outdate()
+        show_tray(mut s, mut k)
+        let _ = check_alerts(mut s, lines)
+    }
+    if !s.refreshing && !s.loading && ((s.pending && now >= k.start_at) || (now >= k.start_at && k.refreshed.is_due())) { refresh(mut s, mut k, lines) }
+    if !s.toast.is_empty() && now > s.toast_until { s.toast = ""; s.dirty = true }
+}
+/// Saves where the window sits once it has stopped moving. Opening the app again on Windows shows
+/// the window from outside this process, which is noticed here too.
+priv fn remember_place(mut s: State, mut k: Clocks, lines: Lines) needs { usage.Native } {
+    let r: [i32; 4] = [0; 4]
+    if usage.Native.place(mut r) == 0 { k.hidden = true; return () }
+    // A window that was just closed is still on the screen for a moment.
+    if !s.visible && !k.hidden { return () }
+    if !s.visible { s.visible = true; s.waiting = false; s.dirty = true }
+    k.hidden = false
+    if r[0] < -20000 || r[1] < -20000 || r[2] < 420 { return () }
+    let place = usage.Place { x: r[0].to_f64(), y: r[1].to_f64(), width: r[2].to_f64(), height: r[3].to_f64() }
+    if k.place != .Some(place) { k.moved = k.place is .Some(_); k.place = .Some(place) }
+    else if k.moved { k.moved = false; let _ = lines.errands.send(.Place(place)) }
+}
+priv fn tray_size() -> u32 needs { usage.Variables } { if usage.windows() { 32 } else { 64 } }
+priv fn tray_file(alert: bool, light: bool) -> u32 { TRAY_ICONS + (if alert { 1 } else { 0 }) + (if light { 2 } else { 0 }) }
+/// The icon gains a dot when an allowance will run out before it resets, and the hover text names
+/// the first one. No limit or amount is ever in the taskbar itself.
+priv fn show_tray(mut s: State, mut k: Clocks) needs { std.sys.Clock, usage.Native, Files, usage.Variables } {
+    if s.tray != .Some(true) { return () }
+    let first: Option<i64> = .None
+    let subject = ""
+    for row in s.limit_rows() {
+        if row.out_at() is .Some(at) && (if first is .Some(f) { at < f } else { true }) { first = .Some(at); subject = row.subject() }
+    }
+    let tip = if first is .Some(at) && !s.config.privacy { "Token Usage\n$subject runs out ${usage.about(at, s.now)}" } else { "Token Usage" }
+    let (alert, light) = (first is .Some(_), usage.Native.light_taskbar() == 1)
+    if alert == k.alert && light == k.light && tip == k.tip { return () }
+    k.alert = alert
+    k.light = light
+    k.tip = tip.clone()
+    let _ = usage.Native.tray_show(file(tray_file(alert, light)), tray_size(), tip)
+}
+/// Sends a notification for whatever is new since the last look. True when there was something.
+priv fn check_alerts(mut s: State, lines: Lines) -> bool needs { std.sys.Clock } {
+    if !s.config.alerts || s.loading { return false }
+    let listed: Vec<usage.Status> = []
+    for p in s.live.providers { if s.config.lists(p) { listed.push(p.clone()) } }
+    let alerts = s.told.check(listed, s.now)
+    if alerts.is_empty() { return false }
+    let _ = lines.errands.send(.Told(s.told.clone()))
+    s.alert_error = ""
+    for n in usage.notices(alerts, s.config.privacy, s.now) { let _ = lines.errands.send(.Notify(n.clone())) }
+    true
+}
+priv fn check_update(mut s: State, mut k: Clocks, lines: Lines, manual: bool) needs { std.sys.Clock } {
+    if manual { s.say("Checking for updates.") }
+    // The answer sets the next look. Until then this keeps the clock quiet.
+    k.update = usage.NextLook.after(usage.LOOK_RETRY)
+    if s.checking || s.installing { return () }
+    s.checking = true
+    s.dirty = true
+    let _ = lines.trips.send(.Check(manual))
+}
+
+/// The tray, notifications and file dialogs.
+priv fn hear(mut s: State, mut k: Clocks, lines: Lines, mut text: Vec<u8>) needs { std.sys.Clock, usage.Native } {
+    let e = usage.Event {}
+    while usage.Native.next(mut e, mut text.items.slice_mut(0, text.len())) == 1 {
+        s.dirty = true
+        let said = std.text.from_utf8_lossy(text.items.slice(0, e.text_len.to_u64()))
+        match e.kind {
+            usage.MENU => match e.a { 0 => { s.page = .Usage; s.detail = ""; s.todo.push(.Show) }, 1 => open_quick(mut s, k), 2 => refresh(mut s, mut k, lines), _ => k.quit = true }
+            usage.TRAY_CLICK => { if e.c > 0 { k.icon = [e.a, e.b, e.c, e.d] }; open_quick(mut s, k) }
+            usage.ALERT_OPENED => { s.mode = .Limits; s.page = .Usage; s.spot = .None; s.open = .None; s.todo.push(.Show) }
+            usage.ALERT_FAILED => s.alert_error = "Notifications could not be shown. $said"
+            usage.PICKED => { s.dialog = false; if !said.is_empty() { picked(mut s, k, lines, e.a, said) } }
+            _ => {}
+        }
+    }
+}
+priv fn open_quick(mut s: State, k: Clocks) needs { std.sys.Clock, usage.Native } {
+    s.toggle_quick()
+    place_quick(mut s, k)
+}
+priv fn place_quick(mut s: State, k: Clocks) needs { usage.Native } {
+    if !s.quick { return () }
+    let screen = screen_at(k.icon[0], k.icon[1]) ?? ui.Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 }
+    let scale = if s.icons.scale > 0.0 { s.icons.scale } else { 1.0 }
+    s.quick_at = quick_place(ui.Rect { x: k.icon[0].to_f32() / scale, y: k.icon[1].to_f32() / scale, w: k.icon[2].to_f32() / scale, h: k.icon[3].to_f32() / scale }, screen)
+}
+priv fn picked(mut s: State, k: Clocks, lines: Lines, what: i32, path: str) needs { std.sys.Clock } {
+    if what == PICK_EXPORT {
+        s.say("Exporting...")
+        let _ = lines.sums.send(.Export { path: path.clone(), period: s.period, only: s.only, config: s.listed_config(), found: s.page == .Activity && s.activity.key is .Some(_) })
+        return ()
+    }
+    let p: usage.Provider = if what == PICK_CSV { .Cursor } else { k.choosing ?? .Cursor }
+    let choice = s.choice_list()[p.index()].clone()
+    choice.hint = .Some(if what == PICK_CSV { .Export(path.clone()) } else { .Folder(path.clone()) })
+    if what == PICK_CSV { s.say("Reading Cursor export...") }
+    s.connect(p, choice)
+}
+
+/// What the threads found.
+priv fn read_news(mut s: State, mut k: Clocks, lines: Lines, news: std.sync.Channel<News>) needs { std.sys.Clock, usage.Native, Files, usage.Variables } {
+    let latest: Option<Head> = .None
+    let checked = false
+    while true {
+        let .Ok(item) = news.try_recv() else { break }
+        s.dirty = true
+        match move item {
+            .Loaded(head) => { s.loading = false; s.pending = true; if head is .Some(h) { latest = .Some(h) } }
+            .Update(head) => latest = .Some(head)
+            .Done(problem) => { s.refreshing = false; if problem is .Some(why) { s.say(why) } else { checked = true } }
+            .Prices => s.outdate()
+            .Say(text) => s.say(text)
+            .Analysis { kind, scope, value } => match kind { .Overview => s.overview.land(scope, value), .Month => s.month.land(scope, value), .Today => s.today.land(scope, value) }
+            .Insights { scope, value } => s.insights.land(scope, value)
+            .Found { wish, value } => if s.activity.wanted == .Some(wish.clone()) { s.activity.found = value; s.activity.ready = true; s.activity.key = .Some(wish); s.activity.wanted = .None }
+            .Rows { key, rows } => if s.rows_key == .Some(key) && s.choices is .None && !s.choosing { s.rows = rows }
+            .Connected { config, rows } => {
+                s.choosing = false
+                s.config.enabled = config.enabled
+                s.config.custom_homes = config.custom_homes.clone()
+                s.config.cursor_imports = config.cursor_imports.clone()
+                if s.choices is .None { s.rows = rows }
+                s.config_revision += 1
+                s.rows_key = .Some((s.config_revision, s.version))
+                let _ = lines.errands.send(.Save(s.config.clone()))
+                refresh(mut s, mut k, lines)
+                if s.choices is .Some(_) { s.todo.push(.Connect) }
+            }
+            .NotConnected(why) => {
+                s.choosing = false
+                if s.choices is .None { s.say(why); s.rows = []; s.rows_key = .None } else { s.todo.push(.Connect) }
+            }
+            .Checked { manual, result } => heard_update(mut s, mut k, manual, result)
+            .Installed(result) => {
+                s.installing = false
+                match result {
+                    .Ok(.Restarting) => k.quit = true
+                    .Ok(.Opened(text)) => { s.offer = .None; s.say(text) }
+                    .Err(e) => s.say(e.why)
+                }
+            }
+            .System(system) => s.system = .Some(system)
+        }
+    }
+    if latest is .Some(h) {
+        s.live = h.live.clone()
+        s.has_records = h.has_records
+        s.outdate()
+        show_tray(mut s, mut k)
+    }
+    if checked { let _ = check_alerts(mut s, lines) }
+}
+priv fn heard_update(mut s: State, mut k: Clocks, manual: bool, result: Result<usage.Check, usage.Failed>) needs { std.sys.Clock } {
+    s.checking = false
+    // A look the person asked for counts as the day's look too.
+    k.update = usage.NextLook.after(if result is .Ok(_) { usage.LOOK_AGAIN } else { usage.LOOK_RETRY })
+    match result {
+        .Ok(.Available(offer)) => if manual || usage.offer_unasked(offer.version, usage.VERSION, s.delayed) { s.delayed = .None; s.offer = .Some(offer.clone()) }
+        .Ok(.Current) => { s.offer = .None; if manual { s.say("Token Usage is up to date.") } }
+        .Ok(.MissingDownload(version)) => if manual { s.say("Version $version has no download for this system.") }
+        .Ok(.Unsupported) => if manual { s.say("Updates are available for Windows x64 and Apple Silicon Macs.") }
+        .Err(e) => if manual { s.say(e.why) }
+    }
+}
+
+/// What the last presses asked for.
+priv fn carry_out(mut s: State, mut k: Clocks, lines: Lines) needs { std.sys.Clock, usage.Native, Files, usage.Variables } {
+    if s.quick && s.quick_at.x == 0.0 && s.quick_at.y == 0.0 { place_quick(mut s, k); s.dirty = true }
+    while !s.todo.is_empty() {
+        let list = std.mem.take(mut s.todo)
+        s.dirty = true
+        for job in list {
+            match job {
+                .Refresh => refresh(mut s, mut k, lines)
+                .Save => { let _ = lines.errands.send(.Save(s.config.clone())) }
+                .Tray => show_tray(mut s, mut k)
+                .Theme => k.dark = .None
+                .AlertsOn => if !check_alerts(mut s, lines) { let _ = lines.errands.send(.Notify(usage.alerts_are_on())) }
+                .ReadSystem => { let _ = lines.errands.send(.System { alerts: s.config.alerts }) }
+                .SetStartup(on) => { let _ = lines.errands.send(.Startup(on)) }
+                .ChooseFolder(p) => {
+                    k.choosing = .Some(p)
+                    if usage.Native.pick(PICK_FOLDER, 0, "Choose ${p.name()} data folder", "") == 0 { s.dialog = false }
+                }
+                .ChooseCsv => if usage.Native.pick(PICK_CSV, 1, "", "") == 0 { s.dialog = false }
+                .ChooseExport => if usage.Native.pick(PICK_EXPORT, 2, "", "usage.csv") == 0 { s.dialog = false }
+                .CheckUpdate(manual) => check_update(mut s, mut k, lines, manual)
+                .Install(offer) => { let _ = lines.trips.send(.Install(offer.clone())) }
+                .Connect => if !s.choosing && s.choices is .Some(c) {
+                    s.choosing = true
+                    let _ = lines.errands.send(.Connect { config: s.config.clone(), live: s.live.clone(), choices: c.clone() })
+                    s.choices = .None
+                }
+                .Show => { s.visible = true; s.waiting = false; let _ = usage.Native.present() }
+                .Quit => k.quit = true
+            }
+        }
+    }
+}

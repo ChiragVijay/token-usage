@@ -1,0 +1,212 @@
+/// The pieces every page is made of. Each control has a fixed height, and controls whose label
+/// changes also have a fixed width, so nothing moves when a selection changes.
+namespace token_usage.app
+
+/// The pictures in assets/icons.bin, in its order. The first six are the tools' logos.
+@derive(Copy, Eq) pub enum Icon { Codex, Claude, Cursor, Kiro, Antigravity, OpenCode, Back, Refresh, Activity, Settings, Chevron, ChevronUp, Arrow, Export, Search, Close, Reset, SortDown, SortUp, Check }
+priv fn Icon.index(i: Icon) -> u32 {
+    match i {
+        .Codex => 0, .Claude => 1, .Cursor => 2, .Kiro => 3, .Antigravity => 4, .OpenCode => 5, .Back => 6, .Refresh => 7, .Activity => 8, .Settings => 9
+        .Chevron => 10, .ChevronUp => 11, .Arrow => 12, .Export => 13, .Search => 14, .Close => 15, .Reset => 16, .SortDown => 17, .SortUp => 18, .Check => 19
+    }
+}
+const LOGOS: [Icon; 6] = [.Codex, .Claude, .Cursor, .Kiro, .Antigravity, .OpenCode]
+@derive(Copy, Eq) priv struct Picture { icon: Icon, size: f32, ink: u32 }
+priv struct Drawn { picture: Picture, image: ui.ImageId }
+/// The pictures one window holds, for its scale and the theme.
+pub struct Icons { drawn: Vec<Drawn> = [], scale: f32 = 0.0, dark: bool = false }
+
+/// Every picture a page can ask for.
+priv fn pictures(dark: bool) -> Vec<Picture> {
+    let t = theme(dark)
+    let out: Vec<Picture> = []
+    for i in 0..6 {
+        let ink = hue(usage.PROVIDERS[i], dark)
+        out.push(Picture { icon: LOGOS[i], size: 17.0, ink })
+        out.push(Picture { icon: LOGOS[i], size: 22.0, ink })
+    }
+    for icon in [Icon.Refresh, .Activity, .Settings] {
+        out.push(Picture { icon, size: 17.0, ink: t.ink })
+        out.push(Picture { icon, size: 17.0, ink: t.muted })
+    }
+    for icon in [Icon.Back, .Export, .Close] { out.push(Picture { icon, size: 17.0, ink: t.ink }) }
+    out.push(Picture { icon: .Search, size: 17.0, ink: t.muted })
+    for icon in [Icon.Chevron, .ChevronUp] { out.push(Picture { icon, size: 18.0, ink: t.muted }) }
+    for icon in [Icon.Chevron, .Reset, .Close] { out.push(Picture { icon, size: 13.0, ink: t.muted }) }
+    for icon in [Icon.SortDown, .SortUp, .Check] { out.push(Picture { icon, size: 13.0, ink: t.ink }) }
+    out.push(Picture { icon: .Arrow, size: 15.0, ink: t.ink })
+    out
+}
+/// Draws the pictures again after a change of theme or scale. True when it did.
+pub fn Icons.renew(mut i: Icons, mut w: ui.Window, scale: f32, dark: bool) -> bool needs { ui.WindowHost, Files } {
+    if scale <= 0.0 || (i.scale == scale && i.dark == dark && !i.drawn.is_empty()) { return false }
+    for d in i.drawn { w.release_image(d.image) }
+    i.drawn = []
+    let pixels: Vec<u8> = Vec.filled<u8>(256 * 256 * 4, 0)
+    for p in pictures(dark) {
+        let side = std.f32.round(p.size * scale).to_u32()
+        let bytes = side.to_u64() * side.to_u64() * 4
+        if Files.icon(p.icon.index(), side, p.ink, theme(dark).bg, mut pixels.items.slice_mut(0, bytes)) == 0 { continue }
+        i.drawn.push(Drawn { picture: p, image: w.upload_image(pixels.items.slice(0, bytes), side.to_u64(), side.to_u64()) })
+    }
+    i.scale = scale
+    i.dark = dark
+    true
+}
+pub fn icon(s: State, w: Win, mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, ink: u32) {
+    let want = Picture { icon, size, ink }
+    let held = if w == .Main { s.icons.drawn } else { s.quick_icons.drawn }
+    for d in held { if d.picture == want { v.image(key, ui.Size { w: size, h: size }, d.image); return () } }
+    v.spacer(key, .Fixed { pt: size }, .Fixed { pt: size })
+}
+
+// ---- color and text
+
+pub fn paint(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+pub fn some(rgb: u32) -> Option<ui.Color> { .Some(ui.Color.from_rgb(rgb, 1.0)) }
+pub fn face(size: f32, weight: u8) -> ui.Font { ui.Font { face: weight, size_pt: size, explicit_face: true, line_height: size * 1.4, trim_line_height: false } }
+
+/// One line of text. `weight` is one of the faces in theme.blood.
+pub fn say(mut v: ui.View<Msg>, key: str, text: str, size: f32, weight: u8, ink: u32) {
+    let st = v.style(ui.Style { font: face(size, weight), color: some(ink) })
+    v.text(key, text, st)
+}
+/// Text that takes the width it is given and wraps there.
+pub fn write(mut v: ui.View<Msg>, key: str, text: str, size: f32, weight: u8, ink: u32) {
+    let st = v.style(ui.Style { font: face(size, weight), color: some(ink) })
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+/// The text, or as much of it as fits before three dots.
+pub fn cut(mut v: ui.View<Msg>, text: str, size: f32, weight: u8, width: f32) -> str {
+    let font = face(size, weight)
+    if width <= 0.0 { return "" }
+    // Most names are short, and measuring is the slow part.
+    if text.len().to_f32() * size * 0.42 > width || v.measure_text(text, font) > width {
+        if v.measure_text(text, font) <= width { return text.clone() }
+        let room = width - v.measure_text("...", font)
+        let (low, high): (u64, u64) = (0, text.len())
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if v.measure_text(text[0..text.floor_char_boundary(mid)], font) <= room { low = mid } else { high = mid - 1 }
+        }
+        return "${text[0..text.floor_char_boundary(low)]}..."
+    }
+    text.clone()
+}
+pub fn say_cut(mut v: ui.View<Msg>, key: str, text: str, size: f32, weight: u8, ink: u32, width: f32) {
+    let short = cut(mut v, text, size, weight, width)
+    say(mut v, key, short, size, weight, ink)
+}
+
+// ---- controls
+
+pub fn fixed(pt: f32) -> ui.Sizing { .Fixed { pt } }
+
+/// Shows `text` beside a control once the pointer has rested on it.
+pub fn tooltip(s: State, mut v: ui.View<Msg>, text: str) {
+    v.on_input { move e =>
+        match e.kind {
+            .Move => if s.tip == text { .Pass } else { .Send(.Tip { text: text.clone(), at: e.rect }) }
+            .Leave => if s.tip == text { .Send(.NoTip) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+/// A bordered button.
+pub fn button(s: State, w: Win, mut v: ui.View<Msg>, key: str, text: str, move msg: Msg, off: bool = false) {
+    let t = s.theme()
+    let st = v.style(ui.Style { bg: some(t.panel), hover_bg: some(if off { t.panel } else { t.wash }), radius: RADIUS, border_w: 1.0, border: some(t.line), pad: ui.Insets.xy(12.0, 0.0), opacity: if off { 0.5 } else { 1.0 } })
+    v.row(key, ui.Box { w: .Hug, h: fixed(CONTROL), align: .Center, justify: .Center, style: st }) { mut v =>
+        if !off { v.on_click(move msg) }
+        say(mut v, "text", text, CAPTION, REGULAR, t.ink)
+    }
+}
+/// A button without a frame, for the filters.
+pub fn plain_button(s: State, mut v: ui.View<Msg>, key: str, text: str, move msg: Msg, off: bool = false) {
+    let t = s.theme()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(if off { ui.Color.clear() } else { paint(t.wash) }), radius: RADIUS, pad: ui.Insets.xy(12.0, 0.0) })
+    v.row(key, ui.Box { h: fixed(CONTROL), align: .Center, justify: .Center, style: st }) { mut v =>
+        if !off { v.on_click(move msg) }
+        say(mut v, "text", text, CAPTION, REGULAR, t.ink)
+    }
+}
+/// The one thing to do on a page that has a single next step.
+pub fn main_button(s: State, mut v: ui.View<Msg>, key: str, text: str, move msg: Msg) {
+    let t = s.theme()
+    let st = v.style(ui.Style { bg: some(t.ink), hover_bg: some(mix(t.ink, t.bg, 0.88)), radius: RADIUS, pad: ui.Insets.xy(16.0, 0.0) })
+    v.row(key, ui.Box { w: .Hug, h: fixed(CONTROL), align: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        say(mut v, "text", text, 14.0, BOLD, t.bg)
+    }
+}
+/// Puts a picture of 17 in the middle of a square button, on whole pixels.
+const ICON_PAD: ui.Insets = ui.Insets { left: 8.0, top: 8.0, right: 7.0, bottom: 7.0 }
+/// A bordered square button with a picture.
+pub fn icon_button(s: State, w: Win, mut v: ui.View<Msg>, key: str, picture: Icon, tip: str, move msg: Msg) {
+    let t = s.theme()
+    let st = v.style(ui.Style { bg: some(t.panel), hover_bg: some(t.wash), radius: RADIUS, border_w: 1.0, border: some(t.line), pad: ICON_PAD })
+    v.row(key, ui.Box { w: fixed(CONTROL), h: fixed(CONTROL), style: st }) { mut v =>
+        v.on_click(move msg)
+        icon(s, w, mut v, "icon", picture, 17.0, t.ink)
+    }
+    tooltip(s, mut v, tip)
+}
+/// A borderless square button for the header.
+pub fn ghost_button(s: State, w: Win, mut v: ui.View<Msg>, key: str, picture: Icon, tip: str, active: bool, move msg: Msg) {
+    let t = s.theme()
+    let st = v.style(ui.Style { bg: .Some(if active { paint(t.wash) } else { ui.Color.clear() }), hover_bg: some(t.wash), radius: RADIUS, pad: ICON_PAD })
+    v.row(key, ui.Box { w: fixed(CONTROL), h: fixed(CONTROL), style: st }) { mut v =>
+        v.on_click(move msg)
+        icon(s, w, mut v, "icon", picture, 17.0, if active { t.ink } else { t.muted })
+    }
+    tooltip(s, mut v, tip)
+}
+/// One choice of several: a quiet well with the chosen item raised.
+pub fn pills(s: State, mut v: ui.View<Msg>, key: str, names: [str], chosen: u64, height: f32, width: ui.Sizing, pick: |u64| -> Msg) {
+    let t = s.theme()
+    let tall = height > 32.0
+    let size: f32 = if tall { BODY } else { 14.0 }
+    let well = v.style(ui.Style { bg: some(t.well), radius: RADIUS + 3.0, pad: ui.Insets.all(3.0) })
+    v.row(key, ui.Box { w: width, style: well }) { mut v =>
+        for i in 0..names.len() {
+            let on = i == chosen
+            let shadow = on && !s.config.dark
+            let st = v.style(ui.Style {
+                bg: .Some(if on { paint(t.chip) } else { ui.Color.clear() }), hover_bg: .Some(if on { paint(t.chip) } else { ui.Color.clear() })
+                radius: RADIUS, pad: ui.Insets.xy(if tall { 15.0 } else { 12.0 }, 0.0)
+                shadow_blur: if shadow { 2.0 } else { 0.0 }, shadow_dy: if shadow { 1.0 } else { 0.0 }, shadow_alpha: if shadow { 0.14 } else { 0.0 }
+            })
+            let text = v.style(ui.Style { font: face(size, if on { BOLD } else { MEDIUM }), color: some(if on { t.ink } else { t.muted }), hover_color: some(t.ink), inherit_hover: true })
+            v.row_ix(i, ui.Box { w: if width is .Hug { .Hug } else { .Fill }, h: fixed(height), align: .Center, justify: .Center, style: st }) { mut v =>
+                v.on_click(pick(i))
+                v.text("text", names[i], text)
+            }
+        }
+    }
+}
+pub fn toggle(s: State, mut v: ui.View<Msg>, key: str, on: bool, move msg: Msg) {
+    let t = s.theme()
+    let st = v.style(ui.Style { bg: some(if on { t.focus } else { t.off }), radius: 13.0, pad: ui.Insets.all(3.0) })
+    let knob = v.style(ui.Style { bg: some(0xffffff), radius: 10.0 })
+    v.row(key, ui.Box { w: fixed(44.0), h: fixed(26.0), align: .Center, justify: if on { .End } else { .Start }, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.rect("knob", ui.Box { w: fixed(20.0), h: fixed(20.0), style: knob })
+    }
+    v.describe_switch(on)
+}
+/// A small round or square mark in one color.
+pub fn mark(mut v: ui.View<Msg>, key: str, size: f32, radius: f32, ink: u32) {
+    let st = v.style(ui.Style { bg: some(ink), radius })
+    v.rect(key, ui.Box { w: fixed(size), h: fixed(size), style: st })
+}
+pub fn hairline(mut v: ui.View<Msg>, key: str, ink: u32) {
+    let st = v.style(ui.Style { bg: some(ink) })
+    v.rect(key, ui.Box { h: fixed(1.0), style: st })
+}
+/// A thin rounded bar filled to `share`.
+pub fn meter(mut v: ui.View<Msg>, key: str, width: f32, height: f32, share: f32, fill: u32, track: u32) {
+    let st = v.style(ui.Style { bg: some(track), radius: height / 2.0, clip_children: true })
+    v.stack(key, ui.Box { w: fixed(width), h: fixed(height), style: st }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: width * std.num.clamp(share, 0.0, 1.0), h: height }, fill: paint(fill), radius: height / 2.0 })
+    }
+}

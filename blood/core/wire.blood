@@ -1,0 +1,262 @@
+/// The app's files, byte for byte as the Rust version writes them, so either can read the other's.
+namespace usage
+
+// ---- writing
+
+priv fn two(mut out: std.bytes.Bytes, n: u64) { out.push_byte('0' + (n / 10 % 10).to_u8()); out.push_byte('0' + (n % 10).to_u8()) }
+
+/// "2026-12-26T23:10:03.123Z" with `T` and `Z`, or with a space and " UTC" as in a record's ID.
+pub fn push_time(mut out: std.bytes.Bytes, at: i64, for_id: bool) {
+    let t = std.time.utc(std.time.Timestamp { ns: at })
+    let (y, m, d) = (t.date.year.to_u64(), t.date.month.to_u64(), t.date.day.to_u64())
+    two(mut out, y / 100)
+    two(mut out, y % 100)
+    out.push_byte('-')
+    two(mut out, m)
+    out.push_byte('-')
+    two(mut out, d)
+    out.push_byte(if for_id { ' ' } else { 'T' })
+    two(mut out, t.time.hour.to_u64())
+    out.push_byte(':')
+    two(mut out, t.time.minute.to_u64())
+    out.push_byte(':')
+    two(mut out, t.time.second.to_u64())
+    let nano = t.time.nano.to_u64()
+    if nano != 0 {
+        let (digits, value): (u64, u64) = if nano % 1_000_000 == 0 { (3, nano / 1_000_000) } else if nano % 1000 == 0 { (6, nano / 1000) } else { (9, nano) }
+        out.push_byte('.')
+        let scale: u64 = 1
+        for _ in 1..digits { scale *= 10 }
+        while scale > 0 { out.push_byte('0' + (value / scale % 10).to_u8()); scale /= 10 }
+    }
+    if for_id { out.push_str(" UTC") } else { out.push_byte('Z') }
+}
+/// The shortest text for the number, always with a decimal point.
+pub fn number_text(x: f64) -> str {
+    let text = "$x"
+    if text.contains(".") || text.contains("e") || text.contains("n") || text.contains("i") { text } else { "$text.0" }
+}
+priv fn quoted(mut out: std.bytes.Bytes, s: str) { std.json.push_str(mut out, s) }
+priv fn key(mut out: std.bytes.Bytes, name: str) { out.push_byte(','); out.push_byte('"'); out.push_str(name); out.push_str("\":") }
+priv fn or_null(mut out: std.bytes.Bytes, s: Option<str>) { if s is .Some(s) { quoted(mut out, s) } else { out.push_str("null") } }
+priv fn time_or_null(mut out: std.bytes.Bytes, at: Option<i64>) {
+    if at is .Some(at) { out.push_byte('"'); push_time(mut out, at, false); out.push_byte('"') } else { out.push_str("null") }
+}
+priv fn number_or_null(mut out: std.bytes.Bytes, x: Option<f64>) { if x is .Some(x) { out.push_str(number_text(x)) } else { out.push_str("null") } }
+priv fn flag(mut out: std.bytes.Bytes, b: bool) { out.push_str(if b { "true" } else { "false" }) }
+priv fn texts(mut out: std.bytes.Bytes, all: Vec<str>) {
+    out.push_byte('[')
+    for i in 0..all.len() { if i > 0 { out.push_byte(',') }; quoted(mut out, all[i]) }
+    out.push_byte(']')
+}
+
+pub fn write_tokens(mut out: std.bytes.Bytes, t: Tokens) {
+    out.push_str("{\"input\":")
+    out.push_u64(t.input)
+    out.push_str(",\"output\":")
+    out.push_u64(t.output)
+    out.push_str(",\"cache_read\":")
+    out.push_u64(t.cache_read)
+    out.push_str(",\"cache_write\":")
+    out.push_u64(t.cache_write)
+    if t.cache_write_1h != 0 { out.push_str(",\"cache_write_1h\":"); out.push_u64(t.cache_write_1h) }
+    out.push_byte('}')
+}
+priv fn write_record(mut out: std.bytes.Bytes, r: Record) {
+    out.push_str("{\"id\":")
+    quoted(mut out, r.id)
+    out.push_str(",\"provider\":\"")
+    out.push_str(KEYS[r.provider.index()])
+    out.push_str("\",\"timestamp\":\"")
+    push_time(mut out, r.at, false)
+    out.push_str("\",\"model\":")
+    quoted(mut out, r.model)
+    out.push_str(",\"session\":")
+    quoted(mut out, r.session)
+    out.push_str(",\"project\":")
+    quoted(mut out, r.project)
+    out.push_str(",\"tokens\":")
+    write_tokens(mut out, r.tokens)
+    if r.speed is .Some(speed) { key(mut out, "speed"); quoted(mut out, speed) }
+    key(mut out, "reported_cost")
+    number_or_null(mut out, r.reported_cost)
+    key(mut out, "source")
+    quoted(mut out, r.source)
+    out.push_byte('}')
+}
+pub fn write_records(mut out: std.bytes.Bytes, records: Vec<Record>) {
+    out.push_byte('[')
+    for i in 0..records.len() { if i > 0 { out.push_byte(',') }; write_record(mut out, records[i]) }
+    out.push_byte(']')
+}
+priv fn write_limit(mut out: std.bytes.Bytes, l: Limit) {
+    out.push_str("{\"label\":")
+    quoted(mut out, l.label)
+    key(mut out, "used_percent")
+    out.push_str(number_text(l.used_percent))
+    key(mut out, "resets_at")
+    time_or_null(mut out, l.resets_at)
+    key(mut out, "duration_minutes")
+    if l.minutes is .Some(m) { out.push_u64(m) } else { out.push_str("null") }
+    if l.credits is .Some(c) { out.push_str(",\"credits\":{\"used\":${number_text(c.used)},\"limit\":${number_text(c.limit)}}") }
+    out.push_byte('}')
+}
+pub fn write_status(mut out: std.bytes.Bytes, s: Status, with_fingerprint: bool) {
+    out.push_str("{\"provider\":\"${s.provider.key()}\",\"detail\":")
+    quoted(mut out, s.detail)
+    key(mut out, "plan")
+    or_null(mut out, s.plan)
+    key(mut out, "limits")
+    out.push_byte('[')
+    for i in 0..s.limits.len() { if i > 0 { out.push_byte(',') }; write_limit(mut out, s.limits[i]) }
+    out.push_byte(']')
+    key(mut out, "checked_at")
+    time_or_null(mut out, s.checked_at)
+    key(mut out, "stale")
+    flag(mut out, s.stale)
+    key(mut out, "connected")
+    flag(mut out, s.connected)
+    key(mut out, "detected")
+    flag(mut out, s.detected)
+    key(mut out, "installations")
+    texts(mut out, s.installations)
+    key(mut out, "sources")
+    out.push_u64(s.sources)
+    if with_fingerprint && s.fingerprint is .Some(f) { key(mut out, "account_fingerprint"); quoted(mut out, f) }
+    out.push_byte('}')
+}
+pub fn write_snapshot(s: Snapshot) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(s.records.len() * 420 + 4096)
+    out.push_str("{\"records\":")
+    write_records(mut out, s.records)
+    key(mut out, "providers")
+    out.push_byte('[')
+    for i in 0..s.providers.len() { if i > 0 { out.push_byte(',') }; write_status(mut out, s.providers[i], true) }
+    out.push_byte(']')
+    key(mut out, "refreshed_at")
+    time_or_null(mut out, s.refreshed_at)
+    key(mut out, "notices")
+    texts(mut out, s.notices)
+    out.push_byte('}')
+    out
+}
+
+// ---- reading
+
+priv fn at_null(mut p: std.json.Pull) -> bool fails { std.json.Bad } {
+    if p.peek_kind()? is .Null { p.read_null()?; true } else { false }
+}
+priv fn opt_text(mut p: std.json.Pull) -> Option<str> fails { std.json.Bad } { if at_null(mut p)? { .None } else { .Some(p.read_str()?) } }
+priv fn time_of(mut p: std.json.Pull) -> i64 fails { std.json.Bad } {
+    let at = p.offset()
+    let text = p.read_str_raw()?
+    try { std.time.parse_rfc3339(std.text.from_utf8_slice(text)?)?.ns } catch { std.Malformed { .. } => fail std.json.Bad { at, expected: "a time", found: .Str } }
+}
+priv fn opt_time(mut p: std.json.Pull) -> Option<i64> fails { std.json.Bad } { if at_null(mut p)? { .None } else { .Some(time_of(mut p)?) } }
+priv fn provider_of(mut p: std.json.Pull) -> Provider fails { std.json.Bad } {
+    let at = p.offset()
+    let name = p.read_str()?
+    if Provider.from_key(name) is .Some(provider) { provider } else { fail std.json.Bad { at, expected: "a provider", found: .Str } }
+}
+pub fn read_texts(mut p: std.json.Pull) -> Vec<str> fails { std.json.Bad } {
+    let all: Vec<str> = []
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) { all.push(p.read_str()?) }
+    all
+}
+priv fn read_tokens(mut p: std.json.Pull) -> Tokens fails { std.json.Bad } {
+    let t = Tokens {}
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if std.json.key_eq(k, "input") { t.input = p.read_u64()? }
+        else if std.json.key_eq(k, "output") { t.output = p.read_u64()? }
+        else if std.json.key_eq(k, "cache_read") { t.cache_read = p.read_u64()? }
+        else if std.json.key_eq(k, "cache_write") { t.cache_write = p.read_u64()? }
+        else if std.json.key_eq(k, "cache_write_1h") { t.cache_write_1h = p.read_u64()? }
+        else { p.skip_value()? }
+    }
+    t
+}
+priv fn read_record(mut p: std.json.Pull) -> Record fails { std.json.Bad } {
+    let r = Record { id: "", provider: .Codex, at: 0, model: "", tokens: Tokens {} }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if std.json.key_eq(k, "id") { r.id = p.read_str()? }
+        else if std.json.key_eq(k, "provider") { r.provider = provider_of(mut p)? }
+        else if std.json.key_eq(k, "timestamp") { r.at = time_of(mut p)? }
+        else if std.json.key_eq(k, "model") { r.model = p.read_str()? }
+        else if std.json.key_eq(k, "session") { r.session = p.read_str()? }
+        else if std.json.key_eq(k, "project") { r.project = p.read_str()? }
+        else if std.json.key_eq(k, "tokens") { r.tokens = read_tokens(mut p)? }
+        else if std.json.key_eq(k, "speed") { r.speed = opt_text(mut p)? }
+        else if std.json.key_eq(k, "reported_cost") { r.reported_cost = if at_null(mut p)? { .None } else { .Some(p.read_f64()?) } }
+        else if std.json.key_eq(k, "source") { r.source = p.read_str()? }
+        else { p.skip_value()? }
+    }
+    r
+}
+pub fn read_records(mut p: std.json.Pull) -> Vec<Record> fails { std.json.Bad } {
+    let all: Vec<Record> = []
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) { all.push(read_record(mut p)?) }
+    all
+}
+priv fn read_credits(mut p: std.json.Pull) -> Credits fails { std.json.Bad } {
+    let c = Credits { used: 0.0, limit: 0.0 }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if std.json.key_eq(k, "used") { c.used = p.read_f64()? } else if std.json.key_eq(k, "limit") { c.limit = p.read_f64()? } else { p.skip_value()? }
+    }
+    c
+}
+priv fn read_limit(mut p: std.json.Pull) -> Limit fails { std.json.Bad } {
+    let l = Limit { label: "", used_percent: 0.0 }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if std.json.key_eq(k, "label") { l.label = p.read_str()? }
+        else if std.json.key_eq(k, "used_percent") { l.used_percent = p.read_f64()? }
+        else if std.json.key_eq(k, "resets_at") { l.resets_at = opt_time(mut p)? }
+        else if std.json.key_eq(k, "duration_minutes") { l.minutes = if at_null(mut p)? { .None } else { .Some(p.read_u64()?) } }
+        else if std.json.key_eq(k, "credits") { l.credits = if at_null(mut p)? { .None } else { .Some(read_credits(mut p)?) } }
+        else { p.skip_value()? }
+    }
+    l
+}
+priv fn read_status(mut p: std.json.Pull) -> Status fails { std.json.Bad } {
+    let s = Status { provider: .Codex }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if std.json.key_eq(k, "provider") { s.provider = provider_of(mut p)? }
+        else if std.json.key_eq(k, "detail") { s.detail = p.read_str()? }
+        else if std.json.key_eq(k, "plan") { s.plan = opt_text(mut p)? }
+        else if std.json.key_eq(k, "limits") {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { s.limits.push(read_limit(mut p)?) }
+        }
+        else if std.json.key_eq(k, "checked_at") { s.checked_at = opt_time(mut p)? }
+        else if std.json.key_eq(k, "stale") { s.stale = p.read_bool()? }
+        else if std.json.key_eq(k, "connected") { s.connected = p.read_bool()? }
+        else if std.json.key_eq(k, "detected") { s.detected = p.read_bool()? }
+        else if std.json.key_eq(k, "installations") { s.installations = read_texts(mut p)? }
+        else if std.json.key_eq(k, "sources") { s.sources = p.read_u64()? }
+        else if std.json.key_eq(k, "account_fingerprint") { s.fingerprint = opt_text(mut p)? }
+        else { p.skip_value()? }
+    }
+    s
+}
+pub fn read_snapshot(bytes: [u8]) -> Snapshot fails { std.json.Bad } {
+    let p = std.json.Pull.new(bytes)
+    let s = Snapshot { providers: [] }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if std.json.key_eq(k, "records") { s.records = read_records(mut p)? }
+        else if std.json.key_eq(k, "providers") {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { s.providers.push(read_status(mut p)?) }
+        }
+        else if std.json.key_eq(k, "refreshed_at") { s.refreshed_at = opt_time(mut p)? }
+        else if std.json.key_eq(k, "notices") { s.notices = read_texts(mut p)? }
+        else { p.skip_value()? }
+    }
+    s
+}

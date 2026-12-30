@@ -1,0 +1,19 @@
+/// The window, the tray and the quick view.
+Package {
+    name: "token_usage.app"
+    version: "0.4.0"
+    entry: "token_usage.app.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "token_usage", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["tuw_*"]
+        common: Link { c_sources: ["native/window.c"] }
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+    windows: Windows { icon: "assets/AppIcon.ico", product: "Token Usage", description: "Token Usage" }
+}

@@ -1,0 +1,211 @@
+/// Folders, files and settings.
+namespace usage
+
+/// The variables this program was started with, as NAME=VALUE. Only one thread may ask the system
+/// for them, so `main` reads them once for the threads that work side by side.
+pub shareable service Variables { fn all() -> Vec<str>; }
+pub layer Variables.Held(move held: Vec<str>): Variables { fn all() -> Vec<str> { held.clone() } }
+pub fn variables() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() { if !e.key.is_empty() { out.push("${std.text.from_utf8_lossy(e.key)}=${std.text.from_utf8_lossy(e.value)}") } }
+    out
+}
+/// Windows doesn't tell upper and lower case apart in these names.
+pub fn variable(name: str) -> Option<str> needs { Variables } {
+    for v in Variables.all() {
+        if v.len() > name.len() && v.byte(name.len()) == '=' && (if windows() { std.text.eq_ignore_ascii_case(v[0..name.len()], name) } else { v.starts_with(name) }) { return .Some(v[name.len() + 1..].clone()) }
+    }
+    .None
+}
+
+// ---- folders the system names
+
+priv fn known_folder(which: u32) -> Option<str> needs { Native } {
+    let room: [u8; 2048] = [0; 2048]
+    let n = Native.folder(which, mut room)
+    if n <= 0 { return .None }
+    (try std.text.from_utf8_slice(room[0..n.to_u64()])).ok()
+}
+priv fn filled(name: str) -> Option<str> needs { Variables } {
+    if variable(name) is .Some(v) && !v.is_empty() { .Some(v) } else { .None }
+}
+pub fn windows() -> bool { std.os.target() is .Windows }
+pub fn home_dir() -> str needs { Variables, Native } {
+    if windows() { known_folder(2) ?? "" } else { filled("HOME") ?? "" }
+}
+priv fn absolute(name: str) -> Option<str> needs { Variables } {
+    if filled(name) is .Some(v) && v.starts_with("/") { .Some(v) } else { .None }
+}
+pub fn local_data_dir() -> str needs { Variables, Native } {
+    if windows() { known_folder(0) ?? "" } else { absolute("XDG_DATA_HOME") ?? std.path.join(home_dir(), ".local/share") }
+}
+pub fn roaming_dir() -> str needs { Variables, Native } {
+    if windows() { known_folder(1) ?? "" } else { local_data_dir() }
+}
+pub fn config_dir() -> str needs { Variables, Native } {
+    if windows() { known_folder(1) ?? "" } else { absolute("XDG_CONFIG_HOME") ?? std.path.join(home_dir(), ".config") }
+}
+/// Where the app keeps its own files. The Rust version uses the same folder.
+pub fn data_dir() -> str needs { Variables, Native } {
+    filled("TOKEN_USAGE_DATA_DIR") ?? std.path.join(local_data_dir(), "token-usage")
+}
+pub fn own_file(name: str) -> str needs { Variables, Native } { std.path.join(data_dir(), name) }
+
+// ---- files
+
+/// What a path leads to, following links.
+pub fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let found = try { std.sys.Fs.stat(path)?.kind } catch { std.sys.IoError { .. } => return .None }
+    if found != .Symlink { return .Some(found) }
+    try { .Some(std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind) } catch { std.sys.IoError { .. } => .None }
+}
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } { kind_of(path) is .Some(.File) }
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } { kind_of(path) is .Some(.Dir) }
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+pub fn resolved(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
+
+pub const AUTH_BYTES: u64 = 1_048_576
+pub const RESPONSE_BYTES: u64 = 16_777_216
+pub const PRICE_BYTES: u64 = 33_554_432
+
+/// A whole file, unless it is longer than `limit`.
+pub fn read_file(path: str, limit: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read_regular_bounded(resolved(path), limit)?
+}
+/// Replaces the app's own file in one step, in a folder only this user can open.
+pub fn save_own(name: str, bytes: [u8]) needs { std.sys.Fs, Variables, Native } fails { std.sys.IoError } {
+    let folder = data_dir()
+    if !exists(folder) {
+        std.sys.Fs.make_dir_all(std.path.parent(folder) ?? ".")?
+        std.sys.Fs.create_dir_mode(folder, 0o700)?
+    }
+    std.sys.Fs.write_atomic(std.path.join(folder, name), bytes)?
+}
+
+pub fn hash(text: str) -> str {
+    std.enc.hex_32(std.crypto.sha256(text))
+}
+
+// ---- settings
+
+pub const REFRESH_SECONDS: u64 = 1800
+pub const REFRESH_INTERVALS: [u64; 4] = [300, 600, 1800, 3600]
+
+@derive(Eq, Show)
+pub struct Config {
+    pub online: bool = true
+    pub enabled: [bool; 6] = [true; 6]
+    /// Show an agent on the dashboard even when discovery did not find it.
+    pub show_hidden: [bool; 6] = [false; 6]
+    pub dark: bool = false
+    pub privacy: bool = false
+    pub refresh_seconds: u64 = 1800
+    /// Send a notification when a limit is set to run out early, or is back.
+    pub alerts: bool = false
+    pub custom_homes: Vec<Vec<str>> = [[], [], [], [], [], []]
+    pub cursor_imports: Vec<str> = []
+}
+/// The dashboard lists an agent when discovery found it, or when Settings turned it on.
+/// A custom folder or a Cursor CSV counts as that choice.
+pub fn Config.lists(c: Config, s: Status) -> bool {
+    let i = s.provider.index()
+    c.enabled[i] && (s.detected || c.show_hidden[i] || !c.custom_homes[i].is_empty() || (s.provider == .Cursor && !c.cursor_imports.is_empty()))
+}
+priv fn read_flags(mut p: std.json.Pull, mut into: [bool]) fails { std.json.Bad } {
+    let i: u64 = 0
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        let b = p.read_bool()?
+        if i < into.len() { into[i] = b }
+        i += 1
+    }
+}
+pub fn read_config(bytes: [u8]) -> Config fails { std.json.Bad } {
+    let c = Config {}
+    let p = std.json.Pull.new(bytes)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if std.json.key_eq(k, "online") { c.online = p.read_bool()? }
+        else if std.json.key_eq(k, "enabled") { read_flags(mut p, mut c.enabled)? }
+        else if std.json.key_eq(k, "show_hidden") { read_flags(mut p, mut c.show_hidden)? }
+        else if std.json.key_eq(k, "dark") { c.dark = p.read_bool()? }
+        else if std.json.key_eq(k, "privacy") { c.privacy = p.read_bool()? }
+        else if std.json.key_eq(k, "refresh_seconds") { c.refresh_seconds = p.read_u64()? }
+        else if std.json.key_eq(k, "alerts") { c.alerts = p.read_bool()? }
+        else if std.json.key_eq(k, "custom_homes") {
+            let i: u64 = 0
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) {
+                let homes = read_texts(mut p)?
+                if i < 6 { c.custom_homes[i] = homes }
+                i += 1
+            }
+        }
+        else if std.json.key_eq(k, "cursor_imports") { c.cursor_imports = read_texts(mut p)? }
+        else { p.skip_value()? }
+    }
+    let known = false
+    for every in REFRESH_INTERVALS { if every == c.refresh_seconds { known = true } }
+    if !known { c.refresh_seconds = REFRESH_SECONDS }
+    c
+}
+pub fn write_config(c: Config) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"online\":")
+    flag(mut out, c.online)
+    key(mut out, "enabled")
+    flags(mut out, c.enabled)
+    key(mut out, "show_hidden")
+    flags(mut out, c.show_hidden)
+    key(mut out, "dark")
+    flag(mut out, c.dark)
+    key(mut out, "privacy")
+    flag(mut out, c.privacy)
+    key(mut out, "refresh_seconds")
+    out.push_u64(c.refresh_seconds)
+    key(mut out, "alerts")
+    flag(mut out, c.alerts)
+    key(mut out, "custom_homes")
+    out.push_byte('[')
+    for i in 0..6 { if i > 0 { out.push_byte(',') }; texts(mut out, c.custom_homes[i]) }
+    out.push_byte(']')
+    key(mut out, "cursor_imports")
+    texts(mut out, c.cursor_imports)
+    out.push_byte('}')
+    std.json.format_pretty(out.to_str() ?? "") ?? ""
+}
+priv fn flags(mut out: std.bytes.Bytes, all: [bool]) {
+    out.push_byte('[')
+    for i in 0..all.len() { if i > 0 { out.push_byte(',') }; flag(mut out, all[i]) }
+    out.push_byte(']')
+}
+pub fn load_config() -> Config needs { std.sys.Fs, Variables, Native } fails { Failed } {
+    let path = own_file("settings.json")
+    if !exists(path) { return Config {} }
+    try { read_config(read_file(path, AUTH_BYTES)?.view_of())? } catch {
+        std.sys.IoError { .. } => fail Failed { why: "Settings could not be read" }
+        std.json.Bad { .. } => fail Failed { why: "Settings could not be read" }
+    }
+}
+pub fn save_config(c: Config) needs { std.sys.Fs, Variables, Native } fails { Failed } {
+    try { save_own("settings.json", write_config(c))? } catch { std.sys.IoError { .. } => fail Failed { why: "Settings could not be saved" } }
+}
+
+/// Where the main window was last placed, in logical pixels. Kept apart from settings so moving
+/// the window never counts as a settings change.
+@derive(Copy, Eq, Show)
+pub struct Place { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+pub fn load_place() -> Option<Place> needs { std.sys.Fs, Variables, Native } {
+    let p = try {
+        let bytes = read_file(own_file("window.json"), AUTH_BYTES)?
+        let c = std.json.Cursor.new(bytes.view_of())
+        Place { x: c.field("x")?.as_f64()?, y: c.field("y")?.as_f64()?, width: c.field("width")?.as_f64()?, height: c.field("height")?.as_f64()? }
+    } catch {
+        std.sys.IoError { .. } => return .None
+        std.json.Bad { .. } => return .None
+    }
+    if p.width >= 420.0 && p.height >= 400.0 && p.width <= 10000.0 && p.height <= 10000.0 { .Some(p) } else { .None }
+}
+pub fn save_place(p: Place) needs { std.sys.Fs, Variables, Native } fails { std.sys.IoError } {
+    save_own("window.json", "{\"x\":${number_text(p.x)},\"y\":${number_text(p.y)},\"width\":${number_text(p.width)},\"height\":${number_text(p.height)}}")?
+}

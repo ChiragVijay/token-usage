@@ -1,0 +1,59 @@
+/// Codex reads its own limits. This app asks the app server that OpenAI gives other programs, and
+/// never reads the login.
+namespace usage
+
+pub fn codex_limits(body: Json) -> Vec<Limit> {
+    let own = body.get("rateLimitsByLimitId").get("codex")
+    let bucket = if own.is_missing() { body.get("rateLimits") } else { own }
+    let limits: Vec<Limit> = []
+    for (name, usual) in [("primary", 300u64), ("secondary", 10080u64)] {
+        let data = bucket.get(name)
+        let minutes = if data.get("windowDurationMins").int() is .Some(m) && m >= 0 { m.to_u64() } else { usual }
+        let label = if minutes >= 43200 { "Monthly" } else if minutes >= 10080 { "Weekly" } else { "Session" }
+        if window(label, data.get("usedPercent").float(), data.get("resetsAt"), .Some(minutes)) is .Some(l) { limits.push(l) }
+    }
+    limits
+}
+/// OpenAI's internal plan keys, as its own pages name them.
+pub fn codex_plan(key: str) -> str {
+    if key == "prolite" { "Pro 100" } else if key == "pro" { "Pro 200" } else if key == "promax" { "Pro 500" }
+    else if key == "self_serve_business_prolite" { "Business Premium" } else if key == "self_serve_business_usage_based" { "Business" }
+    else if key == "enterprise_cbp_usage_based" { "Enterprise" } else { key.clone() }
+}
+priv fn is_second(line: str) -> bool { if parse(line) is .Some(v) { Json.of(v).get("id").int() == .Some(2) } else { false } }
+
+const CODEX_SIGNED_OUT: str = "Sign in with `codex login` to read ChatGPT limits"
+const CODEX_FAILED: str = "Codex could not read its limits just now. Refresh to try again."
+
+pub fn read_codex(program: str, home: str) -> Live needs { std.sys.Fs, Variables, std.sys.Clock, std.sys.Process, Native } fails { Refusal } {
+    let input = "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"token_usage\",\"title\":\"Token Usage\",\"version\":\"$VERSION\"}}}\n{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/rateLimits/read\"}\n"
+    let output = ask(Ask { program: program.clone(), args: ["app-server"], seconds: 45, set: ["CODEX_HOME=$home"], input }, { line => is_second(line) })?
+    for line in output.text.lines() {
+        if !is_second(line) { continue }
+        let answer = parse(line) ?? .Null
+        let answer = Json.of(answer)
+        let error = answer.get("error")
+        if !error.is_missing() {
+            let message = error.get("message").text() ?? ""
+            if message.contains("authentication required") { fail Refusal { why: CODEX_SIGNED_OUT, signed_out: true } }
+            // An older Codex does not know the question.
+            if error.get("code").int() == .Some(-32601) || message.contains("unknown variant") { fail Refusal { why: "Update the Codex command-line tool to read its limits." } }
+            fail Refusal { why: CODEX_FAILED }
+        }
+        let body = answer.get("result")
+        let limits = codex_limits(body)
+        if limits.is_empty() { fail Refusal { why: "This ChatGPT account did not report subscription limits" } }
+        let plan = body.get("rateLimitsByLimitId").get("codex").get("planType").token() ?? body.get("rateLimits").get("planType").token() ?? ""
+        return Live { limits, plan: if plan.is_empty() { .None } else { .Some(codex_plan(plan)) } }
+    }
+    fail Refusal { why: CODEX_FAILED }
+}
+pub fn fetch_codex(homes: Vec<str>) -> Live needs { std.sys.Fs, Variables, std.sys.Clock, std.sys.Process, Native } fails { Refusal } {
+    let .Some(program) = find_tool("codex") else { fail Refusal { why: "Install the Codex command-line tool to read its limits." } }
+    for i in 0..homes.len() {
+        // Codex refuses a home folder that is not there.
+        if !is_dir(homes[i]) || (i > 0 && !is_used(homes[i])) { continue }
+        match try read_codex(program, homes[i]) { .Ok(live) => return live, .Err(e) => if !e.signed_out { fail e.clone() } }
+    }
+    fail Refusal { why: CODEX_SIGNED_OUT, signed_out: true }
+}

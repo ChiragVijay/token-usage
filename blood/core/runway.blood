@@ -1,0 +1,88 @@
+/// When an allowance runs out at the pace used so far in its window.
+namespace usage
+
+/// Windows this short or shorter are sessions. Longer ones are the allowance that decides whether
+/// the week (or month) lasts.
+const SESSION_MAX_MINUTES: u64 = 1440
+/// A pace is read once this part of the window has passed: a tenth, about 17 hours of a week.
+/// One busy session right after a reset says little.
+const SETTLED_PART: i64 = 10
+/// Sooner than that, only when this much is already gone.
+const HEAVY_USE: f64 = 50.0
+/// Even then, less time than this is not a pace.
+const MIN_ELAPSED: i64 = 900_000_000_000
+/// Running out this close to the reset is too fine a line for a warning: a twentieth of the
+/// window, about 8 hours of a week or a day and a half of a month.
+const CLOSE_PART: i64 = 20
+/// But an allowance that is gone this soon is always worth one.
+const SOON: i64 = 43_200_000_000_000
+
+/// What the use so far says about an allowance.
+@derive(Copy, Eq, Show)
+pub enum Forecast {
+    /// Gone at this moment, which comes before the reset.
+    RunsOut(i64)
+    /// Gone at this moment, only shortly before the reset. One quiet day and it lasts.
+    Close(i64)
+    /// Still something left at the reset.
+    Lasts
+    /// The window has only just started.
+    TooEarly
+    /// The provider gives no reset, or not how long the window is.
+    Unknown
+}
+
+pub fn Limit.length(l: Limit) -> Option<i64> {
+    if l.minutes is .Some(m) && m < 100_000_000 { .Some(m.to_i64() * MINUTE) } else { .None }
+}
+pub fn Limit.is_session(l: Limit) -> bool { if l.minutes is .Some(m) { m <= SESSION_MAX_MINUTES } else { false } }
+
+/// The account's short session window, if it reports one.
+pub fn session(s: Status) -> Option<u64> {
+    for i in 0..s.limits.len() { if s.limits[i].is_session() { return .Some(i) } }
+    .None
+}
+priv fn spent(l: Limit) -> bool { l.credits is .Some(_) && l.remaining() <= 0.0 }
+
+/// The long allowance that binds first: the one that runs out soonest, else one that might, else
+/// the one with the least left. Credit balances count when nothing else does.
+pub fn binding(s: Status, now: i64) -> Option<u64> {
+    // Credit pools add up: a spent trial does not matter while another has credits.
+    let funded = false
+    for l in s.limits { if !l.is_session() && l.credits is .Some(_) && !spent(l) { funded = true } }
+    let best: Option<u64> = .None
+    let best_rank: i64 = 0
+    let best_at: i64 = 0
+    for i in 0..s.limits.len() {
+        let l = s.limits[i]
+        if l.is_session() || (funded && spent(l)) { continue }
+        let rank: i64 = 2
+        let at: i64 = 0
+        match forecast(l, now) {
+            .RunsOut(t) => { rank = 0; at = t }
+            .Close(t) => { rank = 1; at = t }
+            _ => {}
+        }
+        let better = if best is .Some(b) {
+            rank < best_rank || (rank == best_rank && (at < best_at || (at == best_at && l.remaining() < s.limits[b].remaining())))
+        } else { true }
+        if better { best = .Some(i); best_rank = rank; best_at = at }
+    }
+    best
+}
+
+/// Whether this allowance lasts at the average pace of its window so far.
+pub fn forecast(l: Limit, now: i64) -> Forecast {
+    let .Some(reset) = l.resets_at else { return .Unknown }
+    if reset <= now { return .Unknown }
+    if l.used_percent >= 100.0 { return .RunsOut(now) }
+    let .Some(length) = l.length() else { return .Unknown }
+    let elapsed = now - (reset - length)
+    let settled = elapsed >= length / SETTLED_PART
+    if elapsed < MIN_ELAPSED || (!settled && l.used_percent < HEAVY_USE) { return .TooEarly }
+    let per_second = l.used_percent / (elapsed / SECOND).to_f64()
+    let seconds = (100.0 - l.used_percent) / per_second
+    if seconds.is_nan() || seconds.is_infinite() || seconds > ((reset - now) / SECOND).to_f64() { return .Lasts }
+    let out = now + seconds.to_i64() * SECOND
+    if reset - out <= length / CLOSE_PART && out - now > SOON { .Close(out) } else { .RunsOut(out) }
+}

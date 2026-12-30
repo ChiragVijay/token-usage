@@ -1,0 +1,210 @@
+/// Local history: the readers of each tool share the cache and the rules for a failed read here.
+namespace usage
+
+priv struct Scan {
+    installations: Vec<str>
+    detected: bool
+    sources: u64 = 0
+    records: Map<str, Record> = Map.new()
+    notices: Vec<str> = []
+    saved: Option<SavedLimits> = .None
+    errors: u64 = 0
+    /// Older usage kept for a failed source; any fresh record replaces it.
+    retained: Set<str> = Set.new()
+    complete: Set<str> = Set.new()
+}
+/// Copied sessions repeat a record in several files. Keep the fullest copy, and always the same
+/// one, whatever order the files arrive in.
+priv fn wins(held: Record, new: Record) -> bool {
+    let (a, b) = (held.tokens.total(), new.tokens.total())
+    if a != b { return a > b }
+    if held.at != new.at { return held.at < new.at }
+    std.text.cmp(held.source, new.source) != .Greater
+}
+priv fn Scan.extend(mut s: Scan, move records: Vec<Record>) {
+    for r in move records {
+        let kept = s.retained.remove(r.id)
+        if !kept && s.records.get_view(r.id) is .Some(held) && wins(held, r) { continue }
+        s.records.insert(r.id.clone(), r)
+    }
+}
+priv fn Scan.preserve(mut s: Scan, previous: Vec<Record>, source: Option<str>) {
+    for r in previous {
+        if source is .Some(only) && r.source != only { continue }
+        if s.complete.contains(r.source) || s.records.contains(r.id) { continue }
+        let _ = s.retained.insert(r.id.clone())
+        s.records.insert(r.id.clone(), r.clone())
+    }
+}
+/// Fresh records win; a failed or incomplete source retains its older usage.
+priv fn Scan.accept(mut s: Scan, path: str, move read: Option<Parsed>, previous: Vec<Record>) {
+    let errors: u64 = 1
+    if move read is .Some(parsed) {
+        errors = parsed.skipped
+        if errors == 0 {
+            s.records.retain { _, r => r.source != path }
+            let _ = s.complete.insert(path.clone())
+        }
+        s.extend(parsed.records)
+    }
+    s.errors += errors
+    if errors > 0 { s.preserve(previous, .Some(path.clone())) }
+}
+/// A folder that can't be listed names no file to keep older usage for.
+priv fn Scan.lost(mut s: Scan, previous: Vec<Record>) { s.errors += 1; s.preserve(previous, .None) }
+
+/// Size and a digest of when it changed. Includes a database's log: its own time misses live writes.
+@derive(Copy, Eq) struct Mark { size: u64, modified: u64 }
+priv fn mark_of(path: str) -> Option<Mark> needs { std.sys.Fs } {
+    let digest = std.crypto.Sha256.new()
+    let size: u64 = 0
+    for (name, needed) in [(path.clone(), true), ("$path-wal", false)] {
+        match try stat_of(name) {
+            .Ok(st) => {
+                let out = std.bytes.Bytes.new()
+                out.push_u64_le(st.len)
+                out.push_u64_le(st.modified.ns.to_u64())
+                out.push_u64_le(0)
+                digest.update(out.view_of())
+                size += st.len
+            }
+            .Err(e) => { if needed || !(e.kind is .NotFound) { return .None }; digest.update(b"\x00") }
+        }
+    }
+    let d = digest.finish()
+    .Some(Mark { size, modified: std.bytes.load_u64_le(d, 0) })
+}
+priv fn stat_of(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat(path)?
+    if st.kind == .Symlink { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)? } else { st }
+}
+/// Caches only complete reads of sources that stayed unchanged throughout. The lock covers the
+/// cache, never reading an agent's own file. A cache that can't be used costs time, never the
+/// usage itself.
+priv fn read_cached(path: str, provider: Provider, store: Mutex<Db>) -> Option<Parsed> needs { std.sys.Fs, Native } {
+    let .Some(mark) = mark_of(path) else { return .None }
+    let held = store.with { mut db => cached(db, path, mark.size, mark.modified) }
+    if move held is .Some(c) { return .Some(Parsed { records: c.records, fork: c.fork }) }
+    let parsed: Parsed = match provider {
+        .Codex | .Claude => read_jsonl(path, provider) catch { std.sys.IoError { .. } => return .None }
+        .OpenCode => Parsed { records: opencode_history(path, false) catch { Failed { .. } => return .None } }
+        .Antigravity => antigravity_history(path) catch { Failed { .. } => return .None }
+        _ => return .None
+    }
+    if parsed.skipped == 0 && mark_of(path) == .Some(mark) { store.with { mut db => cache(db, path, mark.size, mark.modified, parsed) } }
+    .Some(parsed)
+}
+
+pub struct Read { pub path: str, pub parsed: Option<Parsed> }
+@derive(Copy, Eq) struct Use { at: i64, tokens: Tokens }
+/// A forked ChatGPT session starts with a copy of its parent's usage lines under new times and
+/// IDs. Drop that leading run: the parent's file already counts it.
+pub fn remove_copied(mut files: Vec<Read>) {
+    let forked = false
+    for f in files { if f.parsed is .Some(p) && p.fork is .Some(_) { forked = true } }
+    if !forked { return }
+    let sessions: Map<str, Vec<Use>> = Map.new()
+    for f in files {
+        if f.parsed is .Some(p) && p.records.get_view(0) is .Some(first) {
+            let used: Vec<Use> = []
+            for r in p.records { used.push(Use { at: r.at, tokens: r.tokens }) }
+            let longer = if sessions.get_view(first.session) is .Some(held) { held.len() < used.len() } else { true }
+            if longer { sessions.insert(first.session.clone(), used) }
+        }
+    }
+    for i in 0..files.len() {
+        let drop = copied_lines(files[i], sessions)
+        if drop > 0 && std.mem.take(mut files[i].parsed) is .Some(p) {
+            let rest: Vec<Record> = []
+            let n: u64 = 0
+            for r in move p.records { if n >= drop { rest.push(r) }; n += 1 }
+            files[i].parsed = .Some(Parsed { records: rest, skipped: p.skipped, fork: p.fork })
+        }
+    }
+}
+/// How many records at a session's start came with the copy.
+priv fn copied_lines(f: Read, sessions: Map<str, Vec<Use>>) -> u64 {
+    let .Some(p) = f.parsed else { return 0 }
+    let .Some(fork) = p.fork else { return 0 }
+    let .Some(all) = sessions.get_view(fork.parent) else { return 0 }
+    let parent: Vec<Tokens> = []
+    for u in all { if u.at <= fork.at { parent.push(u.tokens) } }
+    let start: u64 = 0
+    while start < parent.len() && start < p.records.len() && p.records[start].tokens == parent[start] { start += 1 }
+    // After a compaction only the parent's latest lines are copied.
+    let end = std.num.min(p.records.len(), parent.len())
+    while end > 0 {
+        let same = true
+        for i in 0..end { if p.records[i].tokens != parent[parent.len() - end + i] { same = false; break } }
+        if same { break }
+        end -= 1
+    }
+    std.num.max(start, end)
+}
+
+/// Every session file below a folder. Links are not followed.
+priv fn session_files(folder: str, mut out: Vec<str>, mut failed: u64) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => { failed += 1; return } }
+    for e in entries {
+        let path = std.path.join(folder, e.name)
+        if e.kind == .Dir { session_files(path, mut out, mut failed) } else if e.kind == .File && e.name.ends_with(".jsonl") { out.push(path) }
+    }
+}
+
+priv fn scan_local(provider: Provider, config: Config, folders: Vec<str>, store: Mutex<Db>, previous: Vec<Record>) -> Scan needs { std.sys.Fs, Variables, std.sys.Clock, Native } {
+    let installations = detect(provider, folders)
+    let s = Scan { detected: !installations.is_empty(), installations }
+    match provider {
+        .Kiro => match try kiro_saved(folders) { .Ok(saved) => s.saved = saved.clone(), .Err(_) => s.lost(previous) }
+        .Antigravity | .OpenCode => {
+            match try { if provider == .OpenCode { opencode_databases(folders)? } else { antigravity_databases(folders)? } } {
+                .Ok(paths) => for path in paths { s.sources += 1; s.accept(path, read_cached(path, provider, store), previous) }
+                .Err(_) => s.lost(previous)
+            }
+        }
+        .Codex | .Claude => {
+            if provider == .Codex {
+                match try opencode_databases(homes(.OpenCode, config)) {
+                    .Ok(paths) => for path in paths {
+                        // This reads the same database for other records, so it can't share the
+                        // cache of OpenCode's own history.
+                        let read = (try opencode_history(path, true)).ok()
+                        if read is .Some(r) && !r.is_empty() { s.sources += 1; s.detected = true }
+                        s.accept(path, if move read is .Some(records) { .Some(Parsed { records }) } else { .None }, previous)
+                    }
+                    .Err(_) => s.lost(previous)
+                }
+            }
+            let files: Vec<Read> = []
+            for home in folders {
+                for part in (if provider == .Codex { ["sessions", "archived_sessions"] } else { ["projects", ""] }) {
+                    let root = under(home, part)
+                    if part.is_empty() || !exists(root) { continue }
+                    let paths: Vec<str> = []
+                    let failed: u64 = 0
+                    session_files(root, mut paths, mut failed)
+                    for _ in 0..failed { s.lost(previous) }
+                    for path in paths { s.sources += 1; files.push(Read { parsed: read_cached(path, provider, store), path: path.clone() }) }
+                }
+            }
+            remove_copied(mut files)
+            for f in move files { s.accept(f.path, f.parsed, previous) }
+        }
+        .Cursor => {
+            for path in config.cursor_imports {
+                let read = (try read_cursor_csv(path)).ok()
+                if read is .Some(_) { s.sources += 1 }
+                s.accept(path, if move read is .Some(records) { .Some(Parsed { records }) } else { .None }, previous)
+            }
+            if config.cursor_imports.is_empty() && !config.online {
+                s.extend(previous.clone())
+                if !previous.is_empty() { s.sources = 1 }
+            }
+        }
+    }
+    if s.errors > 0 {
+        let what = if s.errors == 1 { "1 file or line" } else { "${s.errors} files or lines" }
+        s.notices.push("${provider.account_name()}: $what of its history could not be read, so its usage may read too low. Refresh to retry.")
+    }
+    s
+}

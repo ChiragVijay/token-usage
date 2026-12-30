@@ -1,0 +1,139 @@
+/// Where the tools keep their data, and whether they are on this computer.
+namespace usage
+
+/// Distinct folders, in the order given.
+priv fn distinct(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for p in paths { let real = resolved(p); if !p.is_empty() && !out.contains(real) { out.push(real) } }
+    out
+}
+priv fn under(folder: str, rest: str) -> str { std.path.join(folder, if windows() { rest.replace("/", "\\") } else { rest.clone() }) }
+
+/// The folders a tool's history and settings may be in, its own first.
+pub fn homes(provider: Provider, config: Config) -> Vec<str> needs { std.sys.Fs, Variables, Native } {
+    let custom = config.custom_homes[provider.index()].clone()
+    if variable("TOKEN_USAGE_${std.text.ascii_upper_str(provider.key())}_HOME") is .Some(root) {
+        let paths: Vec<str> = [root]
+        paths.append_move(move custom)
+        return distinct(paths)
+    }
+    let home = home_dir()
+    let paths: Vec<str> = []
+    match provider {
+        .Codex => paths.push(variable("CODEX_HOME") ?? under(home, ".codex"))
+        .Claude => {
+            paths.push(variable("CLAUDE_CONFIG_DIR") ?? under(home, ".claude"))
+            // Claude Code 1.0.30 moved its history here for a while.
+            if variable("CLAUDE_CONFIG_DIR") is .None { paths.push(under(xdg_config(home), "claude")) }
+        }
+        .Cursor => {
+            paths.push(if windows() { under(variable("APPDATA") ?? under(home, "AppData/Roaming"), "Cursor") } else { under(home, ".cursor") })
+            paths.push(under(home, ".cursor"))
+            paths.push(under(xdg_config(home), "cursor"))
+        }
+        .Kiro => {
+            paths.push(under(config_dir(), "Kiro"))
+            paths.push(under(home, ".kiro"))
+            paths.push(under(home, ".aws/sso/cache"))
+            // The Windows command-line tool uses Local rather than roaming app data.
+            paths.push(under(local_data_dir(), if windows() { "Kiro-Cli" } else { "kiro-cli" }))
+            paths.push(under(roaming_dir(), "kiro-cli"))
+            paths.push(under(home, ".local/share/kiro-cli"))
+            paths.push(under(roaming_dir(), "amazon-q"))
+        }
+        .Antigravity => {
+            paths.push(under(config_dir(), "Antigravity"))
+            paths.push(under(config_dir(), "Antigravity IDE"))
+            paths.push(under(home, ".gemini/antigravity-cli"))
+            for entry in listed(under(home, ".gemini")) { if entry.name.starts_with("antigravity") { paths.push(under(under(home, ".gemini"), entry.name)) } }
+        }
+        .OpenCode => paths.push(variable("OPENCODE_DATA_DIR") ?? under(variable("XDG_DATA_HOME") ?? under(home, ".local/share"), "opencode"))
+    }
+    paths.append_move(move custom)
+    distinct(paths)
+}
+priv fn xdg_config(home: str) -> str needs { Variables } { variable("XDG_CONFIG_HOME") ?? under(home, ".config") }
+pub fn listed(folder: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { std.sys.Fs.list(folder) ?? [] }
+
+/// The databases in a folder whose names start and end like this. Fails when the folder is
+/// there and can't be read.
+pub fn files_named(folder: str, prefix: str, suffix: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { kind, path } => { if kind is .NotFound { return out }; fail std.sys.IoError { kind, path } } }
+    for e in entries {
+        if e.name.starts_with(prefix) && e.name.ends_with(suffix) {
+            let path = under(folder, e.name)
+            if is_file(path) { out.push(path) }
+        }
+    }
+    out
+}
+pub fn search_path() -> Vec<str> needs { Variables } {
+    let out: Vec<str> = []
+    for folder in (variable("PATH") ?? "").split(if windows() { ";" } else { ":" }) {
+        let folder = folder.replace("\"", "")
+        if !folder.is_empty() { out.push(folder) }
+    }
+    out
+}
+
+/// Signs of a tool on this computer. It looks at files only, and never starts a tool or reads
+/// a login.
+pub fn detect(provider: Provider, homes: Vec<str>) -> Vec<str> needs { std.sys.Fs, Variables, Native } {
+    let found: Vec<str> = []
+    let markers: Vec<str> = match provider {
+        .Codex => ["auth.json", "config.toml", "sessions", "archived_sessions"]
+        .Claude => [".credentials.json", "settings.json", "projects"]
+        .Cursor => ["auth.json", "cli-config.json", "User/globalStorage/state.vscdb", "User/settings.json"]
+        .Kiro => ["data.sqlite3", "kiro-auth-token.json", "settings/cli.json", "crew/config.json", "User/globalStorage/state.vscdb"]
+        .Antigravity => ["conversations", "User/globalStorage/state.vscdb"]
+        .OpenCode => ["auth.json", "opencode.db", "opencode-next.db", "storage/message"]
+    }
+    for home in homes {
+        let used = provider == .OpenCode && !(files_named(home, "opencode", ".db") ?? []).is_empty()
+        for m in markers { if used { break }; used = exists(under(home, m)) }
+        if used { found.push(home.clone()) }
+    }
+    let commands: Vec<str> = match provider {
+        .Codex => ["codex"], .Claude => ["claude"], .Cursor => ["cursor", "cursor-agent", "agent"], .Kiro => ["kiro", "kiro-cli", "kirocrew"]
+        .Antigravity => ["antigravity", "agy"], .OpenCode => ["opencode"]
+    }
+    let home = home_dir()
+    let folders = search_path()
+    for f in [".local/bin", ".cargo/bin", ".claude/local", ".cursor/bin"] { folders.push(under(home, f)) }
+    let endings: Vec<str> = if windows() { [".exe", ".cmd", ".ps1", ".bat", ""] } else { [""] }
+    for folder in folders {
+        for command in commands {
+            for ending in endings {
+                let path = under(folder, "$command$ending")
+                // Generic `agent` is only a Cursor signal when its path identifies Cursor.
+                if is_file(path) && (command != "agent" || std.text.lower(resolved(path)).contains("cursor")) { found.push(path) }
+            }
+        }
+    }
+    let programs: Vec<str> = []
+    for name in ["ProgramFiles", "ProgramFiles(x86)"] { if variable(name) is .Some(p) { programs.push(p) } }
+    let data = local_data_dir()
+    if provider == .Codex {
+        // Store installations may have no CLI alias or history until first launch.
+        for root in programs {
+            let store = under(root, "WindowsApps")
+            for e in listed(store) { if std.text.lower(e.name).starts_with("openai.codex_") && is_dir(under(store, e.name)) { found.push(under(store, e.name)) } }
+        }
+    }
+    if provider != .Codex && provider != .Claude {
+        programs.push(under(data, "Programs"))
+        for root in programs {
+            let path = under(root, "${provider.name()}/${provider.name()}.exe")
+            if is_file(path) { found.push(path) }
+            let crew = under(root, "KiroCrew/KiroCrew.exe")
+            if provider == .Kiro && is_file(crew) { found.push(crew) }
+        }
+    }
+    let cli = under(data, "Kiro-Cli/kiro-cli.exe")
+    if provider == .Kiro && is_file(cli) { found.push(cli) }
+    found.sort()
+    let out: Vec<str> = []
+    for f in found { if !out.contains(f) { out.push(f.clone()) } }
+    out
+}

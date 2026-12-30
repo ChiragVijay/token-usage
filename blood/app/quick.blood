@@ -1,0 +1,117 @@
+/// The quick view: the same bands as the window, sized for a glance.
+namespace token_usage.app
+
+pub const QUICK_W: f32 = 380.0
+pub const QUICK_H: f32 = 580.0
+const INNER: f32 = 344.0
+
+/// One tool in the quick view.
+struct Glance { provider: usage.Provider, note: str, alarm: bool = false, value: str, share: f32 }
+
+pub fn quick_view(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+    let t = s.theme()
+    let root = v.style(ui.Style { bg: some(t.bg), border_w: 1.0, border: some(t.line) })
+    v.col("quick", ui.Box { h: .Fill, style: root, pad: ui.Insets.all(1.0) }) { mut v =>
+        if s.first_run() {
+            let words = welcome_words(s)
+            v.col("welcome", ui.Box { h: .Fill, justify: .Center, gap: 14.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+                quick_words(s, mut v, words)
+                main_button(s, mut v, "check", "Check again", .Refresh)
+            }
+        } else { glances(s, mut v) }
+        v.row("foot", ui.Box { h: fixed(52.0), align: .Center, gap: 6.0, pad: ui.Insets { left: 18.0, right: 10.0 } }) { mut v =>
+            say(mut v, "updated", updated(s), CAPTION, FIGURES, t.faint)
+            v.space()
+            ghost_button(s, .Quick, mut v, "refresh", .Refresh, "Refresh", false, .Refresh)
+            let st = v.style(ui.Style { bg: some(t.well), hover_bg: some(mix(t.ink, t.bg, 0.1)), radius: RADIUS, pad: ui.Insets.xy(14.0, 0.0) })
+            v.row("open", ui.Box { w: .Hug, h: fixed(32.0), align: .Center, style: st }) { mut v =>
+                v.on_click(.OpenMain)
+                say(mut v, "text", "Open window", 14.0, BOLD, t.ink)
+            }
+        }
+    }
+}
+priv fn quick_words(s: State, mut v: ui.View<Msg>, words: usage.Words) {
+    let t = s.theme()
+    v.col("words", ui.Box { gap: 2.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        write(mut v, "title", words.title, 20.0, FIGURES_BOLD, t.ink)
+        write(mut v, "note", words.note, 14.0, REGULAR, t.muted)
+    }
+}
+priv fn glances(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+    let t = s.theme()
+    let rows: Vec<Glance> = []
+    let words = if s.pocket_mode == .Limits { limit_glances(s, mut rows) } else { flow_glances(s, mut rows, s.pocket_mode == .Cost) }
+    v.col("glance", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 14.0 } }) { mut v =>
+        pills(s, mut v, "mode", ["Limits", "Cost", "Tokens"], mode_index(s.pocket_mode), 30.0, .Fill, { i => .PocketMode(MODES[i]) })
+        quick_words(s, mut v, words)
+        v.scroll("rows", ui.Box { h: .Fill, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            if rows.is_empty() { say(mut v, "empty", if s.loading { "Loading history" } else { "Nothing used yet today" }, 14.0, REGULAR, t.muted) }
+            for r in rows { glance(s, mut v, r) }
+        }
+    }
+}
+priv fn limit_glances(s: State, mut out: Vec<Glance>) -> usage.Words needs { std.sys.Clock } {
+    let hidden = s.config.privacy
+    for r in s.limit_rows() {
+        let left: Option<f64> = if hidden { .None } else { r.left(s.now) }
+        out.push(Glance {
+            provider: r.provider, note: if hidden { "Hidden" } else { r.says(s.now, true) }, alarm: !hidden && r.alarm(s.now)
+            value: if left is .Some(x) { usage.percent(x) } else if hidden { usage.HIDDEN.clone() } else { usage.EMPTY.clone() }, share: (left ?? 0.0).to_f32() / 100.0
+        })
+    }
+    // The rows below already say when. The note keeps what they do not.
+    let words = limits_words(s)
+    let parts = words.note.split(". ")
+    usage.Words { title: words.title.clone(), note: parts[parts.len() - 1].clone() }
+}
+/// Today's cost or tokens.
+priv fn flow_glances(s: State, mut out: Vec<Glance>, cost: bool) -> usage.Words {
+    let a = s.today.value
+    let sum = measure(a.totals, cost)
+    let list: Vec<Part> = []
+    for p in s.live.providers { if s.config.lists(p) && a.providers[p.provider.index()].events > 0 { list.push(Part { provider: p.provider, value: measure(a.providers[p.provider.index()], cost) }) } }
+    sort_parts(mut list)
+    for part in list {
+        let totals = a.providers[part.provider.index()]
+        out.push(Glance { provider: part.provider, note: s.sessions(totals), value: figure(s, totals, cost), share: if s.config.privacy || sum <= 0.0 { 0.0 } else { (part.value / sum).to_f32() } })
+    }
+    usage.Words { title: if cost { "${s.spend(a.totals)} today" } else { "${s.number(a.totals.tokens.total())} tokens today" }, note: "${s.sessions(a.totals)} so far" }
+}
+priv fn glance(s: State, mut v: ui.View<Msg>, r: Glance) {
+    let t = s.theme()
+    let colors = band(r.provider, s.config.dark)
+    let ink = if r.alarm { t.danger } else { t.muted }
+    v.col(r.provider.key(), ui.Box { h: fixed(60.0), justify: .Center, gap: 5.0 }) { mut v =>
+        v.row("words", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            write(mut v, "name", r.provider.account_name(), BODY, BOLD, t.ink)
+            say(mut v, "note", r.note, CAPTION, if r.alarm { FIGURES_BOLD } else { FIGURES }, ink)
+            v.row("value", ui.Box { w: .Hug, min_w: 42.0, justify: .End }) { mut v => say(mut v, "text", r.value, 16.0, FIGURES_BOLD, t.ink) }
+        }
+        let st = v.style(ui.Style { bg: some(colors.track), radius: 6.0, clip_children: true })
+        let share = std.num.clamp(r.share, 0.0, 1.0)
+        v.stack("bar", ui.Box { w: fixed(INNER - 2.0), h: fixed(18.0), style: st }) { mut v =>
+            if share > 0.0 {
+                let w = std.num.max(share * (INNER - 2.0), 4.0)
+                block(mut v, 0.0, 0.0, w, 18.0, colors.fill)
+                if share <= 0.985 { block(mut v, w - 3.0, 0.0, 3.0, 18.0, colors.edge) }
+            }
+        }
+    }
+}
+/// Above or below the tray icon, kept on its screen. Without the icon's place it sits in the
+/// corner where the tray usually is. All in the window's own units.
+pub fn quick_place(icon: ui.Rect, screen: ui.Rect) -> ui.app.Point {
+    let gap: f32 = 8.0
+    let (right, bottom) = (screen.x + screen.w, screen.y + screen.h)
+    let x = right - QUICK_W - 12.0
+    let y = bottom - QUICK_H - 60.0
+    if icon.w > 0.0 {
+        x = icon.x + icon.w / 2.0 - QUICK_W / 2.0
+        y = if icon.y < screen.y + screen.h / 2.0 { icon.y + icon.h + gap } else { icon.y - QUICK_H - gap }
+    }
+    ui.app.Point {
+        x: std.num.max(std.num.min(x, right - QUICK_W - gap), screen.x + gap)
+        y: std.num.max(std.num.min(y, bottom - QUICK_H - gap), screen.y + gap)
+    }
+}

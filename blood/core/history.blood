@@ -1,0 +1,398 @@
+/// Usage in the session files of Claude Code and ChatGPT, and in Cursor's CSV export.
+namespace usage
+
+/// Token counts inside a record ID. The format is fixed: IDs outlive app updates, and a changed
+/// one would count saved account history twice.
+pub fn token_key(t: Tokens) -> str {
+    "Tokens { input: ${t.input}, output: ${t.output}, cache_read: ${t.cache_read}, cache_write: ${t.cache_write} }"
+}
+pub fn id_time(at: i64) -> str {
+    let out = std.bytes.Bytes.with_capacity(40)
+    push_time(mut out, at, true)
+    out.to_str() ?? ""
+}
+/// The folder's own name, so a project reads the same whichever tool was used in it.
+pub fn project(path: str) -> str {
+    let p: [u8] = path
+    let end = p.len()
+    while end > 0 && (p[end - 1] == '/' || p[end - 1] == '\\') { end -= 1 }
+    let start = end
+    while start > 0 && p[start - 1] != '/' && p[start - 1] != '\\' { start -= 1 }
+    path[start..end].clone()
+}
+/// A file's name without its folder and extension.
+pub fn stem(path: str) -> str {
+    let name = project(path)
+    if (try name.rfind(".")).ok() is .Some(dot) && dot > 0 { name[0..dot].clone() } else { name }
+}
+
+/// The session a file was copied from, and when. The copy repeats the parent's usage lines,
+/// which must not count again.
+@derive(Eq, Show)
+pub struct Fork { pub parent: str, pub at: i64 }
+
+pub struct Parsed {
+    pub records: Vec<Record> = []
+    /// Lines that could not be read.
+    pub skipped: u64 = 0
+    /// Set when this ChatGPT session started as a copy of another one.
+    pub fork: Option<Fork> = .None
+}
+
+/// Codex counts cache reads and writes inside `input_tokens`, and reasoning inside `output_tokens`.
+priv fn codex_tokens(n: std.json.DocNode) -> Tokens {
+    let read = node_uint(n, "cached_input_tokens")
+    let write = node_uint(n, "cache_write_input_tokens")
+    Tokens {
+        input: node_uint(n, "input_tokens").saturating_sub(read).saturating_sub(write)
+        output: node_uint(n, "output_tokens"), cache_read: read, cache_write: write
+    }
+}
+/// Claude lists cache reads and writes beside `input_tokens`, not inside it.
+priv fn claude_tokens(n: std.json.DocNode) -> Tokens {
+    let (hour, five): (u64, u64) = (0, 0)
+    if n.get("cache_creation") is .Some(split) {
+        hour = node_uint(split, "ephemeral_1h_input_tokens")
+        five = node_uint(split, "ephemeral_5m_input_tokens")
+    }
+    let write = if n.get("cache_creation_input_tokens") is .Some(w) && !w.is_null() { node_uint(n, "cache_creation_input_tokens") } else { hour.saturating_add(five) }
+    Tokens {
+        input: node_uint(n, "input_tokens"), output: node_uint(n, "output_tokens")
+        cache_read: node_uint(n, "cache_read_input_tokens"), cache_write: write, cache_write_1h: std.num.min(hour, write)
+    }
+}
+/// Keeps one record per ID in the order the IDs first appear, with the fullest usage.
+priv struct Unique { records: Vec<Record> = [], places: Map<str, u64> = Map.new() }
+priv fn Unique.add(mut u: Unique, move r: Record) {
+    if u.places.lookup(r.id) is .Some(at) {
+        if u.records[at].tokens.total() <= r.tokens.total() { u.records[at] = r }
+    } else {
+        u.places.insert(r.id.clone(), u.records.len())
+        u.records.push(r)
+    }
+}
+priv fn delta(new: Tokens, old: Tokens) -> Tokens {
+    Tokens {
+        input: new.input.saturating_sub(old.input), output: new.output.saturating_sub(old.output)
+        cache_read: new.cache_read.saturating_sub(old.cache_read), cache_write: new.cache_write.saturating_sub(old.cache_write)
+    }
+}
+
+priv struct Reading {
+    provider: Provider
+    path: str
+    model: str = "unknown"
+    session: str
+    cwd: str = ""
+    previous: Tokens = Tokens {}
+    previous_total: Option<u64> = .None
+    identified: bool = false
+    speed: Option<str> = .None
+    claude: Unique = Unique {}
+    /// When each reply without a request ID was first written.
+    first_written: Map<str, i64> = Map.new()
+    /// Newer sessions report each response in token_usage_record. Older ones only write
+    /// cumulative token_count snapshots. A file can carry both for the same responses, so the
+    /// two sets are never added together.
+    codex_usage: Unique = Unique {}
+    codex_counts: Vec<Record> = []
+    skipped: u64 = 0
+    fork: Option<Fork> = .None
+}
+
+const LINE_BYTES: u64 = 8_388_608
+priv const CHUNK: u64 = 1_048_576
+
+priv fn holds(d: [u8], what: str) -> bool { std.bytes.find(d, 0, d.len(), what) < d.len() }
+/// Quotes inside a message are escaped, so what someone wrote never looks like these.
+priv fn has_usage(piece: [u8]) -> bool {
+    holds(piece, "\"usage\"") || holds(piece, "\"token_count\"") || holds(piece, "\"token_usage_record\"")
+}
+
+pub fn read_jsonl(path: str, provider: Provider) -> Parsed needs { std.sys.Fs } fails { std.sys.IoError } {
+    let r = Reading { provider, path: path.clone(), session: stem(path) }
+    let doc = std.json.Doc.new()
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    let held = std.bytes.Bytes.with_capacity(CHUNK + CHUNK)
+    let offset: u64 = 0
+    // Set while passing over a line that is too long to parse to its end.
+    let (long, found): (bool, bool) = (false, false)
+    let searched: u64 = 0
+    let ended = false
+    while !ended {
+        let got = std.sys.Fs.read_at(file, offset, CHUNK, mut held)?
+        offset += got
+        ended = got == 0
+        let start: u64 = 0
+        while start < held.len() {
+            let nl = std.bytes.find_byte(held.view_of(), std.num.max(start, searched), held.len(), '\n')
+            let whole = nl < held.len()
+            if !whole && !ended { searched = held.len(); break }
+            let end = if whole { nl } else { held.len() }
+            let line = held.view_of()[start..end]
+            if long {
+                if found || has_usage(line) { r.skipped += 1 }
+                long = false
+                found = false
+            } else if end + 1 - start > LINE_BYTES + 1 {
+                // A pasted picture makes a line this long and carries no usage, so it does not
+                // make the file incomplete.
+                if has_usage(line) { r.skipped += 1 }
+            } else { r.line(line, mut doc) }
+            start = end + 1
+            searched = start
+        }
+        start = std.num.min(start, held.len())
+        if !ended && held.len() - start > LINE_BYTES + 1 {
+            found = found || has_usage(held.view_of()[start..])
+            long = true
+            // A mark can lie across two pieces.
+            start = held.len() - 32
+        }
+        held.consume(start)
+        searched = searched.saturating_sub(start)
+    }
+    r.finish()
+}
+
+priv fn Reading.line(mut r: Reading, line: [u8], mut doc: std.json.Doc) {
+    if blank(line) { return }
+    let ok = try { doc.parse_bytes_into(line)?; true } catch { std.json.Bad { .. } => false }
+    if !ok { r.skipped += 1; return }
+    if r.provider == .Codex { r.codex(doc.root()) } else if r.provider == .Claude { r.claude_line(doc.root()) }
+}
+priv fn blank(line: [u8]) -> bool {
+    for b in line { if b > ' ' { return false } }
+    true
+}
+priv fn time_at(v: std.json.DocNode) -> Option<i64> { date(node_text(v, "timestamp")) }
+
+priv fn Reading.codex(mut r: Reading, v: std.json.DocNode) {
+    let .Some(payload) = v.get("payload") else { return }
+    // A forked session repeats its parent's header after its own.
+    if node_is(v, "type", "session_meta") && !r.identified {
+        r.identified = true
+        let id = node_text(payload, "id")
+        if !id.is_empty() { r.session = id }
+        r.cwd = project(node_text(payload, "cwd"))
+        // With `history_base` the parent's lines stay in the parent's file.
+        let whole = if payload.get("history_base") is .Some(base) { base.is_null() } else { true }
+        let parent = parent_of(payload)
+        if whole && !parent.is_empty() && time_at(v) is .Some(at) { r.fork = .Some(Fork { parent, at }) }
+        let model = node_text(payload, "model")
+        if !model.is_empty() { r.model = model }
+    }
+    if node_is(v, "type", "turn_context") {
+        let model = node_text(payload, "model")
+        if !model.is_empty() { r.model = model }
+    }
+    if node_is(payload, "type", "thread_settings_applied") && payload.get("thread_settings") is .Some(settings) && settings.get("service_tier") is .Some(tier) {
+        let tier = tier.as_str() ?? ""
+        r.speed = if tier == "priority" || tier == "fast" || tier == "flex" || tier == "ultrafast" { .Some(tier) } else { .None }
+    }
+    if node_is(v, "type", "token_usage_record") {
+        let .Some(at) = time_at(v) else { r.skipped += 1; return }
+        let .Some(usage) = payload.get("usage") else { return }
+        if !usage.is_object() { return }
+        let tokens = codex_tokens(usage)
+        if tokens.total() == 0 { return }
+        let response = node_text(payload, "response_id")
+        // Replayed responses keep this id, including across session files.
+        let id = if response.is_empty() { hash("codex-usage:${r.session}:${id_time(at)}:${token_key(tokens)}") } else { hash("codex-usage:$response") }
+        let model = node_text(payload, "model")
+        let record = r.record(id, at, if model.is_empty() { r.model } else { model }, tokens)
+        r.codex_usage.add(record)
+        return
+    }
+    if !node_is(payload, "type", "token_count") { return }
+    let .Some(at) = time_at(v) else { r.skipped += 1; return }
+    let .Some(info) = payload.get("info") else { return }
+    if info.is_null() { return }
+    let tokens = Tokens {}
+    if info.get("total_token_usage") is .Some(total) && total.is_object() {
+        let current = codex_tokens(total)
+        let count = std.num.max(node_uint(total, "total_tokens"), current.total())
+        if r.previous_total == .Some(count) { return }
+        // The first total can include usage that an earlier file recorded.
+        let restarted = if r.previous_total is .Some(old) { count < old } else { true }
+        tokens = if !restarted { delta(current, r.previous) } else if info.get("last_token_usage") is .Some(last) && last.is_object() { codex_tokens(last) } else { current }
+        r.previous = current
+        r.previous_total = .Some(count)
+    } else if info.get("last_token_usage") is .Some(last) && last.is_object() {
+        tokens = codex_tokens(last)
+    } else { return }
+    if tokens.total() == 0 { return }
+    let total = if r.previous_total is .Some(n) { "Some($n)" } else { "None" }
+    let id = hash("codex:${r.session}:${id_time(at)}:$total:${token_key(tokens)}")
+    let record = r.record(id, at, r.model, tokens)
+    r.codex_counts.push(record)
+}
+priv fn parent_of(payload: std.json.DocNode) -> str {
+    if payload.get("forked_from_id") is .Some(id) && id.as_str() is .Some(id) { return id }
+    if payload.get("source") is .Some(source) && source.get("subagent") is .Some(agent) && agent.get("thread_spawn") is .Some(spawn) {
+        node_text(spawn, "parent_thread_id")
+    } else { "" }
+}
+priv fn Reading.record(r: Reading, id: str, at: i64, model: str, tokens: Tokens) -> Record {
+    Record {
+        id: id.clone(), provider: r.provider, at, model: model.clone(), session: r.session.clone(), project: r.cwd.clone()
+        tokens, speed: r.speed.clone(), source: r.path.clone()
+    }
+}
+
+priv fn Reading.claude_line(mut r: Reading, outer: std.json.DocNode) {
+    // Older versions copied subagent replies into the parent as progress lines.
+    if node_is(outer, "type", "progress") {
+        if outer.get("data") is .Some(data) && data.get("message") is .Some(inner) { r.reply(inner, outer) }
+    } else { r.reply(outer, outer) }
+}
+priv fn either(v: std.json.DocNode, outer: std.json.DocNode, key: str) -> str {
+    let own = node_text(v, key)
+    if own.is_empty() { node_text(outer, key) } else { own }
+}
+priv fn Reading.reply(mut r: Reading, v: std.json.DocNode, outer: std.json.DocNode) {
+    if !node_is(v, "type", "assistant") { return }
+    let .Some(message) = v.get("message") else { return }
+    let .Some(usage) = message.get("usage") else { return }
+    if !usage.is_object() { return }
+    let .Some(at) = date(either(v, outer, "timestamp")) else { r.skipped += 1; return }
+    let message_id = node_text(message, "id")
+    let own_session = either(v, outer, "sessionId")
+    let session = if own_session.is_empty() { r.session.clone() } else { own_session }
+    let request = node_text(v, "requestId")
+    let identity = if message_id.is_empty() { node_text(v, "uuid") } else { message_id.clone() }
+    let id = if identity.is_empty() {
+        hash("claude:$session:${id_time(at)}:${usage.encode()}")
+    } else if message_id.starts_with("msg_") && message_id.len() >= 20 {
+        // Forks and side conversations repeat a reply under a new request ID.
+        hash("claude:$message_id")
+    } else if !message_id.is_empty() && request.is_empty() {
+        // Some gateways give replies in separate sessions the same ID. A copy of a session keeps
+        // the times too, so those tell them apart.
+        let first = if r.first_written.lookup(message_id) is .Some(first) { first } else { r.first_written.insert(message_id.clone(), at); at }
+        hash("claude:$message_id:${id_time(first)}")
+    } else { hash("claude:$identity:$request") }
+    let tokens = claude_tokens(usage)
+    let cost: Option<f64> = if v.get("costUSD") is .Some(c) && c.as_f64() is .Some(c) && c >= 0.0 && !c.is_infinite() { .Some(c) } else { .None }
+    if tokens.total() == 0 && cost is .None { return }
+    let model = node_text(message, "model")
+    let record = Record {
+        id, provider: .Claude, at, model: if model.is_empty() { "unknown" } else { model }, session, project: project(either(v, outer, "cwd"))
+        tokens, speed: if node_is(usage, "speed", "fast") { .Some("fast") } else { .None }, reported_cost: cost, source: r.path.clone()
+    }
+    // An advisor's tokens bill at its own model's rate and are not part of the reply's totals.
+    if tokens.total() > 0 && usage.get("iterations") is .Some(all) {
+        let each = all.elems()
+        let index: u64 = 0
+        while each.next(all) is .Some(advisor) {
+            let i = index
+            index += 1
+            if !node_is(advisor, "type", "advisor_message") { continue }
+            let used = claude_tokens(advisor)
+            let model = node_text(advisor, "model")
+            if used.total() == 0 || model.is_empty() { continue }
+            r.claude.add(Record { id: hash("claude-advisor:${record.id}:$i"), model, tokens: used, speed: .None, reported_cost: .None, ..record.clone() })
+        }
+    }
+    // Streaming content blocks repeat the same message. Keep the fullest usage.
+    r.claude.add(record)
+}
+priv fn total_of(records: Vec<Record>) -> u64 {
+    let sum: u64 = 0
+    for r in records { sum = sum.saturating_add(r.tokens.total()) }
+    sum
+}
+priv fn Reading.finish(move r: Reading) -> Parsed {
+    // Keep the fuller account. Summing them doubles a session that writes both.
+    let by_response = !r.codex_usage.records.is_empty() && total_of(r.codex_usage.records) >= total_of(r.codex_counts)
+    let records = if r.provider == .Claude { std.mem.take(mut r.claude.records) } else if by_response { std.mem.take(mut r.codex_usage.records) } else { std.mem.take(mut r.codex_counts) }
+    Parsed { records, skipped: r.skipped, fork: std.mem.take(mut r.fork) }
+}
+
+// ---- Cursor's CSV export
+
+/// Rows of a CSV file. Every row has as many fields as the first.
+pub fn csv_rows(text: [u8]) -> Vec<Vec<str>> fails { Failed } {
+    let rows: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let field = std.bytes.Bytes.new()
+    let (quoted, begun): (bool, bool) = (false, false)
+    let i: u64 = 0
+    while i <= text.len() {
+        let end = i == text.len()
+        let b: u8 = if end { '\n' } else { text[i] }
+        if quoted && !end {
+            if b != '"' { field.push_byte(b) }
+            else if i + 1 < text.len() && text[i + 1] == '"' { field.push_byte(b); i += 1 }
+            else { quoted = false }
+        } else if b == '"' && field.is_empty() { quoted = true; begun = true }
+        else if b == ',' || b == '\n' || b == '\r' {
+            if b == ',' || begun || !field.is_empty() || !row.is_empty() {
+                let .Some(value) = (try field.to_str()).ok() else { fail Failed { why: "CSV is not readable text" } }
+                row.push(value)
+                field.clear()
+                begun = false
+                if b != ',' {
+                    if !rows.is_empty() && rows[0].len() != row.len() { fail Failed { why: "CSV row ${rows.len() + 1} has ${row.len()} fields, but the first row has ${rows[0].len()}" } }
+                    rows.push(std.mem.take(mut row))
+                }
+            }
+        } else { field.push_byte(b) }
+        i += 1
+    }
+    rows
+}
+priv fn column(headers: Vec<str>, names: Vec<str>) -> Option<u64> {
+    for i in 0..headers.len() { if names.contains(headers[i]) { return .Some(i) } }
+    .None
+}
+priv fn field_at(row: Vec<str>, at: Option<u64>) -> str { if at is .Some(i) { row[i].trim() } else { "" } }
+priv fn count_at(row: Vec<str>, at: Option<u64>) -> u64 fails { Failed } {
+    let value = field_at(row, at)
+    if value.is_empty() { return 0 }
+    std.num.parse_u64(value.replace(",", "")) catch { _ => fail Failed { why: "CSV token counts must be nonnegative integers" } }
+}
+pub fn cost_text(cost: Option<f64>) -> str { if cost is .Some(c) { "Some(${number_text(c)})" } else { "None" } }
+
+pub fn read_cursor_csv(path: str) -> Vec<Record> needs { std.sys.Fs } fails { Failed } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail Failed { why: "The CSV file could not be opened: ${kind.message()}" } }
+    let rows = csv_rows(bytes)?
+    let headers: Vec<str> = []
+    if rows.get_view(0) is .Some(first) {
+        for h in first { headers.push(std.text.lower(h.trim().replace("\u{feff}", "").trim()).replace(" ", "").replace("_", "").replace("-", "")) }
+    }
+    let .Some(time) = column(headers, ["date", "timestamp"]) else { fail Failed { why: "CSV needs a Date or Timestamp column" } }
+    let .Some(model) = column(headers, ["model"]) else { fail Failed { why: "CSV needs a Model column" } }
+    let input = column(headers, ["inputtokens", "inputtokens(w/ocachewrite)", "uncachedinputtokens", "input(w/ocachewrite)"])
+    let output = column(headers, ["outputtokens"])
+    let read = column(headers, ["cachereadtokens", "cache(d)readtokens", "cacheread"])
+    let write = column(headers, ["cachewritetokens", "cachecreationtokens"])
+    // Cursor's own export has no cache-write column, only the input with and without it.
+    let written = column(headers, ["inputtokens(w/cachewrite)", "input(w/cachewrite)"])
+    let cost = column(headers, ["cost", "cost($$)", "totalcost", "costusd"])
+    if input is .None && output is .None && cost is .None { fail Failed { why: "CSV needs token or cost columns from Cursor's usage export" } }
+    let records: Vec<Record> = []
+    let seen: Map<str, u64> = Map.new()
+    for i in 1..rows.len() {
+        let row = rows[i]
+        let .Some(at) = date(row[time]) else { fail Failed { why: "CSV contains an invalid timestamp" } }
+        let uncached = count_at(row, input)?
+        let tokens = Tokens {
+            input: uncached, output: count_at(row, output)?, cache_read: count_at(row, read)?
+            cache_write: if write is .Some(_) { count_at(row, write)? } else { count_at(row, written)?.saturating_sub(uncached) }
+        }
+        let paid = field_at(row, cost)
+        let reported: Option<f64> = .None
+        if !paid.is_empty() && !std.text.eq_ignore_ascii_case(paid, "included") {
+            let .Some(c) = (try std.num.parse_f64(paid.replace("$$", "").replace(",", ""))).ok() else { fail Failed { why: "CSV contains an invalid cost" } }
+            if c.is_nan() || c.is_infinite() || c < 0.0 { fail Failed { why: "CSV costs must be nonnegative" } }
+            reported = .Some(c)
+        }
+        let key = hash("cursor:${id_time(at)}:${row[model]}:${token_key(tokens)}:${cost_text(reported)}")
+        let nth = seen.lookup(key) ?? 0
+        records.push(Record { id: "$key:$nth", provider: .Cursor, at, model: row[model].clone(), project: "Cursor account", tokens, reported_cost: reported, source: path.clone() })
+        seen.insert(key, nth + 1)
+    }
+    records
+}

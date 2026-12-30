@@ -1,0 +1,217 @@
+/// API-equivalent token pricing.
+///
+/// ChatGPT session logs record tokens and no dollar amount. Rates come from LiteLLM's public model
+/// table, the same source t3code prices against. A provider-reported cost always wins. The result
+/// is an API-equivalent estimate, not a subscription invoice.
+namespace usage
+
+priv const RATES_URL: str = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
+
+/// USD per token.
+@derive(Copy, Eq, Show)
+pub struct Rates { pub input: f64, pub output: f64, pub cache_read: f64, pub cache_write: f64, pub cache_write_1h: f64 }
+/// One processing tier, with the rates a whole request moves to once its prompt is longer than
+/// `above` tokens.
+@derive(Copy, Eq, Show)
+pub struct TierRates { pub base: Rates, pub above: u64 = 0, pub long: Option<Rates> = .None }
+@derive(Copy, Eq, Show)
+pub struct ModelRate {
+    pub standard: TierRates
+    pub priority: Option<TierRates> = .None
+    pub flex: Option<TierRates> = .None
+    pub ultrafast: Option<TierRates> = .None
+    /// Claude fast mode multiplies every rate instead of listing its own.
+    pub fast: Option<f64> = .None
+}
+@derive(Copy, Eq, Show)
+pub enum RateState { Loading, Ready, Unavailable }
+pub struct Prices { pub table: Map<str, ModelRate> = Map.new(), pub state: RateState = .Loading, pub fetched_at: i64 = 0 }
+
+pub fn ModelRate.cost(rate: ModelRate, r: Record) -> f64 {
+    let t = r.tokens
+    let speed = r.speed ?? ""
+    // Codex calls API priority processing "fast".
+    let named: Option<TierRates> = if speed == "priority" || speed == "fast" { rate.priority } else if speed == "flex" { rate.flex } else if speed == "ultrafast" { rate.ultrafast } else { .None }
+    let tier = named ?? rate.standard
+    let prompt = t.input.saturating_add(t.cache_read).saturating_add(t.cache_write)
+    let listed = if tier.long is .Some(_) { tier } else { rate.standard }
+    // A Cursor event can sum several requests, so its size says nothing about the length of any
+    // one prompt.
+    let rates = if listed.long is .Some(long) && r.provider != .Cursor && prompt > listed.above { long } else { tier.base }
+    let times = if speed == "fast" && rate.priority is .None { rate.fast ?? 1.0 } else { 1.0 }
+    let hour = std.num.min(t.cache_write_1h, t.cache_write)
+    times * (t.input.to_f64() * rates.input + t.cache_read.to_f64() * rates.cache_read + (t.cache_write - hour).to_f64() * rates.cache_write
+        + hour.to_f64() * rates.cache_write_1h + t.output.to_f64() * rates.output)
+}
+
+pub fn estimate(p: Prices, r: Record) -> Option<f64> {
+    let key = normalize(r.model)
+    let bare = bare_name(key)
+    if bare.is_empty() || unpriceable(bare) || (r.provider == .Cursor && (bare == "auto" || bare == "default" || bare == "vega")) { return .None }
+    if r.provider == .Cursor && cursor_rate(key) is .Some(rate) {
+        // Cursor publishes no cache-write rate for its own models. Avoid inventing a price if a
+        // future response starts reporting cache-write tokens.
+        return if r.tokens.cache_write > 0 { .None } else { .Some(rate.cost(r)) }
+    }
+    if lookup(p.table, key) is .Some(rate) { .Some(rate.cost(r)) } else { .None }
+}
+priv fn unpriceable(bare: str) -> bool {
+    bare == "<synthetic>" || bare == "synthetic" || bare == "opus" || bare == "sonnet" || bare == "haiku" || bare == "fable"
+}
+priv fn normalize(model: str) -> str {
+    let text = std.text.ascii_lower_str(model.trim())
+    if (try text.find("[")).ok() is .Some(at) { text[0..at].clone() } else { text }
+}
+priv fn bare_name(key: str) -> str { if (try key.rfind("/")).ok() is .Some(at) { key[at + 1..].clone() } else { key.clone() } }
+priv fn after(s: str, prefix: str) -> Option<str> { (try std.text.strip_prefix(s, prefix)).ok() }
+priv fn before(s: str, suffix: str) -> Option<str> { (try std.text.strip_suffix(s, suffix)).ok() }
+
+/// Cursor-specific API-equivalent rates, USD per million tokens, checked 2026-10-31:
+/// https://cursor.com/docs/models-and-pricing . Reported account amounts take precedence. Never
+/// price Auto or internal routing codenames as a particular model.
+priv fn cursor_rate(model: str) -> Option<ModelRate> {
+    let model = after(model, "cursor/") ?? model.clone()
+    if model == "composer-2.5" { return .Some(flat(0.5, 2.5, 0.2)) }
+    if model == "composer-2.5-fast" { return .Some(flat(3.0, 15.0, 0.5)) }
+    let model = after(model, "cursor-") ?? model
+    for version in ["grok-4.5", "grok-4.6", "grok-4.7"] {
+        let .Some(rest) = after(model, version) else { continue }
+        if !rest.is_empty() && !rest.starts_with("-") { return .None }
+        let (fast, large) = (false, false)
+        for word in rest.split("-") {
+            if word == "fast" { fast = true } else if word == "500k" { large = true }
+            else if !(word.is_empty() || word == "low" || word == "medium" || word == "high" || word == "xhigh") { return .None }
+        }
+        if large && version != "grok-4.7" { return .None }
+        return .Some(if large && fast { flat(6.0, 18.0, 1.5) } else if large || fast { flat(4.0, if version == "grok-4.5" { 18.0 } else { 12.0 }, 1.0) } else { flat(2.0, 6.0, 0.5) })
+    }
+    .None
+}
+priv fn flat(input: f64, output: f64, cache_read: f64) -> ModelRate {
+    ModelRate { standard: TierRates { base: Rates { input: input / 1e6, output: output / 1e6, cache_read: cache_read / 1e6, cache_write: 0.0, cache_write_1h: 0.0 } } }
+}
+
+priv fn lookup(table: Map<str, ModelRate>, model: str) -> Option<ModelRate> {
+    let key = normalize(model)
+    if table.lookup(key) is .Some(rate) { return .Some(rate) }
+    let bare = bare_name(key)
+    for name in [key.clone(), bare.clone()] {
+        if after(name, "gpt-daybreak-") is .Some(rest) && table.lookup("daybreak-$rest") is .Some(rate) { return .Some(rate) }
+    }
+    // Google serves some released names under their preview listing only.
+    if bare.starts_with("gemini-") { table.lookup("$key-preview") } else { .None }
+}
+
+priv fn rate_field(entry: Json, key: str) -> Option<f64> {
+    if entry.get(key).float() is .Some(x) && x >= 0.0 && !x.is_infinite() { .Some(x) } else { .None }
+}
+/// Reads `input_cost_per_token{suffix}` and its companions.
+priv fn rates(name: str, entry: Json, suffix: str) -> Option<Rates> {
+    let .Some(input) = rate_field(entry, "input_cost_per_token$suffix") else { return .None }
+    let .Some(output) = rate_field(entry, "output_cost_per_token$suffix") else { return .None }
+    let write = rate_field(entry, "cache_creation_input_token_cost$suffix") ?? input
+    .Some(Rates {
+        input, output, cache_read: rate_field(entry, "cache_read_input_token_cost$suffix") ?? input, cache_write: write
+        cache_write_1h: rate_field(entry, "cache_creation_input_token_cost_above_1hr$suffix") ?? (if name.contains("claude") { input * 2.0 } else { write })
+    })
+}
+priv fn tier_rates(name: str, entry: Json, long_from: Vec<str>, tier: str) -> Option<TierRates> {
+    let .Some(base) = rates(name, entry, tier) else { return .None }
+    let above: Option<u64> = .None
+    for key in long_from {
+        let .Some(rest) = after(key, "input_cost_per_token_above_") else { continue }
+        let .Some(rest) = before(rest, tier) else { continue }
+        let .Some(rest) = before(rest, "k_tokens") else { continue }
+        if (try std.num.parse_u64(rest)).ok() is .Some(n) && (above is .None || n < (above ?? 0)) { above = .Some(n) }
+    }
+    if above is .Some(n) && rates(name, entry, "_above_${n}k_tokens$tier") is .Some(long) && n < 1_000_000_000_000 {
+        return .Some(TierRates { base, above: n * 1000, long: .Some(long) })
+    }
+    .Some(TierRates { base })
+}
+pub fn parse_rates(document: std.json.Value) -> Map<str, ModelRate> {
+    let table: Map<str, ModelRate> = Map.new()
+    let .Object { keys, values } = document else { return table }
+    for i in 0..keys.len() {
+        let name = keys.get(i)
+        let value = values.get(i)
+        let .Object { keys: fields, .. } = value else { continue }
+        let entry = Json.of(value)
+        let long: Vec<str> = []
+        for f in 0..fields.len() { if fields.get(f).starts_with("input_cost_per_token_above_") { long.push(fields.get(f).clone()) } }
+        let .Some(standard) = tier_rates(name, entry, long, "") else { continue }
+        let key = normalize(name)
+        if key.is_empty() { continue }
+        // Anthropic lists fast mode at twice the standard rate; the table can lag behind a new model.
+        let fast = rate_field(entry.get("provider_specific_entry"), "fast") ?? (if key.contains("claude") { 2.0 } else { 0.0 })
+        table.insert(key, ModelRate {
+            standard, priority: tier_rates(name, entry, long, "_priority"), flex: tier_rates(name, entry, long, "_flex")
+            ultrafast: tier_rates(name, entry, long, "_ultrafast"), fast: if fast > 0.0 { .Some(fast) } else { .None }
+        })
+    }
+    add_aliases(mut table)
+    table
+}
+/// A model's bare name gets the rate of its listings when they agree.
+priv fn add_aliases(mut table: Map<str, ModelRate>) {
+    let aliases: Map<str, Option<ModelRate>> = Map.new()
+    for key in table.keys_view() {
+        let alias = bare_name(key)
+        if alias.is_empty() || alias == key || table.contains(alias) { continue }
+        // Resellers disagree about Gemini, or leave out its price for cached input. Google's own
+        // listing decides wherever there is one.
+        if google_rate(table, alias) is .Some(rate) { aliases.insert(alias, .Some(rate)); continue }
+        let rate = table.lookup(key)
+        if aliases.lookup(alias) is .Some(held) && held != rate { aliases.insert(alias, .None) } else { aliases.insert(alias, rate) }
+    }
+    for (alias, rate) in aliases.entries() { if rate is .Some(rate) { table.insert(alias.clone(), rate) } }
+}
+/// What Google itself lists for a Gemini model, released or as a preview.
+priv fn google_rate(table: Map<str, ModelRate>, model: str) -> Option<ModelRate> {
+    if !model.starts_with("gemini-") { return .None }
+    for stage in ["", "-preview"] {
+        for seller in ["gemini/", "vertex_ai/", ""] { if table.lookup("$seller$model$stage") is .Some(rate) { return .Some(rate) } }
+    }
+    .None
+}
+
+// ---- the table's file and download
+
+priv struct Held { fetched_at: i64, document: std.json.Value }
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 }
+
+pub fn Prices.are_fresh(p: Prices) -> bool needs { std.sys.Clock } {
+    p.fetched_at > 0 && p.state == .Ready && now_ms() - p.fetched_at <= 86_400_000
+}
+/// Loads cached rates; downloads stale or missing ones only with network access enabled.
+pub fn load_prices(online: bool) -> Prices needs { std.sys.Fs, Variables, std.sys.Clock, Native } {
+    if read_rates(online) is .Some(held) { return installed(held) }
+    if online && fetch_rates() is .Some(document) {
+        let at = now_ms()
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"fetched_at_ms\":$at,\"document\":")
+        out.push_str(document.encode())
+        out.push_byte('}')
+        save_own("usage-model-rates.json", out) catch { std.sys.IoError { .. } => {} }
+        return installed(Held { fetched_at: at, document })
+    }
+    if online && read_rates(false) is .Some(held) { return installed(held) }
+    Prices { state: .Unavailable }
+}
+priv fn installed(held: Held) -> Prices {
+    let table = parse_rates(held.document)
+    let state: RateState = if table.is_empty() { .Unavailable } else { .Ready }
+    Prices { table, state, fetched_at: held.fetched_at }
+}
+priv fn read_rates(fresh_only: bool) -> Option<Held> needs { std.sys.Fs, Variables, std.sys.Clock, Native } {
+    let .Some(bytes) = (try read_file(own_file("usage-model-rates.json"), PRICE_BYTES * 2)).ok() else { return .None }
+    let .Some(cache) = parse(bytes) else { return .None }
+    let .Some(at) = Json.of(cache).get("fetched_at_ms").int() else { return .None }
+    if fresh_only && now_ms() - at > 86_400_000 { return .None }
+    let .Some(document) = (try cache.get("document")).ok() else { return .None }
+    .Some(Held { fetched_at: at, document })
+}
+priv fn fetch_rates() -> Option<std.json.Value> needs { Native } {
+    let answer = http(Request { url: RATES_URL, headers: ["Accept: application/json"], connect_ms: 10_000, total_ms: 120_000, most: PRICE_BYTES })
+    if answer.status >= 200 && answer.status < 300 { parse(answer.body) } else { .None }
+}

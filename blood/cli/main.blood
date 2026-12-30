@@ -1,0 +1,94 @@
+/// The `usage` command: the same figures as the window, as text or JSON.
+namespace usage.cli
+
+const HELP: str = "usage [--refresh] [--online|--offline] [--json] [--period 2h|24h|7d|30d|90d|today] [--days 1|7|30|90]\n\nUsage and allowances for ChatGPT, Claude Code, Cursor, Kiro, Antigravity, and OpenCode. Costs use reported amounts or public API-rate estimates. --online checks your limits and downloads prices; --offline reads local history and cached allowances/prices without network requests. New installs default to online; existing settings are respected.\nNo prompts, conversations, or credentials are printed.\n"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let env = usage.variables()
+        provide { usage.Variables.Held(move env), std.tasks.PoolTasks, usage.Native } {
+            try { std.sys.Stdio.write_out(answer(std.os.args())?)?; 0 } catch {
+                usage.Failed { why } => { std.sys.Stdio.eprintln(why); 1 }
+                std.sys.IoError { .. } => 1
+            }
+        }
+    }
+}
+priv fn after(args: Vec<str>, flag: str) -> Option<str> {
+    for i in 0..args.len() { if args[i] == flag { return .Some(if i + 1 < args.len() { args[i + 1].clone() } else { "" }) } }
+    .None
+}
+priv fn answer(args: Vec<str>) -> str needs { std.sys.Fs, usage.Variables, std.sys.Clock, std.sys.Process, std.tasks.Tasks, usage.Native } fails { usage.Failed } {
+    if args.contains("--help") || args.contains("-h") { return HELP }
+    let config = usage.load_config()?
+    if args.contains("--online") { config.online = true }
+    if args.contains("--offline") { config.online = false }
+    let period: usage.Period = match after(args, "--days") ?? "30" { "1" => .Day, "7" => .Week, "30" => .Month, "90" => .Quarter, _ => fail usage.Failed { why: "--days must be 1, 7, 30, or 90" } }
+    if after(args, "--period") is .Some(key) {
+        if usage.Period.from_key(key) is .Some(p) { period = p } else { fail usage.Failed { why: "--period must be 2h, 24h, 7d, 30d, 90d, or today" } }
+    }
+    let store = usage.open_store()?
+    let held = try usage.load_snapshot(store)
+    store.close()
+    let s = (match move held { .Ok(s) => s, .Err(e) => fail usage.Failed { why: e.why.clone() } }) ?? usage.Snapshot.new()
+    if args.contains("--refresh") || args.contains("--online") || s.refreshed_at is .None {
+        let recent = std.sync.Mutex.new(usage.Recent {})
+        let progress = std.sync.Channel.unbounded<usage.Snapshot>()
+        let fresh = try usage.collect(config, move s, recent, progress)
+        std.sync.Channel.release(move progress)
+        let _ = std.sync.Mutex.into_inner(move recent)
+        s = match move fresh { .Ok(s) => s, .Err(e) => fail usage.Failed { why: e.why.clone() } }
+    }
+    let prices = usage.load_prices(config.online)
+    let now = std.time.wall_ns()
+    let a = usage.analyze(s, config, prices, period, .None, now)
+    if args.contains("--json") { json(s, config, a, period, now) } else { words(s, config, a, period) }
+}
+priv fn number(x: Option<f64>) -> str { if x is .Some(x) { usage.number_text(x) } else { "null" } }
+priv fn quoted(s: str) -> str { std.json.encode(s) }
+priv fn tokens(t: usage.Tokens) -> str {
+    let out = std.bytes.Bytes.new()
+    usage.write_tokens(mut out, t)
+    out.to_str() ?? ""
+}
+priv fn moment(at: i64) -> str {
+    let out = std.bytes.Bytes.new()
+    usage.push_time(mut out, at, false)
+    "\"${out.to_str() ?? ""}\""
+}
+priv fn json(s: usage.Snapshot, config: usage.Config, a: usage.Analysis, period: usage.Period, now: i64) -> str needs { std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    let t = a.totals
+    out.push_str("{\"schema\":\"token-usage.v2\",\"days\":${period.days()},\"period\":\"${period.key()}\",\"starts_at\":${moment(period.start(now))},\"ends_at\":${moment(now)},\"reported_usage_cost_usd\":${number(t.reported_spend())},\"usage_cost_usd\":${number(t.spend())},\"cost_reporting_events\":${t.reported_rows},\"tokens\":${tokens(t.tokens)},\"sessions\":${t.sessions},\"accounts\":[")
+    let first = true
+    for p in s.providers {
+        if !config.enabled[p.provider.index()] { continue }
+        let used = p.detected || p.connected
+        for r in s.records { if used { break }; used = r.provider == p.provider }
+        if !used { continue }
+        let t = a.providers[p.provider.index()]
+        out.push_str("${if first { "" } else { "," }}{\"account\":\"${p.provider.key()}\",\"plan\":${if p.plan is .Some(plan) { quoted(plan) } else { "null" }},\"reported_usage_cost_usd\":${number(t.reported_spend())},\"usage_cost_usd\":${number(t.spend())},\"cost_reporting_events\":${t.reported_rows},\"tokens\":${tokens(t.tokens)},\"sessions\":${t.sessions},\"status\":")
+        usage.write_status(mut out, p, false)
+        out.push_str("}")
+        first = false
+    }
+    out.push_str("],\"models\":[")
+    for i in 0..a.models.len() {
+        let m = a.models[i]
+        out.push_str("${if i == 0 { "" } else { "," }}{\"model\":${quoted(m.model)},\"account\":\"${m.provider.key()}\",\"tokens\":${tokens(m.totals.tokens)},\"reported_usage_cost_usd\":${number(m.totals.reported_spend())},\"usage_cost_usd\":${number(m.totals.spend())}}")
+    }
+    out.push_str("],\"refreshed_at\":${if s.refreshed_at is .Some(at) { moment(at) } else { "null" }},\"notices\":${std.json.encode(s.notices)}}")
+    "${std.json.format_pretty(out.to_str() ?? "") ?? ""}\n"
+}
+priv fn words(s: usage.Snapshot, config: usage.Config, a: usage.Analysis, period: usage.Period) -> str {
+    let sep = usage.SEPARATOR
+    let out = "Token Usage$sep${period.label()}\nTokens: ${usage.compact(a.totals.tokens.total())}${sep}Sessions: ${a.totals.sessions}\n"
+    for p in s.providers {
+        let t = a.providers[p.provider.index()]
+        if !config.enabled[p.provider.index()] || (!p.detected && !p.connected && t.events == 0) { continue }
+        let spend = if t.spend() is .Some(cost) { "$$${usage.fixed(cost, 2)}" } else { "No public rate" }
+        let label = if t.estimated_rows > 0 && t.reported_rows == 0 { "API-equivalent cost" } else { "Cost" }
+        out.push("${p.provider.account_name()}$sep${p.plan ?? "Plan unavailable"}$sep${usage.compact(t.tokens.total())} tokens$sep$label: $spend\n")
+    }
+    out
+}

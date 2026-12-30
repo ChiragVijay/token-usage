@@ -1,0 +1,336 @@
+/// Activity: every request, with its filters, its details and its pages.
+namespace token_usage.app
+
+const TITLE_ROW: f32 = 58.0
+const GAP: f32 = 12.0
+const TABLE_HEAD: f32 = 36.0
+const TABLE_FOOT: f32 = 44.0
+const LINE: f32 = 40.0
+const TABLE_PAD: f32 = 16.0
+/// Below this the filters and the export button need a line each.
+const FILTER_WRAP: f32 = 490.0
+
+pub fn page_padding(w: f32, h: f32) -> f32 { if w < 1000.0 || h < 700.0 { 16.0 } else { 32.0 } }
+priv fn filters_height(w: f32) -> f32 { if w < FILTER_WRAP { CONTROL * 3.0 + 16.0 } else if w < 650.0 { CONTROL * 2.0 + 8.0 } else { CONTROL } }
+priv fn chrome(w: f32, h: f32) -> f32 {
+    let pad = page_padding(w, h)
+    HEADER + pad * 2.0 + TITLE_ROW + GAP + filters_height(w - pad * 2.0) + GAP + TABLE_HEAD + TABLE_FOOT + 2.0
+}
+/// Leaves room for at least three rows under the details.
+priv fn detail_height(w: f32, h: f32) -> f32 { std.num.max(std.num.min(h - chrome(w, h) - GAP - LINE * 3.0, if w < 720.0 { 240.0 } else { 190.0 }), 80.0) }
+/// How many rows fit under the filters, the table's header and the pager.
+pub fn rows_that_fit(w: f32, h: f32, detail: bool) -> u64 {
+    let used = chrome(w, h) + (if detail { GAP + detail_height(w, h) } else { 0.0 })
+    std.num.max(std.f32.floor((h - used) / LINE), 1.0).to_u64()
+}
+pub fn page_size(s: State, w: f32, h: f32) -> u64 { if s.activity.rows > 0 { s.activity.rows } else { rows_that_fit(w, h, !s.detail.is_empty()) } }
+
+@derive(Copy) struct Cell { column: Column, width: f32 }
+/// Every column in header and row order. The one without a width takes what the others leave.
+priv fn cells(w: f32) -> Vec<Cell> {
+    let out: Vec<Cell> = if w < 650.0 {
+        [Cell { column: .Time, width: 80.0 }, Cell { column: .Model, width: 0.0 }, Cell { column: .Tokens, width: 64.0 }, Cell { column: .Cost, width: 72.0 }]
+    } else if w < 900.0 {
+        [Cell { column: .Time, width: 112.0 }, Cell { column: .Account, width: 100.0 }, Cell { column: .Model, width: 0.0 }, Cell { column: .Tokens, width: 84.0 }, Cell { column: .Cost, width: 88.0 }]
+    } else {
+        [Cell { column: .Time, width: 112.0 }, Cell { column: .Account, width: 100.0 }, Cell { column: .Model, width: std.num.clamp(w * 0.26, 180.0, 320.0) }, Cell { column: .Project, width: 0.0 }
+         Cell { column: .Tokens, width: 84.0 }, Cell { column: .Cost, width: 88.0 }]
+    }
+    let rest = w - 2.0 - TABLE_PAD * 2.0 - GAP * (out.len() - 1).to_f32()
+    for c in out { rest -= c.width }
+    for i in 0..out.len() { if out[i].width == 0.0 { out[i].width = std.num.max(rest, 48.0) } }
+    out
+}
+
+pub fn activity_page(s: State, mut v: ui.View<Msg>, w: f32, h: f32) needs { std.sys.Clock } {
+    let t = s.theme()
+    let pad = page_padding(w, h)
+    let width = w - pad * 2.0
+    let narrow = width < 650.0
+    let found = s.activity.found
+    let size = page_size(s, w, h)
+    let pages = (found.matched + size - 1) / size
+    let page = found.start / size
+    let detail: Option<u64> = .None
+    if !s.detail.is_empty() { for i in 0..found.lines.len() { if found.lines[i].record.id == s.detail { detail = .Some(i) } } }
+    v.col("activity", ui.Box { h: .Fill, gap: GAP, pad: ui.Insets.all(pad) }) { mut v =>
+        activity_title(s, mut v, width)
+        filters(s, mut v, width)
+        if detail is .Some(i) { request_detail(s, mut v, found.lines[i], width, detail_height(w, h)) }
+        let panel = v.style(ui.Style { bg: some(t.panel), border_w: 1.0, border: some(t.line), radius: PANEL_RADIUS, clip_children: true })
+        let room = h - chrome(w, h) - (if detail is .Some(_) { GAP + detail_height(w, h) } else { 0.0 })
+        let rows = if found.matched == 0 { room } else { std.num.min(found.lines.len().to_f32() * LINE, room) }
+        v.col("table", ui.Box { style: panel, pad: ui.Insets.all(1.0) }) { mut v =>
+            let all = cells(width)
+            let bar = v.style(ui.Style { bg: some(t.bg) })
+            v.row("head", ui.Box { h: fixed(TABLE_HEAD), align: .Center, gap: GAP, style: bar, pad: ui.Insets.xy(TABLE_PAD, 0.0) }) { mut v => for c in all { heading(s, mut v, c, narrow) } }
+            hairline(mut v, "head-line", t.line)
+            v.scroll("rows", ui.Box { h: fixed(rows) }) { mut v =>
+                if found.matched == 0 {
+                    v.row("empty", ui.Box { h: fixed(rows), align: .Center, justify: .Center }) { mut v =>
+                        say(mut v, "text", if found.total == 0 { "No usage events in this period" } else { "No events match these filters" }, TITLE, BOLD, t.ink)
+                    }
+                }
+                for i in 0..found.lines.len() { request(s, mut v, i, found.lines[i], all, narrow) }
+            }
+            hairline(mut v, "foot-line", t.line)
+            v.row("foot", ui.Box { h: fixed(TABLE_FOOT), align: .Center, gap: 8.0, pad: ui.Insets.xy(TABLE_PAD, 0.0) }) { mut v =>
+                say(mut v, "count", count_words(s, found, size), CAPTION, FIGURES, t.faint)
+                if !s.activity.sort.is_default() {
+                    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: some(t.wash), radius: 7.0, pad: ui.Insets.xy(8.0, 0.0) })
+                    v.row("reset", ui.Box { w: .Hug, h: fixed(20.0), align: .Center, gap: 4.0, style: st }) { mut v =>
+                        v.on_click(.ResetSort)
+                        icon(s, .Main, mut v, "icon", .Reset, 13.0, t.muted)
+                        say(mut v, "text", "Reset sort", CAPTION, REGULAR, t.muted)
+                    }
+                }
+                let estimates = false
+                for l in found.lines { if l.cost is .Some(c) && c.estimated { estimates = true } }
+                if estimates { say(mut v, "note", "~ estimated at API rates", CAPTION, REGULAR, t.faint) }
+                v.space()
+                if pages > 1 { pager(s, mut v, page, pages, narrow || s.config.privacy) }
+            }
+        }
+    }
+}
+priv fn count_words(s: State, f: Found, size: u64) -> str {
+    // How many there are is a figure too.
+    if s.config.privacy { return "${usage.HIDDEN} events" }
+    if f.matched == 0 { return if f.total == 0 { "0 events" } else { "0 of ${usage.grouped(f.total)} events" } }
+    "${f.start + 1}-${std.num.min(f.start + size, f.matched)} of ${usage.grouped(f.matched)}"
+}
+/// "Activity", what it adds up to, and the range it covers.
+priv fn activity_title(s: State, mut v: ui.View<Msg>, width: f32) {
+    let t = s.theme()
+    let f = s.activity.found
+    let sum = if s.activity.ready {
+        "${s.count(f.matched)} ${if f.matched == 1 { "request" } else { "requests" }} ${if s.period == .Today { "today" } else { "in the ${range_words(s.period)}" }}, ${s.money(f.cost)}"
+    } else { "Loading history" }
+    v.row("title", ui.Box { h: fixed(TITLE_ROW), align: .Center, justify: .SpaceBetween, gap: 16.0 }) { mut v =>
+        v.col("words", ui.Box {}) { mut v =>
+            say(mut v, "title", "Activity", 28.0, BOLD, t.ink)
+            say_cut(mut v, "sum", sum, 14.0, FIGURES, t.muted, width - (if width < 900.0 { 254.0 } else { 336.0 }))
+        }
+        range_control(s, mut v, width < 900.0)
+    }
+}
+priv fn select(s: State, mut v: ui.View<Msg>, key: str, text: str, width: f32, active: bool, menu: Menu) {
+    let t = s.theme()
+    let st = v.style(ui.Style { bg: some(if active { t.wash } else { t.panel }), hover_bg: some(t.wash), radius: RADIUS, border_w: 1.0, border: some(t.line), pad: ui.Insets.xy(12.0, 0.0) })
+    v.row(key, ui.Box { w: fixed(width), h: fixed(CONTROL), align: .Center, justify: .SpaceBetween, style: st }) { mut v =>
+        v.on_click(.Menu(if s.menu == .Some(menu) { .None } else { .Some(menu) }))
+        say_cut(mut v, "text", text, CAPTION, if active { MEDIUM } else { REGULAR }, if active { t.ink } else { t.muted }, width - 42.0)
+        icon(s, .Main, mut v, "open", .Chevron, 13.0, t.muted)
+    }
+}
+priv fn search(s: State, mut v: ui.View<Msg>) {
+    let t = s.theme()
+    let st = v.style(ui.Style { bg: some(t.panel), radius: RADIUS, border_w: 1.0, border: some(t.line), pad: ui.Insets { left: 12.0, right: 8.0 } })
+    v.row("search", ui.Box { h: fixed(CONTROL), align: .Center, gap: 8.0, style: st }) { mut v =>
+        icon(s, .Main, mut v, "icon", .Search, 17.0, t.muted)
+        v.stack("words", ui.Box { h: fixed(24.0) }) { mut v =>
+            let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: some(if s.activity.query.is_empty() { t.muted } else { t.ink }), font: face(CAPTION, REGULAR), pad: ui.Insets.zero() })
+            v.field("field", "Search models, tools or projects", s.activity.query, ui.FieldSpec { h: fixed(24.0), font: .Some(face(CAPTION, REGULAR)), style: field }) { move q => .Query(q) }
+        }
+        if !s.activity.query.is_empty() {
+            v.row("clear", ui.Box { w: fixed(20.0), h: fixed(20.0), align: .Center, justify: .Center }) { mut v => v.on_click(.Query("")); icon(s, .Main, mut v, "icon", .Close, 13.0, t.muted) }
+        }
+    }
+}
+priv fn controls(s: State, mut v: ui.View<Msg>) {
+    select(s, mut v, "account", if s.only is .Some(p) { p.name() } else { "All tools" }, 136.0, s.only is .Some(_), .Account)
+    select(s, mut v, "cost", s.activity.costs.label(), 116.0, s.activity.costs != .All, .Cost)
+    let idle = s.only is .None && s.activity.costs == .All && s.activity.query.is_empty()
+    v.row("clear-box", ui.Box { w: fixed(60.0) }) { mut v => if idle { plain_button(s, mut v, "clear", "Clear", .ClearFilters, true) } else { button(s, .Main, mut v, "clear", "Clear", .ClearFilters) } }
+}
+priv fn extras(s: State, mut v: ui.View<Msg>) {
+    select(s, mut v, "rows", if s.activity.rows > 0 { "${s.activity.rows} rows" } else { "Fit rows" }, 100.0, false, .Rows)
+    icon_button(s, .Main, mut v, "export", .Export, "Export CSV", .Export)
+}
+priv fn filters(s: State, mut v: ui.View<Msg>, width: f32) {
+    if width >= 650.0 {
+        v.row("filters", ui.Box { gap: 8.0 }) { mut v => search(s, mut v); controls(s, mut v); extras(s, mut v) }
+        return ()
+    }
+    v.col("filters", ui.Box { gap: 8.0 }) { mut v =>
+        search(s, mut v)
+        if width < FILTER_WRAP {
+            v.row("controls", ui.Box { gap: 8.0 }) { mut v => controls(s, mut v) }
+            v.row("extras", ui.Box { gap: 8.0, justify: .SpaceBetween }) { mut v => extras(s, mut v) }
+        } else {
+            v.row("controls", ui.Box { gap: 8.0 }) { mut v => controls(s, mut v); v.space(); extras(s, mut v) }
+        }
+    }
+}
+/// The open list of a filter, under its button.
+pub fn menu_list(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let .Some(menu) = s.menu else { return () }
+    let pad = page_padding(w, h)
+    let width = w - pad * 2.0
+    let y = HEADER + pad + TITLE_ROW + GAP + CONTROL + 4.0
+    let below = y + CONTROL + 8.0
+    let names: Vec<str> = []
+    let picks: Vec<Msg> = []
+    let chosen: Vec<bool> = []
+    let (x, top): (f32, f32) = match menu {
+        .Account => {
+            names.push("All tools")
+            picks.push(.Only(.None))
+            chosen.push(s.only is .None)
+            for p in s.live.providers { if s.config.lists(p) { names.push(p.provider.name()); picks.push(.Only(.Some(p.provider))); chosen.push(s.only == .Some(p.provider)) } }
+            if width >= 650.0 { (width - 476.0, y) } else { (0.0, below) }
+        }
+        .Cost => {
+            for f in COST_FILTERS { names.push(f.label()); picks.push(.Costs(f)); chosen.push(f == s.activity.costs) }
+            if width >= 650.0 { (width - 332.0, y) } else { (144.0, below) }
+        }
+        .Rows => {
+            for n in [0u64, 25, 50, 100] { names.push(if n == 0 { "Fit window" } else { "$n rows" }); picks.push(.ActivityRows(n)); chosen.push(n == s.activity.rows) }
+            if width >= 650.0 { (width - 140.0, y) } else if width >= FILTER_WRAP { (width - 140.0, below) } else { (0.0, below + CONTROL + 8.0) }
+        }
+    }
+    drop_list(s, mut v, pad + x, top, names, picks, chosen)
+}
+priv fn drop_list(s: State, mut v: ui.View<Msg>, x: f32, y: f32, names: Vec<str>, picks: Vec<Msg>, chosen: Vec<bool>) {
+    let t = s.theme()
+    let cover = v.style(ui.Style { overlay: true })
+    v.col("menu", ui.Box { h: .Fill, style: cover, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.on_click(.Menu(.None))
+        // The list covers the window, which keeps the window's own keys from working.
+        v.key(.Escape, ui.Mods {}, .Menu(.None))
+        let st = v.style(ui.Style { bg: some(t.panel), border_w: 1.0, border: some(t.line), radius: RADIUS, shadow_blur: 15.0, shadow_dy: 8.0, shadow_alpha: 0.14, pad: ui.Insets.all(4.0) })
+        let item = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: some(t.wash), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+        v.col("list", ui.Box { w: fixed(128.0), style: st }) { mut v =>
+            for i in 0..names.len() {
+                v.row_ix(i, ui.Box { h: fixed(28.0), align: .Center, gap: 6.0, style: item }) { mut v =>
+                    v.on_click(picks[i].clone())
+                    if chosen[i] { icon(s, .Main, mut v, "check", .Check, 13.0, t.ink) } else { v.spacer("check", fixed(13.0), fixed(1.0)) }
+                    say(mut v, "text", names[i], CAPTION, REGULAR, t.ink)
+                }
+            }
+        }
+    }
+}
+/// A clickable column heading. The arrow's place is always kept, so the heading never moves when
+/// the order changes.
+priv fn heading(s: State, mut v: ui.View<Msg>, c: Cell, narrow: bool) {
+    let t = s.theme()
+    let on = s.activity.sort.column == c.column
+    let st = v.style(ui.Style { font: face(CAPTION, MEDIUM), color: some(if on { t.ink } else { t.muted }), hover_color: some(t.ink), inherit_hover: true })
+    v.row(c.column.label(), ui.Box { w: fixed(c.width), h: .Fill, align: .Center, gap: 3.0, justify: if c.column.at_end() { .End } else { .Start } }) { mut v =>
+        v.on_click(.Sort(c.column))
+        if c.column.at_end() { arrow(s, mut v, on) }
+        // The label starts over the name, past the tool's dot.
+        if c.column == .Account || (c.column == .Model && narrow) { v.spacer("mark", fixed(10.0), fixed(1.0)) }
+        v.text("text", c.column.label(), st)
+        if !c.column.at_end() { arrow(s, mut v, on) }
+    }
+}
+priv fn arrow(s: State, mut v: ui.View<Msg>, on: bool) {
+    if on { icon(s, .Main, mut v, "arrow", if s.activity.sort.descending { .SortDown } else { .SortUp }, 13.0, s.theme().ink) } else { v.spacer("arrow", fixed(13.0), fixed(1.0)) }
+}
+priv fn request(s: State, mut v: ui.View<Msg>, i: u64, l: Line, all: Vec<Cell>, narrow: bool) needs { std.sys.Clock } {
+    let t = s.theme()
+    let r = l.record
+    let st = v.style(ui.Style { bg: .Some(if s.detail == r.id { paint(t.wash) } else { ui.Color.clear() }), hover_bg: some(t.wash) })
+    v.row_ix(i, ui.Box { h: fixed(LINE), align: .Center, gap: GAP, style: st, pad: ui.Insets.xy(TABLE_PAD, 0.0) }) { mut v =>
+        if i > 0 { block(mut v, 0.0, 0.0, 4000.0, 1.0, t.grid) }
+        v.on_click(.Detail(r.id.clone()))
+        for c in all {
+            match c.column {
+                .Time => cell(mut v, "time", if narrow { std.time.format_civil(usage.local(r.at), "%m/%d %H:%M") } else { "${usage.day_text(r.at)}, ${usage.clock_text(r.at)}" }, c, REGULAR, t.muted, .None)
+                .Account => cell(mut v, "tool", r.provider.name(), c, REGULAR, t.ink, .Some(hue(r.provider, s.config.dark)))
+                .Model => cell(mut v, "model", r.model, c, REGULAR, t.ink, if narrow { .Some(hue(r.provider, s.config.dark)) } else { .None })
+                .Project => cell(mut v, "project", if s.config.privacy { "Hidden" } else if r.project.is_empty() { usage.EMPTY.clone() } else { r.project.clone() }, c, REGULAR, t.muted, .None)
+                .Tokens => cell(mut v, "tokens", s.number(r.tokens.total()), c, FIGURES, t.ink, .None)
+                .Cost => cell(mut v, "cost", if l.cost is .Some(x) { "${if x.estimated && !s.config.privacy { "~" } else { "" }}${s.money(x.amount)}" } else { usage.EMPTY.clone() }, c, FIGURES, t.ink, .None)
+            }
+        }
+    }
+}
+priv fn cell(mut v: ui.View<Msg>, key: str, text: str, c: Cell, weight: u8, ink: u32, dot: Option<u32>) {
+    v.row(key, ui.Box { w: fixed(c.width), align: .Center, gap: 6.0, justify: if c.column.at_end() { .End } else { .Start } }) { mut v =>
+        if dot is .Some(color) { mark(mut v, "dot", 7.0, 3.5, color) }
+        say_cut(mut v, "text", text, BODY, weight, ink, c.width - (if dot is .Some(_) { 13.0 } else { 0.0 }))
+    }
+}
+priv fn page_list(current: u64, total: u64) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = []
+    if total <= 7 { for i in 0..total { out.push(.Some(i)) }; return out }
+    out.push(.Some(0))
+    let from = std.num.max(current.saturating_sub(2), 1)
+    let to = std.num.min(current + 2, total - 2)
+    if from > 1 { out.push(.None) }
+    for i in from..=to { out.push(.Some(i)) }
+    if to + 1 < total - 1 { out.push(.None) }
+    out.push(.Some(total - 1))
+    out
+}
+priv fn pager(s: State, mut v: ui.View<Msg>, page: u64, pages: u64, short: bool) {
+    let t = s.theme()
+    v.row("pager", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+        step(s, mut v, "previous", "Prev", page > 0, false, page.saturating_sub(1))
+        if !short {
+            let list = page_list(page, pages)
+            for i in 0..list.len() {
+                if list[i] is .Some(n) { step(s, mut v, "page$n", "${n + 1}", true, n == page, n) }
+                else { v.row("gap$i", ui.Box { w: fixed(20.0), justify: .Center }) { mut v => say(mut v, "text", "...", CAPTION, REGULAR, t.faint) } }
+            }
+        }
+        step(s, mut v, "next", "Next", page + 1 < pages, false, page + 1)
+    }
+}
+priv fn step(s: State, mut v: ui.View<Msg>, key: str, text: str, enabled: bool, current: bool, page: u64) {
+    let t = s.theme()
+    let st = v.style(ui.Style { bg: .Some(if current { paint(t.wash) } else { ui.Color.clear() }), hover_bg: .Some(if enabled { paint(t.wash) } else { ui.Color.clear() }), radius: RADIUS })
+    v.row(key, ui.Box { w: fixed(if text.len() > 3 { 48.0 } else { CONTROL }), h: fixed(CONTROL), align: .Center, justify: .Center, style: st }) { mut v =>
+        if enabled && !current { v.on_click(.ActivityPage(page)) }
+        say(mut v, "text", text, CAPTION, if current { FIGURES_MEDIUM } else { FIGURES }, if current || enabled { t.ink } else { t.faint })
+    }
+}
+priv fn request_detail(s: State, mut v: ui.View<Msg>, l: Line, width: f32, height: f32) needs { std.sys.Clock } {
+    let t = s.theme()
+    let r = l.record
+    let dense = width < 650.0
+    let amount = if l.cost is .Some(c) { s.money(c.amount) } else { usage.EMPTY.clone() }
+    let note = if l.cost is .Some(c) { if c.estimated { "Estimated${usage.SEPARATOR}API rate" } else { "Reported" } } else { "No public rate" }
+    let names: [str; 5] = ["Input", "Output", "Cache read", "Cache write", "Cost"]
+    let values: [str; 5] = [s.number(r.tokens.input), s.number(r.tokens.output), s.number(r.tokens.cache_read), s.number(r.tokens.cache_write), amount]
+    let across: u64 = if dense { 3 } else { 5 }
+    let inner = width - 34.0
+    let each = (inner - 16.0 * (across - 1).to_f32()) / across.to_f32()
+    let st = v.style(ui.Style { bg: some(t.panel), border_w: 1.0, border: some(t.line), radius: PANEL_RADIUS })
+    v.scroll("detail", ui.Box { h: fixed(height) }) { mut v =>
+        v.col("panel", ui.Box { gap: 12.0, style: st, pad: ui.Insets { left: 17.0, right: 17.0, top: 16.0, bottom: 14.0 } }) { mut v =>
+            v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                let plate = v.style(ui.Style { bg: some(tint(r.provider, s.config.dark)), radius: RADIUS })
+                v.row("logo", ui.Box { w: fixed(28.0), h: fixed(28.0), align: .Center, justify: .Center, style: plate }) { mut v => icon(s, .Main, mut v, "icon", LOGOS[r.provider.index()], 22.0, hue(r.provider, s.config.dark)) }
+                v.col("words", ui.Box {}) { mut v =>
+                    say_cut(mut v, "model", r.model, TITLE, BOLD, t.ink, inner - 90.0)
+                    say_cut(mut v, "about", "${r.provider.name()}${usage.SEPARATOR}${usage.day_text(r.at)}, ${std.time.format_civil(usage.local(r.at), "%H:%M:%S")}${usage.SEPARATOR}$note", CAPTION, FIGURES, t.faint, inner - 90.0)
+                }
+                icon_button(s, .Main, mut v, "close", .Close, "Close", .CloseDetail)
+            }
+            v.col("figures", ui.Box { gap: 12.0 }) { mut v =>
+                for y in 0..(5 + across - 1) / across {
+                    v.row_ix(y, ui.Box { gap: 16.0 }) { mut v =>
+                        for i in y * across..std.num.min((y + 1) * across, 5) {
+                            v.col_ix(i, ui.Box { w: fixed(each) }) { mut v =>
+                                say(mut v, "name", names[i], CAPTION, REGULAR, t.faint)
+                                say(mut v, "value", values[i], TITLE, FIGURES_MEDIUM, t.ink)
+                            }
+                        }
+                    }
+                }
+            }
+            if !s.config.privacy {
+                v.col("place", ui.Box { gap: 2.0 }) { mut v =>
+                    hairline(mut v, "line", t.grid)
+                    v.spacer("gap", fixed(1.0), fixed(4.0))
+                    say_cut(mut v, "project", if r.project.is_empty() { "Project not reported" } else { r.project.clone() }, CAPTION, REGULAR, t.muted, inner)
+                    say_cut(mut v, "source", r.source, CAPTION, REGULAR, t.faint, inner)
+                }
+            }
+        }
+    }
+}

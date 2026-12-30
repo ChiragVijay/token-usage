@@ -1,0 +1,66 @@
+# Builds and tries the Blood version on Windows. Only runs for pushes to the `blood` branch.
+name: Blood on Windows
+on:
+  push:
+    branches: [blood]
+    paths: ["blood/**", ".github/workflows/blood.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  BLOOD: 0.0.24
+  BLOOD_SHA256: 4ccd1918b849cb54553112a2b00e8241a4e9b2b5f195dd6adef20937a86e1ab2
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD/blood-$env:BLOOD-windows-x86_64.zip" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne $env:BLOOD_SHA256) { throw "The Blood download is not the expected file" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1
+          $exe.DirectoryName | Out-File -Append $env:GITHUB_PATH
+          "C:\Program Files\LLVM\bin" | Out-File -Append $env:GITHUB_PATH
+          & $exe.FullName --version; & "C:\Program Files\LLVM\bin\clang.exe" --version
+      - name: Check, test and build
+        shell: pwsh
+        working-directory: blood
+        run: ./scripts/windows-build.ps1
+      - name: Try the native parts
+        shell: pwsh
+        working-directory: blood/out
+        run: ./probe.exe 2>&1 | Out-String | Write-Host; exit 0
+      - name: Keep the Rust build
+        id: rust
+        uses: actions/cache@v5
+        with:
+          path: |
+            target/release/token-usage.exe
+            target/release/usage.exe
+          key: rust-${{ runner.os }}-${{ hashFiles('src/**', 'Cargo.lock', 'Cargo.toml', 'assets/**') }}
+      - name: Build the Rust version
+        if: steps.rust.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          cargo fetch --locked
+          $t = [Diagnostics.Stopwatch]::StartNew()
+          cargo build --release --locked --offline
+          Write-Host "== rust exit $LASTEXITCODE after $([int]$t.Elapsed.TotalSeconds) s"
+      - name: Compare the two
+        shell: pwsh
+        working-directory: blood
+        run: ./scripts/windows-compare.ps1 -Window
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: blood-windows
+          path: blood/out/*.exe
+          retention-days: 5

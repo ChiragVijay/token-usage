@@ -1,0 +1,200 @@
+/// Compares this build with the latest stable GitHub release and applies it.
+namespace usage
+
+const LATEST: str = "https://api.github.com/repos/ChiragVijay/token-usage/releases/latest"
+const WINDOWS_ASSET: str = "token-usage.exe"
+const DOWNLOADS: str = "https://github.com/ChiragVijay/token-usage/releases/download/"
+const OPENED: str = "The update was downloaded. It could not replace this copy, so the file was opened."
+/// Far above any release, for one whose size is not listed.
+const LARGEST: u64 = 1_073_741_824
+
+@derive(Eq, Show)
+pub struct Offer {
+    pub version: str
+    pub url: str
+    /// What GitHub says the file is, to check the download against.
+    pub size: Option<u64> = .None
+    pub sha256: Option<str> = .None
+}
+@derive(Eq, Show)
+pub enum Check {
+    Current
+    Available(Offer)
+    /// A newer release exists, without the download for this system.
+    MissingDownload(str)
+    Unsupported
+}
+pub enum Installed {
+    /// A helper is waiting for this process to exit, then it replaces and relaunches.
+    Restarting
+    Opened(str)
+}
+
+pub fn platform_asset() -> Option<str> { if windows() { .Some(WINDOWS_ASSET.clone()) } else { .None } }
+
+/// How long after a look for a new version the next one follows, and how soon a failed one is
+/// repeated, in seconds.
+pub const LOOK_AGAIN: u64 = 86_400
+pub const LOOK_RETRY: u64 = 1_800
+/// When to look for a new version next. Some systems stop the timer while the computer sleeps, and
+/// the clock can be set back, so whichever gets there first counts.
+@derive(Copy) pub struct NextLook { pub timer: u64, pub clock: i64 }
+pub fn NextLook.after(seconds: u64) -> NextLook needs { std.sys.Clock } {
+    NextLook { timer: std.sys.Clock.now() + seconds * 1_000_000_000, clock: std.time.wall_ns() + seconds.to_i64() * SECOND }
+}
+pub fn NextLook.is_due(n: NextLook) -> bool needs { std.sys.Clock } { n.due_at(std.sys.Clock.now(), std.time.wall_ns()) }
+pub fn NextLook.due_at(n: NextLook, timer: u64, clock: i64) -> bool { timer >= n.timer || clock >= n.clock }
+
+/// Whether to offer a version nobody asked for. A version put off with Delay stays away while the
+/// app runs. A newer one, or the next launch, asks again.
+pub fn offer_unasked(latest: str, current: str, delayed: Option<str>) -> bool {
+    let .Some(latest) = release_version(latest) else { return false }
+    let .Some(current) = release_version(current) else { return false }
+    let put: Option<Version> = if delayed is .Some(d) { release_version(d) } else { .None }
+    latest > current && (if put is .Some(put) { latest > put } else { true })
+}
+/// X.Y.Z, with or without a v in front.
+pub fn release_version(text: str) -> Option<Version> {
+    let t = text.trim()
+    parse_version(if t.starts_with("v") { t[1..].clone() } else { t })
+}
+
+pub fn check_update() -> Check needs { Native } fails { Failed } {
+    let .Some(asset) = platform_asset() else { return .Unsupported }
+    let a = http(Request { url: LATEST, headers: ["Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28", "User-Agent: TokenUsage/$VERSION"], connect_ms: 15000, total_ms: 600000 })
+    if a.status == 0 { fail Failed { why: "GitHub could not be reached." } }
+    if a.status == 404 { return .Current }
+    if a.status < 0 { fail Failed { why: "GitHub returned an unreadable release." } }
+    if a.status < 200 || a.status > 299 { fail Failed { why: "GitHub did not return the latest release." } }
+    if a.body.is_empty() { return .Current }
+    decide_update(a.body.view_of(), VERSION, asset)?
+}
+pub fn decide_update(body: [u8], current: str, asset: str) -> Check fails { Failed } {
+    let unreadable = Failed { why: "GitHub returned an unreadable release." }
+    let .Some(v) = parse(body) else { fail unreadable }
+    let release = Json.of(v)
+    let .Some(tag) = release.get("tag_name").text() else { fail unreadable }
+    if release.get("draft").is_true() || release.get("prerelease").is_true() { return .Current }
+    let .Some(latest) = release_version(tag) else { return .Current }
+    let .Some(running) = release_version(current) else { fail Failed { why: "The app version could not be read." } }
+    if latest <= running { return .Current }
+    let version = "${latest.major}.${latest.minor}.${latest.patch}"
+    // Prefer the versioned download, with a fallback for older releases. Local install and staging
+    // names stay stable regardless of the asset name.
+    let versioned = if (try asset.rfind(".")).ok() is .Some(dot) { "${asset[0..dot]}-$version${asset[dot..]}" } else { asset.clone() }
+    let assets = release.get("assets")
+    let found: Option<u64> = .None
+    for i in 0..assets.count() { if found is .None && assets.item(i).get("name").is(versioned) { found = .Some(i) } }
+    for i in 0..assets.count() { if found is .None && assets.item(i).get("name").is(asset) { found = .Some(i) } }
+    let .Some(i) = found else { return .MissingDownload(version) }
+    let file = assets.item(i)
+    let .Some(url) = file.get("browser_download_url").text() else { fail unreadable }
+    if !trusted_download(url) { fail Failed { why: "The release download is not from this repository." } }
+    let digest = file.get("digest").text() ?? ""
+    .Available(Offer {
+        version, url, size: if file.get("size").int() is .Some(n) && n >= 0 { .Some(n.to_u64()) } else { .None }
+        sha256: if digest.starts_with("sha256:") { .Some(std.text.lower(digest[7..].clone())) } else { .None }
+    })
+}
+priv fn trusted_download(url: str) -> bool { url.starts_with(DOWNLOADS) && !url.contains("..") && !url.contains("\\") }
+
+/// Whether the download is the file GitHub listed. A damaged one would replace a working app with
+/// one that does not start.
+pub fn is_listed(bytes: [u8], offer: Offer) -> bool {
+    let size_fits = if offer.size is .Some(n) { bytes.len() == n } else { bytes.len() <= LARGEST }
+    size_fits && (if offer.sha256 is .Some(sha) { std.enc.hex_32(std.crypto.sha256(bytes)) == sha } else { true })
+}
+priv fn download(offer: Offer, path: str) needs { std.sys.Fs, Native } fails { Failed } {
+    let unsaved = Failed { why: "The update could not be saved." }
+    if (try std.path.parent(path)).ok() is .Some(folder) { std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "The update folder could not be created." } } }
+    let partial = "${path[0..path.len() - 4]}.partial"
+    let most = (offer.size ?? LARGEST) + 1
+    let status = http_to_file(Request { url: offer.url.clone(), headers: ["User-Agent: TokenUsage/$VERSION"], connect_ms: 15000, total_ms: 600000, most, follow: true }, partial)
+    let problem: Option<str> = .None
+    if status == -2 { problem = .Some("The update could not be saved.") }
+    else if status == -1 { problem = .Some("The download was damaged, so nothing was changed. Try again.") }
+    else if status < 200 || status > 299 { problem = .Some("The update could not be downloaded.") }
+    else {
+        let fits = try { let bytes = std.sys.Fs.read_regular_bounded(partial, LARGEST + 1)?; is_listed(bytes.view_of(), offer) } catch { std.sys.IoError { .. } => false }
+        if !fits { problem = .Some("The download was damaged, so nothing was changed. Try again.") }
+    }
+    if problem is .Some(why) { let _ = try std.sys.Fs.remove(partial); fail Failed { why: why.clone() } }
+    std.sys.Fs.rename(partial, path) catch { std.sys.IoError { .. } => fail unsaved }
+}
+priv fn can_write(folder: str) -> bool needs { std.sys.Fs } {
+    let probe = std.path.join(folder, ".token-usage-write-probe")
+    (try std.sys.Fs.write(probe, [])).is_ok() && (try std.sys.Fs.remove(probe)).is_ok()
+}
+priv fn update_folder() -> str needs { std.sys.Fs, Variables, Native } fails { Failed } {
+    let path = own_file("updates")
+    std.sys.Fs.make_dir_all(path) catch { std.sys.IoError { .. } => fail Failed { why: "The update folder could not be created." } }
+    path
+}
+priv fn hidden_powershell(rest: Vec<str>) -> std.sys.Command {
+    let c = std.sys.command("powershell.exe")
+    c.args = ["-NoProfile", "-WindowStyle", "Hidden"]
+    for r in rest { c.args.push(r.clone()) }
+    c
+}
+/// Starts a program that goes on when this one ends.
+pub fn start_apart(c: std.sys.Command, detached: bool) -> bool needs { std.sys.Process } {
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached }
+    let child = std.sys.spawn_io(c, options) catch { std.sys.IoError { .. } => return false }
+    detach(move child)
+}
+priv fn detach(move child: std.sys.IoChild) -> bool needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => true
+        .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child); false }
+    }
+}
+priv fn opened(path: str) -> Installed needs { Native } fails { Failed } {
+    if Native.open_file(path) == 0 { fail Failed { why: "The update was downloaded, but it could not be opened." } }
+    .Opened(OPENED.clone())
+}
+/// Where the program that runs is. Empty when the system does not say.
+pub fn this_program() -> str needs { Native } {
+    let room: [u8; 4096] = [0; 4096]
+    let n = Native.exe(mut room)
+    if n > 0 { std.text.from_utf8_lossy(room[0..n.to_u64()]) } else { "" }
+}
+/// The destination is always the running program. After the per-user install that is
+/// `%LOCALAPPDATA%\Token Usage\token-usage.exe`.
+pub fn install_update(offer: Offer) -> Installed needs { std.sys.Fs, std.sys.Process, Variables, Native } fails { Failed } {
+    if platform_asset() is .None { fail Failed { why: "Updates are available for Windows x64 and Apple Silicon Macs." } }
+    if !trusted_download(offer.url) { fail Failed { why: "The release download is not from this repository." } }
+    let exe = this_program()
+    if exe.is_empty() { fail Failed { why: "The running program could not be found." } }
+    let folder = (try std.path.parent(exe)).ok() ?? "."
+    let beside = can_write(folder)
+    let source = if beside { under(folder, "token-usage.update.exe") } else { under(update_folder()?, WINDOWS_ASSET) }
+    download(offer, source)?
+    if !can_write(folder) || !replace_after_exit(Native.process_id(), source, exe) { return opened(source)? }
+    .Restarting
+}
+/// Waits until a process ends, then moves `source` onto `destination` and starts it.
+pub fn replace_after_exit(process: u64, source: str, destination: str) -> bool needs { std.sys.Fs, std.sys.Process, Variables, Native } {
+    let .Ok(folder) = try update_folder() else { return false }
+    let script = under(folder, "replace.ps1")
+    if (try std.sys.write_text(script, REPLACE)).is_err() { return false }
+    start_apart(hidden_powershell(["-ExecutionPolicy", "Bypass", "-File", script, "$process", source.clone(), destination.clone()]), false)
+}
+const REPLACE: str = """
+    param([string]$$ProcessId, [string]$$Source, [string]$$Destination)
+    $$ErrorActionPreference = "Stop"
+    Wait-Process -Id ([int]$$ProcessId) -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
+    $$Previous = "$$Destination.previous"
+    Remove-Item -LiteralPath $$Previous -Force -ErrorAction SilentlyContinue
+    try {
+      if (Test-Path -LiteralPath $$Destination) { Move-Item -LiteralPath $$Destination -Destination $$Previous -Force }
+      Move-Item -LiteralPath $$Source -Destination $$Destination -Force
+      Start-Process -FilePath $$Destination
+      Remove-Item -LiteralPath $$Previous -Force -ErrorAction SilentlyContinue
+    } catch {
+      # The working copy comes back when the new one is in its place and does not start.
+      if (Test-Path -LiteralPath $$Previous) { Move-Item -LiteralPath $$Previous -Destination $$Destination -Force -ErrorAction SilentlyContinue }
+      if (Test-Path -LiteralPath $$Source) { Start-Process -FilePath $$Source } else { Start-Process -FilePath $$Destination }
+    }
+    Remove-Item -LiteralPath $$MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+    """

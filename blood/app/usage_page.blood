@@ -1,0 +1,726 @@
+/// The main page. One list of bands, one band per tool, measured three ways: what is left of its
+/// limit, what it cost, and the tokens it used. A band opens in place, so nothing leaves the page.
+namespace token_usage.app
+
+pub const HEADER: f32 = 48.0
+/// Wider windows get wider margins, not longer bands.
+const MAX_WIDTH: f32 = 1440.0
+const CHEVRON: f32 = 18.0
+/// Rows listed before "Show all", and the most that are ever listed.
+const FIRST_ROWS: u64 = 6
+const MOST_ROWS: u64 = 60
+pub const MODES: [Mode; 3] = [.Limits, .Cost, .Tokens]
+const GROUPS: [Group; 3] = [.Tool, .Model, .Project]
+
+/// Column widths of a band row, by window width.
+@derive(Copy)
+struct Columns {
+    pad: f32
+    gap: f32
+    name: f32
+    figure: f32
+    side: f32
+    /// Inside the margins of a row.
+    row: f32
+    bar: f32
+    /// Too narrow for columns: the bar goes under the name.
+    stacked: bool
+}
+priv fn columns(width: f32) -> Columns {
+    let wide = width >= 1040.0
+    let (pad, gap, name, figure, side): (f32, f32, f32, f32, f32) = if wide { (40.0, 24.0, 172.0, 104.0, 150.0) } else { (12.0, 16.0, 136.0, 92.0, 112.0) }
+    let row = std.num.max(std.num.min(width, MAX_WIDTH) - pad * 2.0 - ROW_PAD * 2.0 - 4.0, 0.0)
+    let stacked = width < 780.0
+    Columns { pad, gap, name, figure, side, row, bar: if stacked { row } else { row - name - figure - side - CHEVRON - gap * 4.0 }, stacked }
+}
+
+pub fn range_label(p: usage.Period, narrow: bool) -> str {
+    match p {
+        .Today => "Today", .TwoHours => "2 hours", .Day => "24 hours"
+        .Week => if narrow { "7d" } else { "7 days" }
+        .Month => if narrow { "30d" } else { "30 days" }
+        .Quarter => if narrow { "90d" } else { "90 days" }
+    }
+}
+/// "last 30 days", for the middle of a sentence.
+pub fn range_words(p: usage.Period) -> str { if p == .Today { "today" } else { "last ${range_label(p, false)}" } }
+pub fn range_control(s: State, mut v: ui.View<Msg>, narrow: bool) {
+    let names: Vec<str> = []
+    let chosen: u64 = 0
+    for i in 0..4 { names.push(range_label(RANGES[i], narrow)); if RANGES[i] == s.period { chosen = i } }
+    pills(s, mut v, "range", names, chosen, 34.0, .Hug, { i => .Period(RANGES[i]) })
+}
+pub fn mode_index(m: Mode) -> u64 { match m { .Limits => 0, .Cost => 1, .Tokens => 2 } }
+
+/// "Updated 2 min ago", or what is happening instead.
+pub fn updated(s: State) -> str needs { std.sys.Clock } {
+    if s.refreshing { return "Refreshing" }
+    if s.loading { return "Loading history" }
+    let .Some(at) = s.live.refreshed_at else { return "Not checked yet" }
+    let minutes = (s.now - at) / usage.MINUTE
+    if minutes < 1 { "Updated just now" } else if minutes < 60 { "Updated $minutes min ago" } else { "Updated ${usage.clock_text(at)}" }
+}
+pub fn top_bar(s: State, mut v: ui.View<Msg>, width: f32) needs { std.sys.Clock } {
+    let t = s.theme()
+    v.row("top", ui.Box { h: fixed(HEADER), align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        if s.page != .Usage {
+            let st = v.style(ui.Style { hover_bg: some(t.wash), bg: .Some(ui.Color.clear()), radius: RADIUS, pad: ui.Insets { left: 8.0, right: 12.0 } })
+            v.row("back", ui.Box { w: .Hug, h: fixed(32.0), align: .Center, gap: 4.0, style: st }) { mut v =>
+                v.on_click(.Page(.Usage))
+                icon(s, .Main, mut v, "icon", .Back, 17.0, t.ink)
+                say(mut v, "text", "Back to usage", 14.0, BOLD, t.ink)
+            }
+        }
+        v.space()
+        if width >= 480.0 {
+            say(mut v, "updated", updated(s), CAPTION, FIGURES, t.faint)
+            v.spacer("gap", fixed(4.0), fixed(1.0))
+        }
+        ghost_button(s, .Main, mut v, "refresh", .Refresh, "Refresh (Ctrl+R)", false, .Refresh)
+        ghost_button(s, .Main, mut v, "activity", .Activity, "Activity", s.page == .Activity, .Page(if s.page == .Activity { .Usage } else { .Activity }))
+        ghost_button(s, .Main, mut v, "settings", .Settings, "Settings", s.page == .Settings, .Page(if s.page == .Settings { .Usage } else { .Settings }))
+    }
+}
+
+pub fn usage_page(s: State, mut v: ui.View<Msg>, width: f32) needs { std.sys.Clock } {
+    let c = columns(width)
+    let inner = std.num.min(width, MAX_WIDTH) - c.pad * 2.0
+    v.row("page", ui.Box { justify: .Center, pad: ui.Insets { top: 8.0, bottom: 32.0 } }) { mut v =>
+        if s.first_run() { welcome(s, mut v, width); return () }
+        v.col("body", ui.Box { w: fixed(inner), gap: 18.0 }) { mut v =>
+            head(s, mut v, c, width)
+            if s.mode == .Limits { limits(s, mut v, c) } else { flow(s, mut v, c) }
+        }
+    }
+}
+priv fn head(s: State, mut v: ui.View<Msg>, c: Columns, width: f32) needs { std.sys.Clock } {
+    let t = s.theme()
+    let limits = s.mode == .Limits
+    let words = if limits { limits_words(s) } else { flow_words(s) }
+    let size: f32 = if limits { if c.stacked { 24.0 } else { 32.0 } } else if c.stacked { 34.0 } else { 44.0 }
+    let title = v.style(ui.Style { font: ui.Font { line_height: size * 1.15, ..face(size, FIGURES_BOLD) }, color: some(t.ink) })
+    let pad = ui.Insets.xy(ROW_PAD + 2.0, 0.0)
+    if c.stacked {
+        v.col("head", ui.Box { gap: 16.0, pad }) { mut v =>
+            v.col("words", ui.Box { gap: if limits { 8.0 } else { 4.0 } }) { mut v =>
+                v.text_box("title", words.title, .Fill, .Hug, title)
+                write(mut v, "note", words.note, 16.0, FIGURES, t.muted)
+            }
+            if limits { mode_pills(s, mut v) }
+            else if width >= 560.0 { v.row("controls", ui.Box { gap: 12.0 }) { mut v => range_control(s, mut v, true); mode_pills(s, mut v) } }
+            else { range_control(s, mut v, true); mode_pills(s, mut v) }
+        }
+        return ()
+    }
+    v.row("head", ui.Box { gap: 16.0, pad }) { mut v =>
+        v.col("words", ui.Box { gap: if limits { 8.0 } else { 4.0 } }) { mut v =>
+            v.text_box("title", words.title, .Fill, .Hug, title)
+            write(mut v, "note", words.note, 16.0, FIGURES, t.muted)
+        }
+        v.row("controls", ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
+            if !limits { range_control(s, mut v, width < 1040.0) }
+            mode_pills(s, mut v)
+        }
+    }
+}
+priv fn mode_pills(s: State, mut v: ui.View<Msg>) { pills(s, mut v, "mode", ["Limits", "Cost", "Tokens"], mode_index(s.mode), 34.0, .Hug, { i => .Mode(MODES[i]) }) }
+
+// ---- limits
+
+pub fn limits_words(s: State) -> usage.Words needs { std.sys.Clock } {
+    if s.config.privacy { usage.Words { title: "Limits are hidden", note: "Turn privacy mode off in Settings to see them." } } else { usage.headline(s.limit_rows(), s.now) }
+}
+priv fn limits(s: State, mut v: ui.View<Msg>, c: Columns) needs { std.sys.Clock } {
+    let rows = s.limit_rows()
+    v.col("bands", ui.Box {}) { mut v => for r in rows { limit_band(s, mut v, r, c) } }
+    if s.month.value.totals.events > 0 { spend_strip(s, mut v, c) }
+}
+/// Notes which tool the pointer or the keyboard is on.
+priv fn spot(s: State, mut v: ui.View<Msg>, p: usage.Provider) {
+    v.on_input { move e =>
+        match e.kind {
+            .Move | .Focus => if s.spot == .Some(p) && s.spot_at.y == e.rect.y { .Pass } else { .Send(.Spot { tool: p, at: e.rect }) }
+            .Leave | .Blur => if s.spot == .Some(p) { .Send(.Unspot(p)) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+priv fn limit_band(s: State, mut v: ui.View<Msg>, r: usage.LimitRow, c: Columns) needs { std.sys.Clock } {
+    let t = s.theme()
+    let p = r.provider
+    let open = s.open == .Some(p)
+    let hidden = s.config.privacy
+    let left: Option<f64> = if hidden { .None } else { r.left(s.now) }
+    let pointed = s.spot == .Some(p) && !hidden
+    let height: f32 = if c.stacked { 40.0 } else { 54.0 }
+    let line: Option<f64> = if pointed || (open && !hidden) { r.time_left(s.now) } else { .None }
+    let bar = Bar {
+        provider: p, share: (left ?? 0.0).to_f32() / 100.0, height, width: c.bar, text: if hidden { "Hidden" } else { r.says(s.now, false) }
+        alarm: !hidden && r.alarm(s.now), line: if line is .Some(x) { .Some(x.to_f32() / 100.0) } else { .None }
+    }
+    let band_style = v.style(ui.Style { bg: .Some(if open { paint(t.open) } else { ui.Color.clear() }), radius: 16.0 })
+    let row_style = v.style(ui.Style { bg: .Some(if pointed { paint(t.wash) } else { ui.Color.clear() }), hover_bg: some(t.wash), radius: 16.0 })
+    let pad = ui.Insets.xy(ROW_PAD + 2.0, if c.stacked { 10.0 } else { 0.0 })
+    v.col(p.key(), ui.Box { style: band_style }) { mut v =>
+        if c.stacked {
+            v.col("line", ui.Box { style: row_style, gap: 8.0, pad }) { mut v =>
+                v.on_click(.Open(p))
+                v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                    band_name(s, mut v, r, c.bar - 150.0, .Fill)
+                    band_figure(s, mut v, r, left, c, .Hug)
+                    icon(s, .Main, mut v, "open", if open { .ChevronUp } else { .Chevron }, CHEVRON, t.muted)
+                }
+                draw_bar(s, mut v, bar)
+                session_line(s, mut v, r, true, c)
+            }
+        } else {
+            v.row("line", ui.Box { h: fixed(72.0), align: .Center, gap: c.gap, style: row_style, pad }) { mut v =>
+                v.on_click(.Open(p))
+                band_name(s, mut v, r, c.name, fixed(c.name))
+                draw_bar(s, mut v, bar)
+                band_figure(s, mut v, r, left, c, fixed(c.figure))
+                v.col("side", ui.Box { w: fixed(c.side) }) { mut v => session_line(s, mut v, r, false, c) }
+                icon(s, .Main, mut v, "open", if open { .ChevronUp } else { .Chevron }, CHEVRON, t.muted)
+            }
+        }
+        spot(s, mut v, p)
+        if open { limit_facts(s, mut v, r, c) }
+    }
+}
+priv fn band_name(s: State, mut v: ui.View<Msg>, r: usage.LimitRow, width: f32, w: ui.Sizing) needs { std.sys.Clock } {
+    let t = s.theme()
+    // "Max 5x, weekly", or when an older reading was taken.
+    let terms = if r.old is .Some(at) { "Read ${usage.past(at, s.now)}" } else { r.terms() }
+    v.col("name", ui.Box { w }) { mut v =>
+        say_cut(mut v, "tool", r.provider.account_name(), 18.0, BOLD, t.ink, width)
+        if !terms.is_empty() { say_cut(mut v, "terms", terms, 14.0, REGULAR, t.muted, width) }
+    }
+}
+priv fn band_figure(s: State, mut v: ui.View<Msg>, r: usage.LimitRow, left: Option<f64>, c: Columns, w: ui.Sizing) {
+    let t = s.theme()
+    v.row("figure", ui.Box { w, justify: .End, align: .Baseline, gap: 5.0 }) { mut v =>
+        if left is .Some(x) {
+            say(mut v, "left", usage.percent(x), if c.stacked { 22.0 } else { 28.0 }, FIGURES_BOLD, t.ink)
+            say(mut v, "word", "left", 14.0, REGULAR, t.muted)
+        } else {
+            say(mut v, "none", if s.config.privacy { usage.HIDDEN.clone() } else if r.gap == .Some(.NoLimit) { "" } else { "No reading" }, 14.0, REGULAR, t.muted)
+        }
+    }
+}
+/// The short window beside the long one.
+priv fn session_line(s: State, mut v: ui.View<Msg>, r: usage.LimitRow, wide: bool, c: Columns) needs { std.sys.Clock } {
+    let t = s.theme()
+    if s.config.privacy { return () }
+    let .Some(l) = r.session else {
+        if !wide && r.main is .Some(_) { say(mut v, "no-session", "No 5-hour limit", CAPTION, REGULAR, t.faint) }
+        return ()
+    }
+    // A window past its reset is full again. The next refresh confirms it.
+    let left = if l.expired(s.now) { 100.0 } else { l.remaining() }
+    let low = left <= 10.0
+    let resets = if l.resets_at is .Some(at) { if at > s.now { "Resets ${usage.when(at, s.now).replace("today ", "")}" } else { "Just reset" } } else { "Starts when you use it" }
+    let ink = if low { t.danger } else { t.ink }
+    if wide {
+        v.row("session", ui.Box { gap: 8.0 }) { mut v =>
+            say(mut v, "name", "5-hour", CAPTION, REGULAR, t.muted)
+            say(mut v, "left", "${usage.percent(left)} left", CAPTION, FIGURES_BOLD, ink)
+            say(mut v, "resets", resets, CAPTION, FIGURES, t.muted)
+        }
+        return ()
+    }
+    v.col("session", ui.Box { gap: 5.0 }) { mut v =>
+        v.row("words", ui.Box { justify: .SpaceBetween }) { mut v =>
+            say(mut v, "name", "5-hour", CAPTION, REGULAR, t.muted)
+            say(mut v, "left", "${usage.percent(left)} left", CAPTION, FIGURES_BOLD, ink)
+        }
+        meter(mut v, "meter", c.side, 5.0, left.to_f32() / 100.0, if low { t.danger } else { hue(r.provider, s.config.dark) }, t.track)
+        say_cut(mut v, "resets", resets, 12.0, FIGURES, t.muted, c.side)
+    }
+}
+/// Everything else the tool reports, under its open band.
+priv fn limit_facts(s: State, mut v: ui.View<Msg>, r: usage.LimitRow, c: Columns) needs { std.sys.Clock } {
+    let t = s.theme()
+    let facts: Vec<usage.Fact> = if s.config.privacy { [] } else { r.facts(s.now) }
+    let totals = s.month.value.providers[r.provider.index()]
+    if totals.events > 0 { facts.push(usage.Fact { name: "Last 30 days", value: s.spend(totals), note: "${s.number(totals.tokens.total())} tokens" }) }
+    let left = if c.stacked { ROW_PAD } else { ROW_PAD + 2.0 + c.name + c.gap }
+    let across = std.num.max(((c.row - left + 16.0) / 192.0).to_u64(), 1)
+    v.col("facts", ui.Box { gap: 16.0, pad: ui.Insets { left, right: ROW_PAD, top: 4.0, bottom: 22.0 } }) { mut v =>
+        for y in 0..(facts.len() + across - 1) / across {
+            v.row_ix(y, ui.Box { gap: 16.0 }) { mut v =>
+                for i in y * across..std.num.min((y + 1) * across, facts.len()) {
+                    v.col_ix(i, ui.Box { w: fixed(176.0), gap: 1.0 }) { mut v =>
+                        write(mut v, "name", facts[i].name, CAPTION, REGULAR, t.muted)
+                        write(mut v, "value", facts[i].value, 18.0, FIGURES_BOLD, t.ink)
+                        if !facts[i].note.is_empty() { write(mut v, "note", facts[i].note, CAPTION, REGULAR, t.muted) }
+                    }
+                }
+            }
+        }
+        // Why a reading is missing or old, in the words of the check itself.
+        if r.main is .None || r.old is .Some(_) { write(mut v, "why", s.live.providers[r.provider.index()].detail, CAPTION, REGULAR, t.muted) }
+    }
+}
+/// The numbers behind a band's phrase. The card hangs under the bar, or stands on it when the
+/// window ends there, and the pointer goes through it.
+pub fn detail_card(s: State, mut v: ui.View<Msg>, width: f32, height: f32) needs { std.sys.Clock } {
+    let .Some(p) = s.spot else { return () }
+    if s.page != .Usage || s.mode != .Limits || s.config.privacy || s.open == .Some(p) || s.menu is .Some(_) { return () }
+    let facts: Vec<usage.Fact> = []
+    for r in s.limit_rows() { if r.provider == p { facts = r.details(s.now) } }
+    if facts.is_empty() { return () }
+    let t = s.theme()
+    let c = columns(width)
+    let tall = facts.len().to_f32() * 22.2 + 26.0
+    let bar_top = s.spot_at.y + (if c.stacked { 58.0 } else { 9.0 })
+    let bar_end = bar_top + (if c.stacked { 40.0 } else { 54.0 })
+    let x = s.spot_at.x + ROW_PAD + 2.0 + (if c.stacked { 0.0 } else { c.name + c.gap })
+    let y = if bar_end + 4.0 + tall > height { std.num.max(bar_top - 4.0 - tall, 0.0) } else { bar_end + 4.0 }
+    let st = v.style(ui.Style { bg: some(t.panel), border_w: 1.0, border: some(t.line), radius: PANEL_RADIUS, shadow_blur: 15.0, shadow_dy: 8.0, shadow_alpha: 0.14, pad: ui.Insets.xy(16.0, 12.0) })
+    floating(mut v, "details", x, y) { mut v =>
+        v.col("card", ui.Box { w: fixed(332.0), gap: 4.0, style: st }) { mut v =>
+            for i in 0..facts.len() {
+                v.row_ix(i, ui.Box { justify: .SpaceBetween, gap: 16.0 }) { mut v =>
+                    say(mut v, "name", facts[i].name, 14.0, REGULAR, t.muted)
+                    say(mut v, "value", facts[i].value, 14.0, FIGURES_MEDIUM, t.ink)
+                }
+            }
+        }
+    }
+}
+/// Something drawn over the page at a place in the window, which lets the pointer through.
+pub fn floating(mut v: ui.View<Msg>, key: str, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: st, pad: ui.Insets { left: x, top: y } }) { mut v => body(mut v) }
+}
+
+/// One thick bar: a fill with a firm edge, words on it, and a line over it.
+@derive(Eq)
+struct Bar {
+    provider: usage.Provider
+    /// 0 to 1.
+    share: f32
+    height: f32
+    width: f32
+    text: str
+    alarm: bool = false
+    /// Where the dotted line goes, 0 to 1.
+    line: Option<f32> = .None
+}
+/// The words go after the fill when they fit there.
+priv fn draw_bar(s: State, mut v: ui.View<Msg>, b: Bar) {
+    let t = s.theme()
+    let colors = band(b.provider, s.config.dark)
+    let share = std.num.clamp(b.share, 0.0, 1.0)
+    let filled = share * b.width
+    // About how wide the words are, with the space before them.
+    let words = b.text.len().to_f32() * (if b.alarm { 7.4 } else { 6.6 }) + 16.0
+    let need = words + 14.0
+    let room = b.width - filled
+    let after = share > 0.0 && ((share < 0.55 && room >= need) || room > std.num.max(filled, need))
+    let st = v.style(ui.Style { bg: some(colors.track), radius: if b.height > 30.0 { 12.0 } else { 6.0 }, clip_children: true })
+    v.row("bar", ui.Box { w: fixed(b.width), h: fixed(b.height), align: .Center, style: st, pad: ui.Insets { left: if after { filled + 14.0 } else { 16.0 } } }) { mut v =>
+        if share > 0.0 {
+            block(mut v, 0.0, 0.0, std.num.max(filled, 6.0), b.height, colors.fill)
+            if share <= 0.985 { block(mut v, std.num.max(filled, 6.0) - 4.0, 0.0, 4.0, b.height, colors.edge) }
+        }
+        if b.line is .Some(at) {
+            let x = std.num.clamp(at, 0.0, 1.0) * b.width
+            // Words are never struck through: the line parts around them.
+            let start = if after { filled } else { 0.0 }
+            let behind = x >= start && x < start + words
+            let ink = paint(t.ink).with_alpha(0.72)
+            let y: f32 = 0.0
+            while y < b.height {
+                let tall = std.num.min(4.0, b.height - y)
+                if !behind || y + tall <= b.height * 0.22 || y >= b.height * 0.78 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: 2.0, h: tall }, fill: ink }) }
+                y += 6.0
+            }
+        }
+        say(mut v, "words", b.text, BODY, if b.alarm { FIGURES_BOLD } else { FIGURES }, if b.alarm { t.danger } else { t.ink })
+    }
+}
+priv fn block(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, ink: u32) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill: paint(ink) }) }
+
+/// Cost and tokens in one quiet line under the limits, and the way to them.
+priv fn spend_strip(s: State, mut v: ui.View<Msg>, c: Columns) needs { std.sys.Clock } {
+    let t = s.theme()
+    let month = s.month.value
+    let names: [str; 3] = ["Cost, last 30 days", "Tokens, last 30 days", "Cost today"]
+    let values: [str; 3] = [s.spend(month.totals), s.number(month.totals.tokens.total()), s.spend(s.today.value.totals)]
+    // The columns take what the figures, the link and the gaps leave.
+    let rest = c.row - 4.0 - 44.0 * 4.0 - v.measure_text("See cost", face(14.0, BOLD)) - 18.0
+    for i in 0..3 { rest -= std.num.max(v.measure_text(names[i], face(CAPTION, REGULAR)), v.measure_text(values[i], face(20.0, FIGURES_BOLD))) }
+    rest = std.num.max(rest, 120.0)
+    v.col("strip", ui.Box { pad: ui.Insets { left: ROW_PAD, right: ROW_PAD, top: ROW_PAD } }) { mut v =>
+        v.on_click(.SeeCost)
+        hairline(mut v, "line", t.line)
+        v.row("figures", ui.Box { align: .Center, gap: if c.stacked { 24.0 } else { 44.0 }, pad: ui.Insets { left: 2.0, right: 2.0, top: ROW_PAD } }) { mut v =>
+            for i in 0..3 {
+                if c.stacked && c.row < 440.0 && i == 2 { break }
+                v.col_ix(i, ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                    say(mut v, "name", names[i], CAPTION, REGULAR, t.muted)
+                    say(mut v, "value", values[i], 20.0, FIGURES_BOLD, t.ink)
+                }
+            }
+            if c.stacked { v.space() } else {
+                v.col("spark", ui.Box { w: fixed(rest), gap: 5.0 }) { mut v =>
+                    spark(s, mut v, month, rest)
+                    if !month.buckets.is_empty() {
+                        v.row("ends", ui.Box { justify: .SpaceBetween }) { mut v =>
+                            say(mut v, "first", usage.day_text(month.buckets[0].start), 12.0, REGULAR, t.muted)
+                            say(mut v, "last", usage.day_text(s.now), 12.0, REGULAR, t.muted)
+                        }
+                    }
+                }
+            }
+            v.row("see", ui.Box { w: .Hug, align: .Center, gap: 3.0 }) { mut v =>
+                say(mut v, "text", "See cost", 14.0, BOLD, t.ink)
+                icon(s, .Main, mut v, "icon", .Arrow, 15.0, t.ink)
+            }
+        }
+    }
+}
+
+// ---- cost and tokens
+
+/// The number a band measures.
+pub fn measure(t: usage.Totals, cost: bool) -> f64 { if cost { t.spend() ?? 0.0 } else { t.tokens.total().to_f64() } }
+priv fn figure(s: State, t: usage.Totals, cost: bool) -> str {
+    if !cost { s.number(t.tokens.total()) } else if t.spend() is .Some(x) { s.money(x) } else { "Not priced" }
+}
+priv fn flow_words(s: State) -> usage.Words {
+    let t = s.overview.value.totals
+    let cost = s.mode == .Cost
+    let note = "${usage.capital(range_words(s.period))}, ${s.sessions(t)}."
+    Words_of(if cost { s.spend(t) } else { "${s.number(t.tokens.total())} tokens" }, if cost { "$note${cost_words(s, t)}" } else { note })
+}
+priv fn Words_of(title: str, note: str) -> usage.Words { usage.Words { title: title.clone(), note: note.clone() } }
+/// Where a cost comes from, and how much usage it says nothing about.
+priv fn cost_words(s: State, t: usage.Totals) -> str {
+    if t.events == 0 { return "" }
+    let (reported, estimated) = (t.reported_rows > 0, t.estimated_rows > 0)
+    if !reported && !estimated { return " No price is known for this usage." }
+    let source = if !estimated { " Reported by your tools, not your bill." } else if !reported { " Estimated at API rates, not your bill." } else { " Partly estimated at API rates, not your bill." }
+    if t.unpriced() == 0 { source } else { "$source Leaves out ${s.number(t.unpriced())} tokens without a known price." }
+}
+priv fn flow(s: State, mut v: ui.View<Msg>, c: Columns) needs { std.sys.Clock } {
+    let t = s.theme()
+    let cost = s.mode == .Cost
+    let a = s.overview.value
+    let pad = ui.Insets.xy(ROW_PAD + 2.0, 0.0)
+    v.col("chart", ui.Box { pad }) { mut v => chart(s, mut v, a, cost, c.row) }
+    // Why these figures may be missing something.
+    for i in 0..s.live.notices.len() { v.col_at("notice", i, ui.Box { pad }) { mut v => write(mut v, "text", s.live.notices[i], 14.0, REGULAR, t.muted) } }
+    v.col("where", ui.Box { gap: 2.0 }) { mut v =>
+        v.row("heading", ui.Box { h: fixed(44.0), align: .Center, gap: 14.0, pad }) { mut v =>
+            say(mut v, "text", "Where it went", 16.0, BOLD, t.ink)
+            pills(s, mut v, "group", ["Tools", "Models", "Projects"], match s.group { .Tool => 0, .Model => 1, .Project => 2 }, 28.0, .Hug, { i => .Group(GROUPS[i]) })
+        }
+        if s.group == .Tool { tool_bands(s, mut v, a, cost, c) } else { split_bands(s, mut v, a, cost, c) }
+    }
+    if a.totals.events > 0 {
+        v.col("sums", ui.Box { gap: 32.0, pad }) { mut v =>
+            v.col("top", ui.Box { gap: 24.0 }) { mut v => hairline(mut v, "line", t.line); totals_row(s, mut v, a.totals, cost, c.row) }
+            mix_bar(s, mut v, a.totals, c.row)
+        }
+    }
+}
+struct Named { name: str, value: f64, figure: str, parts: Vec<Part> }
+@derive(Copy) struct Part { provider: usage.Provider, value: f64 }
+priv fn largest_first(mut all: Vec<Named>) { all.sort_by { (a: Named, b: Named) -> Ordering => if a.value > b.value { .Less } else if a.value < b.value { .Greater } else { .Equal } } }
+priv fn sort_parts(mut all: Vec<Part>) { all.sort_by { (a: Part, b: Part) -> Ordering => if a.value > b.value { .Less } else if a.value < b.value { .Greater } else { .Equal } } }
+
+priv fn tool_bands(s: State, mut v: ui.View<Msg>, a: usage.Analysis, cost: bool, c: Columns) needs { std.sys.Clock } {
+    let t = s.theme()
+    let list: Vec<Part> = []
+    for p in s.live.providers { if s.config.lists(p) { list.push(Part { provider: p.provider, value: measure(a.providers[p.provider.index()], cost) }) } }
+    sort_parts(mut list)
+    let sum = measure(a.totals, cost)
+    let shown = false
+    for part in list {
+        let p = part.provider
+        let totals = a.providers[p.index()]
+        if totals.events == 0 {
+            // A tool that counts credits says so instead of going missing.
+            let status = s.live.providers[p.index()]
+            if usage.binding(status, s.now) is .Some(i) && status.limits[i].credits is .Some(credits) {
+                shown = true
+                let left = std.num.max(credits.limit - credits.used, 0.0)
+                v.row(p.key(), ui.Box { h: fixed(48.0), align: .Center, gap: c.gap, pad: ui.Insets.xy(ROW_PAD + 2.0, 0.0) }) { mut v =>
+                    tool_name(mut v, p.account_name(), c.name, t.ink)
+                    write(mut v, "note", "Reports credits, not ${if cost { "dollars" } else { "tokens" }}. ${s.count((left + 0.5).to_u64())} credits left.", BODY, REGULAR, t.muted)
+                }
+            }
+            continue
+        }
+        shown = true
+        let open = s.open == .Some(p)
+        let share = if sum > 0.0 { part.value / sum } else { 0.0 }
+        let text = if s.config.privacy { usage.HIDDEN.clone() } else if cost && totals.spend() is .None { "No price reported" } else { usage.percent(share * 100.0) }
+        let bar = Bar { provider: p, share: if s.config.privacy { 0.0 } else { share.to_f32() }, height: if c.stacked { 28.0 } else { 36.0 }, width: c.bar, text }
+        let band_style = v.style(ui.Style { bg: .Some(if open { paint(t.open) } else { ui.Color.clear() }), radius: 16.0 })
+        let row_style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: some(t.wash), radius: 16.0 })
+        v.col(p.key(), ui.Box { style: band_style }) { mut v =>
+            v.col("line", ui.Box { style: row_style, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
+                v.on_click(.Open(p))
+                flow_line(s, mut v, p.account_name(), figure(s, totals, cost), s.sessions(totals), .Some(open), c) { mut v => draw_bar(s, mut v, bar) }
+            }
+            spot(s, mut v, p)
+            if open { tool_split(s, mut v, p, a, cost, c) }
+        }
+    }
+    if !shown { no_usage(s, mut v) }
+}
+priv fn tool_name(mut v: ui.View<Msg>, name: str, width: f32, ink: u32) {
+    v.row("name", ui.Box { w: fixed(width) }) { mut v => say_cut(mut v, "text", name, TITLE, BOLD, ink, width) }
+}
+/// Name, bar, figure and a note, in the columns every band shares.
+priv fn flow_line(s: State, mut v: ui.View<Msg>, name: str, amount: str, note: str, open: Option<bool>, c: Columns, bar: |mut ui.View<Msg>| -> ()) {
+    let t = s.theme()
+    if c.stacked {
+        v.col("cells", ui.Box { gap: 6.0, pad: ui.Insets.xy(ROW_PAD + 2.0, 6.0) }) { mut v =>
+            v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                say_cut(mut v, "name", name, 16.0, BOLD, t.ink, c.bar - 140.0)
+                v.space()
+                say(mut v, "figure", amount, 18.0, FIGURES_BOLD, t.ink)
+                if open is .Some(open) { icon(s, .Main, mut v, "open", if open { .ChevronUp } else { .Chevron }, CHEVRON, t.muted) }
+            }
+            bar(mut v)
+        }
+        return ()
+    }
+    v.row("cells", ui.Box { h: fixed(48.0), align: .Center, gap: c.gap, pad: ui.Insets.xy(ROW_PAD + 2.0, 0.0) }) { mut v =>
+        tool_name(mut v, name, c.name, t.ink)
+        bar(mut v)
+        v.row("figure", ui.Box { w: fixed(c.figure + 8.0), justify: .End }) { mut v => say(mut v, "text", amount, 21.0, FIGURES_BOLD, t.ink) }
+        v.row("note", ui.Box { w: fixed(c.side - 8.0), justify: .End }) { mut v => say_cut(mut v, "text", note, 14.0, FIGURES, t.muted, c.side - 8.0) }
+        if open is .Some(open) { icon(s, .Main, mut v, "open", if open { .ChevronUp } else { .Chevron }, CHEVRON, t.muted) }
+        else { v.spacer("open", fixed(CHEVRON), fixed(1.0)) }
+    }
+}
+pub fn project_name(s: State, i: u64, name: str) -> str { if s.config.privacy { "Project ${i + 1}" } else if name.is_empty() { "No project" } else { name.clone() } }
+priv fn no_usage(s: State, mut v: ui.View<Msg>) {
+    v.col("nothing", ui.Box { pad: ui.Insets.xy(ROW_PAD, 12.0) }) { mut v => say(mut v, "text", if s.loading { "Loading history" } else { "No usage in this range" }, 14.0, REGULAR, s.theme().muted) }
+}
+/// Which models and projects one tool's usage went to.
+priv fn tool_split(s: State, mut v: ui.View<Msg>, p: usage.Provider, a: usage.Analysis, cost: bool, c: Columns) {
+    let t = s.theme()
+    let models: Vec<Named> = []
+    for m in a.models { if m.provider == p { models.push(Named { name: m.model.clone(), value: measure(m.totals, cost), figure: figure(s, m.totals, cost), parts: [] }) } }
+    let projects: Vec<Named> = []
+    for i in 0..s.insights.value.projects.len() {
+        let row = s.insights.value.projects[i]
+        let totals = row.providers[p.index()]
+        if totals.events > 0 { projects.push(Named { name: project_name(s, i, row.project), value: measure(totals, cost), figure: figure(s, totals, cost), parts: [] }) }
+    }
+    largest_first(mut models)
+    largest_first(mut projects)
+    let left = if c.stacked { ROW_PAD } else { ROW_PAD + 2.0 + c.name + c.gap }
+    let width = c.row + ROW_PAD + 2.0 - left
+    let side_by_side = width >= 496.0
+    let each = if side_by_side { (width - 56.0) / 2.0 } else { width }
+    let pad = ui.Insets { left, right: ROW_PAD + 2.0, top: 4.0, bottom: 20.0 }
+    if side_by_side {
+        v.row("split", ui.Box { gap: 56.0, pad }) { mut v =>
+            name_list(s, mut v, "Models", models, each, true)
+            name_list(s, mut v, "Projects", projects, each, s.insights.key is .Some(_))
+        }
+    } else {
+        v.col("split", ui.Box { gap: 16.0, pad }) { mut v =>
+            name_list(s, mut v, "Models", models, each, true)
+            name_list(s, mut v, "Projects", projects, each, s.insights.key is .Some(_))
+        }
+    }
+}
+priv fn name_list(s: State, mut v: ui.View<Msg>, name: str, rows: Vec<Named>, width: f32, ready: bool) {
+    let t = s.theme()
+    v.col(name, ui.Box { w: fixed(width), gap: 8.0 }) { mut v =>
+        if !ready { say(mut v, "wait", "Loading projects", CAPTION, REGULAR, t.muted); return () }
+        say(mut v, "name", name, CAPTION, REGULAR, t.muted)
+        for i in 0..std.num.min(rows.len(), 5) {
+            v.row_ix(i, ui.Box { gap: 16.0, justify: .SpaceBetween }) { mut v =>
+                say_cut(mut v, "name", rows[i].name, BODY, REGULAR, t.ink, width - 110.0)
+                say(mut v, "figure", rows[i].figure, BODY, FIGURES_BOLD, t.ink)
+            }
+        }
+        if rows.len() > 5 { say(mut v, "more", "And ${rows.len() - 5} more", CAPTION, REGULAR, t.muted) }
+    }
+}
+/// Models or projects, each one bar split by the tools that used it.
+priv fn split_bands(s: State, mut v: ui.View<Msg>, a: usage.Analysis, cost: bool, c: Columns) {
+    let t = s.theme()
+    let rows: Vec<Named> = []
+    if s.group == .Project {
+        if s.insights.key is .None {
+            v.col("wait", ui.Box { pad: ui.Insets.xy(ROW_PAD, 12.0) }) { mut v => say(mut v, "text", "Loading projects", 14.0, REGULAR, t.muted) }
+            return ()
+        }
+        for i in 0..s.insights.value.projects.len() {
+            let row = s.insights.value.projects[i]
+            let parts: Vec<Part> = []
+            for p in usage.PROVIDERS { let x = measure(row.providers[p.index()], cost); if x > 0.0 { parts.push(Part { provider: p, value: x }) } }
+            sort_parts(mut parts)
+            rows.push(Named { name: project_name(s, i, row.project), value: measure(row.totals, cost), figure: figure(s, row.totals, cost), parts })
+        }
+    } else {
+        for m in a.models { let x = measure(m.totals, cost); rows.push(Named { name: m.model.clone(), value: x, figure: figure(s, m.totals, cost), parts: [Part { provider: m.provider, value: x }] }) }
+    }
+    if rows.is_empty() { no_usage(s, mut v); return () }
+    largest_first(mut rows)
+    let total = rows.len()
+    let sum = measure(a.totals, cost)
+    let shown = std.num.min(total, if s.all_rows { MOST_ROWS } else { FIRST_ROWS })
+    for i in 0..shown {
+        let r = rows[i]
+        let share: f64 = if sum > 0.0 { r.value / sum } else { 0.0 }
+        let tools = if r.parts.is_empty() { "" } else if r.parts.len() == 1 { r.parts[0].provider.account_name() } else { "${r.parts.len()} tools" }
+        v.col_at("row", i, ui.Box {}) { mut v => flow_line(s, mut v, r.name, r.figure, tools, .None, c) { mut v => split_bar(s, mut v, r, share, c) } }
+    }
+    if total > FIRST_ROWS {
+        v.row("more", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets { left: ROW_PAD - 8.0, top: 8.0 } }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: some(t.wash), radius: RADIUS, pad: ui.Insets.xy(10.0, 0.0) })
+            v.row("all", ui.Box { w: .Hug, h: fixed(32.0), align: .Center, style: st }) { mut v =>
+                v.on_click(.AllRows)
+                say(mut v, "text", if s.all_rows { "Show fewer" } else { "Show all ${std.num.min(total, MOST_ROWS)}" }, 14.0, BOLD, t.ink)
+            }
+            if s.all_rows && total > shown { say(mut v, "note", "Top $shown of $total. Activity lists every request.", 14.0, REGULAR, t.muted) }
+        }
+    }
+}
+priv fn split_bar(s: State, mut v: ui.View<Msg>, r: Named, share: f64, c: Columns) {
+    let t = s.theme()
+    let hidden = s.config.privacy
+    let height: f32 = if c.stacked { 28.0 } else { 36.0 }
+    let filled = if hidden || share <= 0.0 { 0.0 } else { std.num.max(share.to_f32() * c.bar, 4.0) }
+    let st = v.style(ui.Style { bg: some(t.well), radius: 12.0, clip_children: true })
+    v.row("bar", ui.Box { w: fixed(c.bar), h: fixed(height), align: .Center, style: st, pad: ui.Insets { left: filled + 14.0 } }) { mut v =>
+        if filled > 0.0 {
+            let room = filled - 2.0 * (r.parts.len() - 1).to_f32()
+            let x: f32 = 0.0
+            for part in r.parts {
+                let colors = band(part.provider, s.config.dark)
+                let w = std.num.max(room * (part.value / r.value).to_f32(), 3.0)
+                block(mut v, x, 0.0, w, height, colors.fill)
+                block(mut v, x + w - 3.0, 0.0, 3.0, height, colors.edge)
+                x += w + 2.0
+            }
+        }
+        say(mut v, "text", if hidden { usage.HIDDEN.clone() } else if r.value > 0.0 { usage.percent(share * 100.0) } else { "No price" }, BODY, FIGURES, t.ink)
+    }
+}
+struct Stat { name: str, value: str, ink: u32 }
+priv fn totals_row(s: State, mut v: ui.View<Msg>, a: usage.Totals, cost: bool, width: f32) {
+    let t = s.theme()
+    let stats: Vec<Stat> = []
+    let none = usage.EMPTY.clone()
+    if cost {
+        // Only split reported from estimated when both are there.
+        if a.reported_rows > 0 && a.estimated_rows > 0 {
+            stats.push(Stat { name: "Reported by providers", value: s.money(a.reported), ink: t.ink })
+            stats.push(Stat { name: "Estimated at API rates", value: s.money(a.estimated), ink: t.ink })
+        }
+        stats.push(Stat { name: "Sessions", value: s.count(a.sessions), ink: t.ink })
+        stats.push(Stat { name: "Per session", value: if a.cost_per_session() is .Some(x) { s.money(x) } else { none.clone() }, ink: t.ink })
+        stats.push(Stat { name: "Per million tokens", value: if a.cost_per_million() is .Some(x) { s.money(x) } else { none.clone() }, ink: t.ink })
+    } else {
+        let read = a.tokens.input + a.tokens.cache_read + a.tokens.cache_write
+        stats.push(Stat { name: "Sessions", value: s.count(a.sessions), ink: t.ink })
+        stats.push(Stat { name: "Requests", value: s.count(a.events), ink: t.ink })
+        stats.push(Stat { name: "Per session", value: if a.tokens_per_session() is .Some(x) { s.number(x) } else { none.clone() }, ink: t.ink })
+        stats.push(Stat { name: "Input read from cache", value: if read > 0 && !s.config.privacy { "${usage.fixed(a.tokens.cache_read.to_f64() / read.to_f64() * 100.0, 0)}%" } else { none.clone() }, ink: t.good })
+        stats.push(Stat { name: "Output", value: s.number(a.tokens.output), ink: t.ink })
+    }
+    let across: u64 = if width < 720.0 { 2 } else { 5 }
+    let each = (width - 24.0 * (across - 1).to_f32()) / across.to_f32()
+    v.col("stats", ui.Box { gap: 24.0 }) { mut v =>
+        for y in 0..(stats.len() + across - 1) / across {
+            v.row_ix(y, ui.Box { gap: 24.0 }) { mut v =>
+                for i in y * across..std.num.min((y + 1) * across, stats.len()) {
+                    v.col_ix(i, ui.Box { w: fixed(each), gap: 4.0 }) { mut v =>
+                        say(mut v, "name", stats[i].name, CAPTION, REGULAR, t.muted)
+                        say(mut v, "value", stats[i].value, 18.0, FIGURES_BOLD, stats[i].ink)
+                    }
+                }
+            }
+        }
+    }
+}
+/// Tokens by type as one bar.
+priv fn mix_bar(s: State, mut v: ui.View<Msg>, a: usage.Totals, width: f32) {
+    let t = s.theme()
+    let shades = token_shades(s.config.dark)
+    let names: [str; 4] = ["Input", "Cache read", "Cache write", "Output"]
+    let values: [u64; 4] = [a.tokens.input, a.tokens.cache_read, a.tokens.cache_write, a.tokens.output]
+    let sum = std.num.max(a.tokens.total(), 1).to_f32()
+    v.col("mix", ui.Box { gap: 12.0 }) { mut v =>
+        say(mut v, "heading", "Tokens by type", 16.0, BOLD, t.ink)
+        let st = v.style(ui.Style { bg: some(t.track), radius: 4.0, clip_children: true })
+        let wide = std.num.min(620.0, width)
+        v.stack("bar", ui.Box { w: fixed(wide), h: fixed(8.0), style: st }) { mut v =>
+            let x: f32 = 0.0
+            for i in 0..4 { if values[i] > 0 { let w = values[i].to_f32() / sum * wide; block(mut v, x, 0.0, w, 8.0, shades[i]); x += w + 2.0 } }
+        }
+        v.row("names", ui.Box { gap: 24.0 }) { mut v =>
+            for i in 0..4 {
+                v.row_ix(i, ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                    mark(mut v, "mark", 8.0, 2.0, shades[i])
+                    say(mut v, "name", names[i], CAPTION, REGULAR, t.muted)
+                    say(mut v, "value", s.number(values[i]), CAPTION, FIGURES, t.ink)
+                }
+            }
+        }
+    }
+}
+
+// ---- first run
+
+/// Title and help for a window that has nothing to measure yet.
+pub fn welcome_words(s: State) -> usage.Words {
+    let found: Vec<str> = []
+    let off = true
+    for p in s.live.providers {
+        if s.config.enabled[p.provider.index()] { off = false; if p.detected { found.push(p.provider.account_name()) } }
+    }
+    if off { return Words_of("Every tool is turned off", "Turn one on in Settings to see its limits and usage.") }
+    if s.loading || (s.refreshing && found.is_empty()) { return Words_of("Looking for your tools", "This takes a few seconds the first time.") }
+    if !s.config.online && !found.is_empty() { return Words_of("Online checks are off", "Turn them on in Settings to see live limits. Your history stays on this computer.") }
+    if found.is_empty() { return Words_of("No AI tools found yet", "Sign in to one of these, or add the folder that holds its history. Then check again.") }
+    if found.len() == 1 { return Words_of("Sign in to see your limits", "${found[0]} is on this computer. Sign in with its own app, then check again. Your history stays here.") }
+    let rest: Vec<str> = []
+    for i in 0..found.len() - 1 { rest.push(found[i].clone()) }
+    Words_of("Sign in to see your limits", "${usage.joined(rest, ", ")} and ${found[found.len() - 1]} are on this computer. Sign in with their own apps, then check again. Your history stays here.")
+}
+priv fn welcome(s: State, mut v: ui.View<Msg>, width: f32) {
+    let t = s.theme()
+    let words = welcome_words(s)
+    let tools: Vec<usage.Provider> = []
+    for p in s.live.providers { if p.detected { tools.push(p.provider) } }
+    for p in s.live.providers { if !p.detected { tools.push(p.provider) } }
+    let title = v.style(ui.Style { font: ui.Font { line_height: 38.4, ..face(32.0, BOLD) }, color: some(t.ink) })
+    v.col("welcome", ui.Box { w: fixed(std.num.min(width - 24.0, 680.0)), gap: 28.0, pad: ui.Insets { left: 8.0, right: 8.0, top: 32.0 } }) { mut v =>
+        v.col("words", ui.Box { gap: 8.0 }) { mut v =>
+            v.text_box("title", words.title, .Fill, .Hug, title)
+            write(mut v, "note", words.note, 16.0, REGULAR, t.muted)
+        }
+        v.col("tools", ui.Box {}) { mut v =>
+            for i in 0..tools.len() {
+                let p = tools[i]
+                let found = s.live.providers[p.index()].detected
+                if i > 0 { hairline(mut v, "line${i}", t.grid) }
+                v.row(p.key(), ui.Box { h: fixed(60.0), align: .Center, gap: 14.0 }) { mut v =>
+                    mark(mut v, "mark", 14.0, 4.0, if found { hue(p, s.config.dark) } else { t.off })
+                    v.col("words", ui.Box {}) { mut v =>
+                        say(mut v, "name", p.account_name(), 16.0, BOLD, if found { t.ink } else { t.muted })
+                        say(mut v, "found", if found { "Found. Needs a sign-in." } else { "Not found on this computer" }, CAPTION, REGULAR, t.muted)
+                    }
+                    if !found { button(s, .Main, mut v, "add", if p == .Cursor { "Import CSV" } else { "Add folder" }, .Hint(p)) }
+                }
+            }
+        }
+        v.row("next", ui.Box { gap: 10.0 }) { mut v =>
+            main_button(s, mut v, "check", "Check again", .Refresh)
+            button(s, .Main, mut v, "settings", "Settings", .Page(.Settings))
+        }
+    }
+}

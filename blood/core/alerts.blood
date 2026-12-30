@@ -1,0 +1,138 @@
+/// Which limits are worth a notification, each once per limit window.
+///
+/// A warning goes out when the limit that decides whether a tool lasts is set to run out before it
+/// resets: the same test as the dot on the tray icon. After a warning, the reset is worth one too.
+/// What was said is kept on disk, so a restart does not repeat it.
+namespace usage
+
+/// A warning needs a reading at most this old.
+const FRESH: i64 = 7_200_000_000_000
+/// A reset is news for this long, for a computer that was off when it came.
+const RESET_NEWS: i64 = 86_400_000_000_000
+/// Providers round a reset differently from one check to the next. Up to a twentieth of the window
+/// it is still the same one.
+const SAME_RESET_PART: i64 = 20
+/// A reset ahead of time is only called one with this much left. With less it may as well be
+/// another account.
+const REFILLED: f64 = 90.0
+
+@derive(Copy, Eq, Show)
+pub enum AlertKind {
+    /// Gone at this moment, before the reset.
+    RunsOut(i64)
+    /// Already gone when it was first seen.
+    Spent
+    /// The limit that was warned about started again.
+    Reset
+}
+@derive(Eq, Show)
+pub struct Alert {
+    pub provider: Provider
+    /// The limit's label, as the provider reports it.
+    pub label: str
+    pub kind: AlertKind
+    /// Percent of the limit left.
+    pub left: f64
+    pub resets_at: i64
+}
+/// A warning that went out, for as long as its window lasts.
+@derive(Eq, Show)
+pub struct Warned { pub provider: Provider, pub label: str, pub resets_at: i64, pub account: Option<str> = .None }
+/// What people were already told.
+@derive(Eq, Show)
+pub struct Told { pub warned: Vec<Warned> = [] }
+
+/// An unreadable file counts as nothing said yet.
+pub fn load_told() -> Told needs { std.sys.Fs, Variables, Native } {
+    let .Ok(bytes) = try read_file(own_file("alerts.json"), AUTH_BYTES) else { return Told {} }
+    read_told(bytes.view_of())
+}
+pub fn read_told(bytes: [u8]) -> Told {
+    let out = Told {}
+    let .Some(v) = parse(bytes) else { return out }
+    let all = Json.of(v).get("warned")
+    for i in 0..all.count() {
+        let w = all.item(i)
+        if Provider.from_key(w.get("provider").text() ?? "") is .Some(provider) && w.get("label").text() is .Some(label) && date(w.get("resets_at").text() ?? "") is .Some(resets_at) {
+            out.warned.push(Warned { provider, label, resets_at, account: w.get("account").text() })
+        } else { return Told {} }
+    }
+    out
+}
+pub fn write_told(t: Told) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"warned\":[")
+    for i in 0..t.warned.len() {
+        let w = t.warned[i]
+        if i > 0 { out.push_byte(',') }
+        out.push_str("{\"provider\":")
+        quoted(mut out, w.provider.key())
+        key(mut out, "label")
+        quoted(mut out, w.label)
+        key(mut out, "resets_at")
+        out.push_byte('"')
+        push_time(mut out, w.resets_at, false)
+        out.push_byte('"')
+        key(mut out, "account")
+        if w.account is .Some(a) { quoted(mut out, a) } else { out.push_str("null") }
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+    out.to_str() ?? ""
+}
+pub fn save_told(t: Told) needs { std.sys.Fs, Variables, Native } fails { Failed } {
+    try { save_own("alerts.json", write_told(t))? } catch { std.sys.IoError { .. } => fail Failed { why: "What was already announced could not be saved" } }
+}
+
+priv fn slack(l: Limit) -> i64 { if l.length() is .Some(length) { length / SAME_RESET_PART } else { HOUR } }
+priv fn place_of(statuses: Vec<Status>, p: Provider) -> Option<u64> {
+    for i in 0..statuses.len() { if statuses[i].provider == p { return .Some(i) } }
+    .None
+}
+/// What became of a warning: still standing, over without a word, or over with news.
+priv enum Fate { Stands, Dropped, News }
+priv fn fate(w: Warned, statuses: Vec<Status>, now: i64) -> Fate {
+    let at = place_of(statuses, w.provider)
+    // Another account has its own limits. This one is not back.
+    if at is .Some(i) && statuses[i].fingerprint is .Some(a) && w.account is .Some(b) && a != b { return .Dropped }
+    if w.resets_at <= now {
+        // A tool that is switched off since then is not worth a word.
+        return if at is .Some(_) && now - w.resets_at <= RESET_NEWS { .News } else { .Dropped }
+    }
+    let .Some(i) = at else { return .Stands }
+    for l in statuses[i].limits {
+        if l.label != w.label { continue }
+        let .Some(resets) = l.resets_at else { return .Stands }
+        if resets - w.resets_at <= slack(l) { return .Stands }
+        // Started again early, or only a corrected date.
+        return if l.remaining() >= REFILLED { .News } else { .Dropped }
+    }
+    .Stands
+}
+
+/// What to say now. Everything returned is remembered as said.
+pub fn Told.check(mut t: Told, statuses: Vec<Status>, now: i64) -> Vec<Alert> {
+    let alerts: Vec<Alert> = []
+    let held = std.mem.take(mut t.warned)
+    for w in held {
+        match fate(w, statuses, now) {
+            .Stands => t.warned.push(w.clone())
+            .Dropped => {}
+            .News => alerts.push(Alert { provider: w.provider, label: w.label.clone(), kind: .Reset, left: 100.0, resets_at: w.resets_at })
+        }
+    }
+    for s in statuses {
+        let .Some(checked) = s.checked_at else { continue }
+        if s.stale || now - checked > FRESH { continue }
+        let .Some(i) = binding(s, now) else { continue }
+        let l = s.limits[i]
+        let .RunsOut(out) = forecast(l, now) else { continue }
+        let .Some(resets_at) = l.resets_at else { continue }
+        let said = false
+        for w in t.warned { if w.provider == s.provider && w.label == l.label { said = true } }
+        if said { continue }
+        t.warned.push(Warned { provider: s.provider, label: l.label.clone(), resets_at, account: s.fingerprint.clone() })
+        alerts.push(Alert { provider: s.provider, label: l.label.clone(), kind: if l.remaining() <= 0.0 { .Spent } else { .RunsOut(out) }, left: l.remaining(), resets_at })
+    }
+    alerts
+}

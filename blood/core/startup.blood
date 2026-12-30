@@ -1,0 +1,100 @@
+/// Opening the app when the person signs in to their computer.
+///
+/// The system's own per-user list is the setting. The app keeps no copy, so the switch shows the
+/// truth even after a change elsewhere:
+/// - Windows: a value under `HKCU\...\CurrentVersion\Run`. Task Manager and Windows Settings
+///   switch it off in a second key, `StartupApproved`.
+/// - Linux: a desktop entry in `~/.config/autostart`.
+namespace usage
+
+/// Starts in the tray, without opening the window.
+pub const TRAY_ARGUMENT: str = "--tray"
+
+@derive(Copy, Eq, Show)
+pub enum Startup {
+    On
+    Off
+    /// On the list, and switched off in the system's own settings.
+    Blocked
+}
+const RUN: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+const APPROVED: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
+/// Task Manager lists the entry under this name when the program has none.
+const LISTED_AS: str = "Token Usage"
+
+priv fn run_command() -> Option<str> needs { Native } {
+    let room: [u8; 8192] = [0; 8192]
+    let n = Native.reg_read(RUN, LISTED_AS, 1, mut room)
+    if n < 0 { .None } else { .Some(std.text.from_utf8_lossy(room[0..n.to_u64()])) }
+}
+/// Windows marks an entry it may start with an even first byte, and one the person switched off
+/// with an odd one. No mark means it was never touched.
+priv fn approved() -> bool needs { Native } {
+    let room: [u8; 64] = [0; 64]
+    let n = Native.reg_read(APPROVED, LISTED_AS, 3, mut room)
+    n <= 0 || room[0] % 2 == 0
+}
+priv fn entry_file() -> str needs { Variables, Native } { under(config_dir(), "autostart/token-usage.desktop") }
+priv fn entry() -> Option<str> needs { std.sys.Fs, Variables, Native } { (try std.sys.Fs.read_text(entry_file())).ok() }
+
+pub fn startup_state() -> Startup needs { std.sys.Fs, Variables, Native } {
+    if windows() { return if run_command() is .None { .Off } else if approved() { .On } else { .Blocked } }
+    let .Some(text) = entry() else { return .Off }
+    if entry_enabled(text) { .On } else { .Blocked }
+}
+/// Puts the running copy on the list, or takes the app off it.
+pub fn set_startup(on: bool) needs { std.sys.Fs, Variables, Native } fails { Failed } {
+    let problem = Failed { why: "Open at startup could not be changed." }
+    if !on {
+        if windows() { if Native.reg_delete(RUN, LISTED_AS) != 0 || Native.reg_delete(APPROVED, LISTED_AS) != 0 { fail problem } }
+        else if exists(entry_file()) { std.sys.Fs.remove(entry_file()) catch { std.sys.IoError { .. } => fail problem } }
+        return ()
+    }
+    let exe = this_program()
+    if exe.is_empty() { fail Failed { why: "This copy of the app cannot open at startup." } }
+    if windows() {
+        // Without a mark Windows starts the entry, so an old "off" is cleared.
+        if Native.reg_write(RUN, LISTED_AS, 1, command_line(exe)) != 0 || Native.reg_delete(APPROVED, LISTED_AS) != 0 { fail problem }
+        return ()
+    }
+    try {
+        std.sys.Fs.make_dir_all(under(config_dir(), "autostart"))?
+        std.sys.Fs.write_atomic(entry_file(), autostart_entry(exe))?
+    } catch { std.sys.IoError { .. } => fail problem }
+}
+/// Points the entry at this copy when the one it names is gone, for example because the app was
+/// moved. An entry that still works is left alone.
+pub fn follow_moved_app() needs { std.sys.Fs, Variables, Native } {
+    let listed: Option<str> = if windows() { if run_command() is .Some(c) { .Some(program_in(c)) } else { .None } } else if entry() is .Some(e) { autostart_program(e) } else { .None }
+    if listed is .Some(path) && !exists(path) && startup_state() == .On { let _ = try set_startup(true) }
+}
+/// `"C:\...\token-usage.exe" --tray`
+pub fn command_line(exe: str) -> str { "\"$exe\" $TRAY_ARGUMENT" }
+/// The program in a command line, quoted or not.
+pub fn program_in(command: str) -> str {
+    let c = command.trim()
+    if c.starts_with("\"") { c.split("\"")[1].clone() } else { c.split(" --")[0].clone() }
+}
+/// An `Exec` line: the path in quotes, with the characters the desktop entry format reserves
+/// escaped once for the quotes and once more for the entry's string.
+pub fn autostart_entry(exe: str) -> str {
+    let path = exe.replace("\\", "\\\\\\\\").replace("\"", "\\\\\"").replace("`", "\\\\`").replace("$$", "\\\\$$").replace("%", "%%")
+    "[Desktop Entry]\nType=Application\nName=Token Usage\nComment=AI usage, cost and limits\nExec=\"$path\" $TRAY_ARGUMENT\nIcon=token-usage\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+}
+pub fn autostart_program(entry: str) -> Option<str> {
+    for line in entry.split("\n") {
+        if !line.starts_with("Exec=") { continue }
+        let end = "\" $TRAY_ARGUMENT"
+        if !line.starts_with("Exec=\"") || !line.ends_with(end) || line.len() < 6 + end.len() { return .None }
+        return .Some(line[6..line.len() - end.len()].clone().replace("\\\\\\\\", "\u{0}").replace("\\\\", "").replace("\u{0}", "\\").replace("%%", "%"))
+    }
+    .None
+}
+/// Desktops switch an entry off with one of these lines instead of deleting it.
+pub fn entry_enabled(entry: str) -> bool {
+    for line in entry.split("\n") {
+        let l = std.text.lower(line.replace(" ", ""))
+        if l == "hidden=true" || l == "x-gnome-autostart-enabled=false" { return false }
+    }
+    true
+}

@@ -1,0 +1,27 @@
+/// Reads each tool's usage, prices it and asks for limits. The C in `native/` covers what Blood's
+/// own libraries do not: the tray, notifications, SQLite and HTTPS as the system provides them.
+Package {
+    name: "token_usage"
+    version: "0.4.0"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
+    deps: []
+    ffi: Ffi {
+        symbols: ["tu_*"]
+        common: Link { c_sources: ["native/inbox.c", "native/db.c"], include_dirs: ["native"] }
+        linux: Link {
+            c_sources: ["native/linux.c"]
+            c_flags: [
+                "-std=gnu23", "-I/usr/include/gtk-3.0", "-I/usr/include/pango-1.0", "-I/usr/include/glib-2.0"
+                "-I/usr/lib/x86_64-linux-gnu/glib-2.0/include", "-I/usr/include/harfbuzz", "-I/usr/include/freetype2"
+                "-I/usr/include/cairo", "-I/usr/include/gdk-pixbuf-2.0", "-I/usr/include/atk-1.0"
+                "-I/usr/include/libayatana-appindicator3-0.1", "-I/usr/include/libdbusmenu-glib-0.4"
+            ]
+            libs: ["ayatana-appindicator3", "gtk-3", "gdk-3", "gdk_pixbuf-2.0", "gio-2.0", "gobject-2.0", "glib-2.0", "curl", "sqlite3"]
+        }
+        windows: Link {
+            c_sources: ["native/win.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-D_CRT_SECURE_NO_WARNINGS"]
+            libs: ["winsqlite3", "winhttp", "crypt32", "bcrypt", "dwmapi", "shcore", "shell32", "advapi32", "runtimeobject", "ole32", "user32", "gdi32", "version"]
+        }
+    }
+}

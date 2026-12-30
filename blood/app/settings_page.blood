@@ -1,0 +1,157 @@
+/// Settings: tools first, then how the app looks, refreshes, sits in the tray and updates. Each
+/// group has its name beside its rows.
+namespace token_usage.app
+
+pub fn settings_page(s: State, mut v: ui.View<Msg>, w: f32, h: f32) needs { std.sys.Clock } {
+    let t = s.theme()
+    let pad = page_padding(w, h)
+    let narrow = w < 700.0
+    let width = std.num.min(w - pad * 2.0, 1080.0)
+    v.row("settings", ui.Box { justify: .Center, pad: ui.Insets.all(pad) }) { mut v =>
+        v.col("body", ui.Box { w: fixed(width), gap: 24.0, pad: ui.Insets { top: 8.0, bottom: 32.0 } }) { mut v =>
+            say(mut v, "title", "Settings", 28.0, BOLD, t.ink)
+            section(s, mut v, "Tools", "Turn one off to leave it out of every total. Folders and imports add history the app did not find on its own.", narrow) { mut v =>
+                for i in 0..6 { connection(s, mut v, i, (if narrow { width } else { width - 288.0 }) - 204.0) }
+            }
+            section(s, mut v, "Look", "How the app appears on this computer.", narrow) { mut v =>
+                setting(s, mut v, "Theme", "", false) { mut v => pills(s, mut v, "theme", ["Light", "Dark"], if s.config.dark { 1 } else { 0 }, 28.0, .Hug, { i => .Dark(i == 1) }) }
+                setting(s, mut v, "Privacy mode", "Hide amounts, tokens, project names and paths on screen. Exports keep real values.", true) { mut v => toggle(s, mut v, "toggle", s.config.privacy, .Privacy) }
+            }
+            section(s, mut v, "Refresh", "Costs are what providers report, or estimates at public API rates. They are not your bill.", narrow) { mut v =>
+                let chosen: u64 = 0
+                for i in 0..4 { if usage.REFRESH_INTERVALS[i] == s.config.refresh_seconds { chosen = i } }
+                setting(s, mut v, "Check every", if narrow { "" } else { "Checks limits and reads new history in the background" }, false) { mut v =>
+                    pills(s, mut v, "interval", ["5 min", "10 min", "30 min", "1 hour"], chosen, 28.0, .Hug, { i => .Interval(usage.REFRESH_INTERVALS[i]) })
+                }
+                setting(s, mut v, "Online checks", "Ask providers for live limits and download model prices. Off keeps everything local.", true) { mut v => toggle(s, mut v, "toggle", s.config.online, .Online) }
+            }
+            section(s, mut v, "In the background", "Limits at a glance, without opening the window.", narrow) { mut v =>
+                let (dot, state): (u32, str) = if s.tray is .Some(up) { if up { (t.good, "On") } else { (t.danger, "Unavailable") } } else { (t.faint, "Starting") }
+                setting(s, mut v, "System tray", if s.tray == .Some(true) { "Closing the window keeps Token Usage running here" } else { "Closing the window quits the app" }, false) { mut v =>
+                    v.row("tray", ui.Box { w: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+                        v.row("state", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v => mark(mut v, "dot", 7.0, 3.5, dot); say(mut v, "text", state, CAPTION, REGULAR, t.muted) }
+                        button(s, .Main, mut v, "quick", "Quick view", .Compact)
+                        button(s, .Main, mut v, "quit", "Quit", .Quit)
+                    }
+                }
+                setting(s, mut v, "Alerts", alerts_note(s), true) { mut v => toggle(s, mut v, "toggle", s.config.alerts, .Alerts) }
+                let startup: Option<usage.Startup> = if s.system is .Some(y) { .Some(y.startup) } else { .None }
+                let note = if startup == .Some(.Blocked) && usage.windows() { "Switched off in Windows, under Startup apps. Turn it on here to allow it again." } else { "Starts in the tray when you sign in to this computer" }
+                setting(s, mut v, "Open at startup", note, true) { mut v => toggle(s, mut v, "toggle", startup == .Some(.On), .Startup) }
+            }
+            section(s, mut v, "About", "Nothing is installed until you choose to.", narrow) { mut v =>
+                let note = if s.delayed is .Some(d) { "$d delayed. The next launch asks again." } else { "Looks for a new release on GitHub once a day" }
+                setting(s, mut v, "Token Usage ${usage.VERSION}", note, false) { mut v =>
+                    button(s, .Main, mut v, "check", if s.checking { "Checking" } else { "Check for updates" }, if s.checking { .Nothing } else { .CheckUpdate })
+                }
+            }
+        }
+    }
+}
+priv fn section(s: State, mut v: ui.View<Msg>, name: str, note: str, narrow: bool, rows: |mut ui.View<Msg>| -> ()) {
+    let t = s.theme()
+    v.col(name, ui.Box { gap: 22.0 }) { mut v =>
+        hairline(mut v, "line", t.line)
+        if narrow {
+            v.col("parts", ui.Box { gap: 4.0 }) { mut v =>
+                v.col("words", ui.Box { gap: 6.0 }) { mut v => section_words(mut v, name, note, t) }
+                v.col("rows", ui.Box {}) { mut v => rows(mut v) }
+            }
+        } else {
+            v.row("parts", ui.Box { gap: 48.0 }) { mut v =>
+                v.col("words", ui.Box { w: fixed(240.0), gap: 6.0, pad: ui.Insets { top: 12.0 } }) { mut v => section_words(mut v, name, note, t) }
+                v.col("rows", ui.Box {}) { mut v => rows(mut v) }
+            }
+        }
+    }
+}
+priv fn section_words(mut v: ui.View<Msg>, name: str, note: str, t: Theme) {
+    say(mut v, "name", name, TITLE, BOLD, t.ink)
+    let st = v.style(ui.Style { font: ui.Font { line_height: 18.9, ..face(CAPTION, REGULAR) }, color: some(t.muted) })
+    v.text_box("note", note, .Fill, .Hug, st)
+}
+/// A name with a line of help, and its control.
+priv fn setting(s: State, mut v: ui.View<Msg>, name: str, help: str, divider: bool, control: |mut ui.View<Msg>| -> ()) {
+    let t = s.theme()
+    v.col(name, ui.Box {}) { mut v =>
+        if divider { hairline(mut v, "line", t.grid) }
+        v.row("row", ui.Box { min_h: 64.0, align: .Center, gap: 12.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+            v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                say(mut v, "name", name, BODY, MEDIUM, t.ink)
+                if !help.is_empty() { write(mut v, "help", help, CAPTION, REGULAR, t.muted) }
+            }
+            control(mut v)
+        }
+    }
+}
+/// What alerts do, or what keeps them from working.
+priv fn alerts_note(s: State) -> str {
+    if s.config.alerts {
+        if s.system is .Some(y) && y.alerts_blocked { return "Notifications for Token Usage are off in Windows Settings" }
+        if !s.alert_error.is_empty() { return s.alert_error.clone() }
+        if !s.config.online { return "Needs online checks, which are off" }
+    }
+    "A notification when a tool will run out before it resets, and when it has reset"
+}
+/// One row per account: who it is, whether it is working, where its data comes from, and one
+/// switch.
+priv fn connection(s: State, mut v: ui.View<Msg>, i: u64, width: f32) needs { std.sys.Clock } {
+    let t = s.theme()
+    let p = usage.PROVIDERS[i]
+    let status = s.live.providers[i]
+    let choice = usage.choice_of(s.config, p)
+    let row = if i < s.rows.len() { s.rows[i].clone() } else { usage.Row { provider: p, on: choice.on, hint: choice.hint.clone() } }
+    let connected = status.connected && status.checked_at is .Some(_)
+    let state = "Off"
+    let dot = t.faint
+    if row.on {
+        if status.checked_at is .Some(at) && connected {
+            let minutes = (s.now - at) / usage.MINUTE
+            dot = t.good
+            // The plan is in the caption after it, so it is not repeated here.
+            state = "Connected, ${if minutes < 1 { "checked just now" } else if minutes < 60 { "checked $minutes min ago" } else { "checked ${usage.day_text(at)}, ${usage.clock_text(at)}" }}"
+        } else if status.detected { dot = t.warn; state = "Found on this computer. Sign in to see limits." }
+        else { state = "Not found on this computer" }
+        if row.caption is .Some(caption) {
+            let kept: Vec<str> = []
+            // The status already says when a sign-in is missing.
+            for part in caption.split(usage.SEPARATOR) { if !(status.detected && !connected && std.text.lower(part).contains("sign")) { kept.push(part.clone()) } }
+            if !kept.is_empty() { state = "$state. ${usage.joined(kept, ", ").replace(", Cached", ", cached").replace(", Live", ", live")}" }
+        }
+    }
+    let places: Vec<str> = []
+    if row.hint_label is .Some(l) { places.push(l.clone()) }
+    for f in row.found { places.push(f.clone()) }
+    v.col(p.key(), ui.Box {}) { mut v =>
+        if i > 0 { hairline(mut v, "line", t.grid) }
+        v.row("row", ui.Box { align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+            let plate = v.style(ui.Style { bg: some(tint(p, s.config.dark)), radius: 8.0 })
+            v.row("logo", ui.Box { w: fixed(32.0), h: fixed(32.0), align: .Center, justify: .Center, style: plate }) { mut v => icon(s, .Main, mut v, "icon", LOGOS[i], 17.0, hue(p, s.config.dark)) }
+            v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+                say(mut v, "name", p.account_name(), BODY, MEDIUM, t.ink)
+                v.row("state", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    mark(mut v, "dot", 7.0, 3.5, dot)
+                    say_cut(mut v, "text", state, CAPTION, REGULAR, t.muted, width - 13.0)
+                }
+                if row.on && !places.is_empty() { say_cut(mut v, "places", usage.joined(places, ", "), CAPTION - 1.0, MONO, t.faint, width) }
+            }
+            if row.on { button(s, .Main, mut v, "hint", if row.hint is .Some(_) { "Remove" } else if p == .Cursor { "Import CSV" } else { "Add folder" }, .Hint(p)) }
+            toggle(s, mut v, "include", row.on, .Include(p))
+        }
+    }
+}
+pub fn update_banner(s: State, mut v: ui.View<Msg>) {
+    let .Some(offer) = s.offer else { return () }
+    let t = s.theme()
+    let cover = v.style(ui.Style { overlay: true, blocks_input: false })
+    let st = v.style(ui.Style { bg: some(t.ink), pad: ui.Insets.xy(16.0, 12.0) })
+    v.col("update", ui.Box { style: cover }) { mut v =>
+        v.row("bar", ui.Box { align: .Center, gap: 12.0, style: st }) { mut v =>
+            write(mut v, "text", if s.installing { "Downloading the update." } else { "Version ${offer.version} is available." }, BODY, REGULAR, t.panel)
+            if !s.installing {
+                button(s, .Main, mut v, "now", "Update now", .UpdateNow)
+                button(s, .Main, mut v, "delay", "Delay", .UpdateDelay)
+            }
+        }
+    }
+}

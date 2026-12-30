@@ -1,0 +1,162 @@
+/// One refresh of every tool at once.
+namespace usage
+
+priv enum News { Account { provider: Provider, fingerprint: Option<str>, live: Result<Live, Refusal> }, History { provider: Provider, scan: Scan } }
+
+priv fn fetch(provider: Provider, folders: Vec<str>, history: bool, recent: Mutex<Recent>) -> Live needs { std.sys.Fs, Variables, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Native } fails { Refusal } {
+    match provider {
+        .Codex => fetch_codex(folders)?
+        .Claude => fetch_claude(folders)?
+        .Cursor => fetch_cursor(folders, history)?
+        .Kiro => fetch_kiro(folders, recent)?
+        .Antigravity => fetch_antigravity(folders, recent)?
+        .OpenCode => fetch_opencode(folders)?
+    }
+}
+
+priv fn check_account(i: u64, folders: Vec<str>, history: bool, recent: Mutex<Recent>) -> News needs { std.sys.Fs, Variables, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Native } {
+    let provider = PROVIDERS[i]
+    let fingerprint: Option<str> = if provider == .OpenCode && (try go_key(folders)).ok() is .Some(.Some(key)) { .Some(hash(key)) } else { .None }
+    .Account { provider, fingerprint, live: try fetch(provider, folders, history, recent) }
+}
+priv fn read_history(i: u64, config: Config, folders: Vec<str>, store: Mutex<Db>, kept: Vec<Record>) -> News needs { std.sys.Fs, Variables, std.sys.Clock, Native } {
+    .History { provider: PROVIDERS[i], scan: scan_local(PROVIDERS[i], config, folders, store, kept) }
+}
+
+/// Scans every account at once. Allowance checks are published through `progress` as soon as they
+/// return, without waiting for the other accounts or for local history.
+pub fn collect(config: Config, move previous: Snapshot, recent: Mutex<Recent>, progress: std.sync.Channel<Snapshot>) -> Snapshot
+    needs { std.sys.Fs, Variables, std.sys.Clock, std.sys.Process, std.tasks.Tasks, Native } fails { Failed } {
+    let store = Mutex.new(open_store()?)
+    let s = move previous
+    s.normalize()
+    s.notices.clear()
+    for p in PROVIDERS {
+        if config.enabled[p.index()] { continue }
+        s.providers[p.index()].detail = "Paused in Connections"
+        s.providers[p.index()].stale = true
+        s.records.retain { r => r.provider != p }
+    }
+    // Usage from a CSV goes when its CSV is no longer chosen. Without a sign-in nothing else would
+    // replace it.
+    if config.cursor_imports.is_empty() { s.records.retain { r => r.provider != .Cursor || r.source == CURSOR_ACCOUNT } }
+
+    let shown: u64 = 0
+    let news = std.sync.Channel.unbounded<News>()
+    let errors: [Option<str>; 6] = [.None, .None, .None, .None, .None, .None]
+    let done: [bool; 6] = [false; 6]
+    let kept: Vec<Vec<Record>> = [[], [], [], [], [], []]
+    for r in s.records { kept[r.provider.index()].push(r.clone()) }
+    let folders: Vec<Vec<str>> = []
+    for p in PROVIDERS { folders.push(if config.enabled[p.index()] { homes(p, config) } else { [] }) }
+    scope {
+        let pending: u64 = 0
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for p in PROVIDERS {
+            let i = p.index()
+            if !config.enabled[i] { continue }
+            let own = folders[i]
+            let checked = config.online && (s.providers[i].detected || s.providers[i].connected || s.providers[i].checked_at is .Some(_) || !detect(p, own).is_empty())
+            if checked {
+                pending += 1
+                let history = p == .Cursor && config.cursor_imports.is_empty()
+                tasks.push_linear(fork { let _ = news.send(check_account(i, folders[i], history, recent)) })
+            } else { s.providers[i].stale = true } // Limits that nobody checks any more are an older reading.
+            pending += 1
+            tasks.push_linear(fork { let _ = news.send(read_history(i, config, folders[i], store, kept[i])) })
+        }
+        while pending > 0 {
+            let .Some(item) = (try news.recv()).ok() else { break }
+            pending -= 1
+            match move item {
+                .Account { provider, fingerprint, live } => take_account(mut s, config, provider, fingerprint, live, mut errors[provider.index()])
+                .History { provider, scan } => { take_history(mut s, config, provider, scan, errors[provider.index()]); done[provider.index()] = true }
+            }
+            for p in PROVIDERS { if config.enabled[p.index()] { describe(mut s.providers[p.index()], errors[p.index()], done[p.index()], config.online) } }
+            s.records.sort_by { (a: Record, b: Record) -> Ordering => b.at.cmp(a.at) }
+            s.refreshed_at = .Some(std.time.wall_ns())
+            // Accounts report in bursts. A few copies on the way are enough, the result follows.
+            let now = std.sys.Clock.now()
+            if pending > 0 && (shown == 0 || now - shown >= 300_000_000) { shown = now; let _ = progress.send(s.clone()) }
+        }
+        Vec.drain_with(move tasks) { move t => t.join_ok() }
+    }
+    std.sync.Channel.release(move news)
+    let db = Mutex.into_inner(move store)
+    let saved = save_snapshot(db, s)
+    db.close()
+    if !saved { fail Failed { why: "The usage could not be saved" } }
+    s
+}
+priv fn take_account(mut s: Snapshot, config: Config, provider: Provider, fingerprint: Option<str>, live: Result<Live, Refusal>, mut error: Option<str>) needs { std.sys.Clock } {
+    let i = provider.index()
+    // Limits kept from an earlier account are never shown for another.
+    let left = if live is .Err(e) { e.signed_out } else { false }
+    if left || (provider == .OpenCode && (fingerprint is .None || s.providers[i].fingerprint != fingerprint)) {
+        s.providers[i].limits = []
+        s.providers[i].plan = .None
+        s.providers[i].checked_at = .None
+    }
+    s.providers[i].fingerprint = fingerprint.clone()
+    match live {
+        .Ok(l) => {
+            let now = std.time.wall_ns()
+            let at = l.checked_at ?? now
+            s.providers[i].limits = l.limits.clone()
+            s.providers[i].plan = l.plan.clone()
+            s.providers[i].checked_at = .Some(at)
+            s.providers[i].stale = now - at > 30 * MINUTE
+            s.providers[i].connected = true
+            error = .None
+            if l.history_error is .Some(why) { s.notices.push(why.clone()) }
+            else if provider == .Cursor && config.cursor_imports.is_empty() {
+                s.records.retain { r => r.provider != .Cursor }
+                for r in l.records { s.records.push(r.clone()) }
+            }
+        }
+        .Err(e) => { error = .Some(e.why.clone()); s.providers[i].stale = true }
+    }
+}
+priv fn take_history(mut s: Snapshot, config: Config, provider: Provider, move scan: Scan, error: Option<str>) {
+    let i = provider.index()
+    s.providers[i].installations = scan.installations
+    s.providers[i].detected = scan.detected
+    s.providers[i].sources = scan.sources
+    if scan.sources > 0 { s.providers[i].connected = true }
+    if scan.saved is .Some(saved) && (s.providers[i].stale || s.providers[i].checked_at is .None) && (!config.online || error is .None) {
+        let newer = if s.providers[i].checked_at is .Some(at) { saved.checked_at > at } else { true }
+        if newer {
+            s.providers[i].limits = saved.limits.clone()
+            s.providers[i].checked_at = .Some(saved.checked_at)
+            s.providers[i].stale = true
+            s.providers[i].connected = true
+        }
+    }
+    // Cursor account history arrives with the allowance check. A local scan must not wipe it when
+    // no CSV import is selected.
+    if !(provider == .Cursor && config.cursor_imports.is_empty() && config.online) {
+        s.records.retain { r => r.provider != provider }
+        let found: Vec<Record> = []
+        for (_, r) in move scan.records.into_entries() { found.push(r) }
+        found.sort_by { (a: Record, b: Record) -> Ordering => a.id.cmp(b.id) }
+        s.records.append_move(move found)
+    }
+    s.notices.append_move(move scan.notices)
+}
+priv fn describe(mut s: Status, error: Option<str>, history: bool, online: bool) {
+    if error is .Some(why) && (s.checked_at is .None || s.stale) { s.detail = why.clone(); return }
+    if !s.stale && s.checked_at is .Some(_) {
+        s.detail = if s.provider == .Cursor { "Account history${SEPARATOR}across your machines" }
+            else if s.provider == .Kiro { "Live credit allowance" }
+            else if s.limits.is_empty() { "Local history${SEPARATOR}no subscription limits reported" }
+            else if s.sources > 0 || !history { "Local history + live account limits" }
+            else { "Live account limits" }
+        return
+    }
+    if !history { return }
+    s.detail = if s.provider == .Kiro && s.checked_at is .Some(_) { "Credits as Kiro last showed them" }
+        else if s.sources > 0 { if s.provider == .Cursor && !online { "Cached Cursor account history" } else { "${s.sources} history files${SEPARATOR}local" } }
+        else if s.detected { "Detected on this device${SEPARATOR}no local usage yet" }
+        else if s.provider == .Cursor { "Import a usage CSV or enable account checks" }
+        else { "Use ${s.provider.name()} to create local history, or add its data folder" }
+}

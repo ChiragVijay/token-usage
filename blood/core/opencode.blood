@@ -1,0 +1,192 @@
+/// OpenCode's Go and Zen accounting. ChatGPT calls that it made with a ChatGPT login count for
+/// ChatGPT.
+namespace usage
+
+pub fn opencode_databases(homes: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for home in homes { for path in files_named(home, "opencode", ".db")? { if !out.contains(path) { out.push(path.clone()) } } }
+    out.sort()
+    out
+}
+priv const NEWEST: str = "AND (active IS NULL OR active=1)"
+priv const NEWEST_FIRST: str = "ORDER BY active DESC,time_updated DESC,id DESC LIMIT 1"
+
+/// An existing credential table is authoritative, including after logout.
+pub fn go_key(homes: Vec<str>) -> Option<str> needs { std.sys.Fs, Native } fails { Refusal } {
+    let migrated = false
+    let paths = opencode_databases(homes) catch { std.sys.IoError { .. } => fail Refusal { why: "OpenCode credentials could not be read" } }
+    for path in paths {
+        let .Some(db) = Db.read_only(path) else { fail Refusal { why: "OpenCode credentials could not be read" } }
+        defer db.close()
+        if !db.has_table("credential") { continue }
+        migrated = true
+        if db.first_text("SELECT json_extract(value,'$$.key') FROM credential WHERE integration_id='opencode-go' $NEWEST AND json_valid(value) $NEWEST_FIRST") is .Some(key) && !key.trim().is_empty() { return .Some(key) }
+    }
+    if migrated { return .None }
+    for home in homes {
+        let path = under(home, "auth.json")
+        if !exists(path) { continue }
+        let .Some(auth) = read_json(path) else { fail Refusal { why: "OpenCode auth.json could not be read" } }
+        let go = Json.of(auth).get("opencode-go")
+        if go.get("type").is("api") && go.get("key").token() is .Some(key) { return .Some(key) }
+    }
+    .None
+}
+pub fn read_json(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let .Some(bytes) = (try read_file(path, AUTH_BYTES)).ok() else { return .None }
+    parse(bytes)
+}
+
+/// Whether OpenCode's own ChatGPT login is one that a subscription pays for.
+priv struct Login { found: bool, since: Option<i64> }
+priv fn openai_login(db: Db, path: str) -> Login needs { std.sys.Fs, Native } fails { Failed } {
+    let auth: std.json.Value = .Null
+    let since: Option<i64> = .None
+    if db.has_table("credential") {
+        let .Some(q) = db.query("SELECT value,time_created FROM credential WHERE integration_id='openai' $NEWEST $NEWEST_FIRST") else { fail Failed { why: "OpenCode credentials could not be read" } }
+        defer q.close()
+        if q.step() != 1 { return Login { found: false, since: .None } }
+        since = .Some(q.int(1))
+        let .Some(v) = parse(q.bytes(0)) else { fail Failed { why: "OpenCode credentials could not be read" } }
+        auth = v
+    } else if read_json(under(std.path.parent(path) ?? "", "auth.json")) is .Some(all) && (try all.get("openai")).ok() is .Some(own) { auth = own }
+    let auth = Json.of(auth)
+    // OpenCode empties a refused login's tokens but keeps the login.
+    let live = auth.get("access").token() is .Some(_) || auth.get("refresh").token() is .Some(_) || auth.get("metadata").get("rejected").is_true()
+    Login { found: auth.get("type").is("oauth") && live, since }
+}
+/// A forked session starts with copies of its parent's messages. They get new IDs but keep their
+/// place (`seq`), up to the message the fork was made at.
+priv fn copied_messages(db: Db) -> Set<str> needs { Native } fails { Failed } {
+    let out: Set<str> = Set.new()
+    for (table, name) in [("session_v2", "fork_session_id"), ("session_v2", "fork_boundary"), ("session_message", "session_id"), ("session_message", "seq")] {
+        if !db.has_table(table) || !db.has_column(table, name) { return out }
+    }
+    let sql = """
+        WITH fork AS MATERIALIZED (SELECT id,fork_session_id AS parent,
+                json_extract(fork_boundary,'$$.type') AS kind,
+                json_extract(fork_boundary,'$$.messageID') AS message
+            FROM session_v2 WHERE CASE WHEN json_valid(fork_boundary)
+                THEN json_type(fork_boundary)='object' ELSE 0 END)
+         SELECT copy.id FROM fork
+         JOIN session_message boundary ON boundary.id=fork.message AND boundary.session_id=fork.parent
+         JOIN session_message copy ON copy.session_id=fork.id
+         WHERE (fork.kind='through' AND copy.seq<=boundary.seq)
+            OR (fork.kind='before' AND copy.seq<boundary.seq)
+        """
+    let .Some(q) = db.query(sql) else { fail Failed { why: "OpenCode sessions could not be read" } }
+    defer q.close()
+    loop {
+        let row = q.step()
+        if row < 0 { fail Failed { why: "OpenCode sessions could not be read" } }
+        if row == 0 { break }
+        let _ = out.insert(q.text(0))
+    }
+    out
+}
+/// `codex` reads the ChatGPT calls instead of OpenCode's own.
+pub fn opencode_history(path: str, codex: bool) -> Vec<Record> needs { std.sys.Fs, Native } fails { Failed } {
+    let .Some(db) = Db.read_only(path) else { fail Failed { why: "OpenCode history could not be opened" } }
+    defer db.close()
+    let login = if codex { openai_login(db, path)? } else { Login { found: true, since: .None } }
+    if !login.found { return [] }
+    let projects: Map<str, str> = Map.new()
+    for table in ["session", "session_v2"] {
+        if !db.has_table(table) || !db.has_column(table, "directory") { continue }
+        let .Some(q) = db.query("SELECT id,directory FROM $table") else { fail Failed { why: "OpenCode sessions could not be read" } }
+        defer q.close()
+        while q.step() == 1 { projects.insert(q.text(0), project(q.text(1))) }
+    }
+    let copies = copied_messages(db)?
+    let records: Vec<Record> = []
+    let places: Set<str> = Set.new()
+    let row_errors = false
+    let doc = std.json.Doc.new()
+    // Read v2 first: migrated rows retain their IDs, so v1 duplicates lose.
+    for (table, role) in [
+        ("session_message", "(type='assistant' OR (type='compaction' AND json_extract(data,'$$.status')='completed'))")
+        ("message", "json_extract(data,'$$.role')='assistant'")
+    ] {
+        if !db.has_table(table) { continue }
+        let session = if db.has_column(table, "session_id") { "session_id" } else { "json_extract(data,'$$.sessionID')" }
+        // Select accounting fields only; prompt and response content stay in the agent's DB.
+        let filter = if codex {
+            "AND COALESCE(json_extract(data,'$$.model.providerID'),json_extract(data,'$$.providerID'))='openai' AND json_extract(data,'$$.cost')=0 AND (json_type(data,'$$.time.completed') IN ('integer','real') OR json_type(data,'$$.finish')='text' OR json_extract(data,'$$.status')='completed')"
+        } else {
+            "AND COALESCE(json_extract(data,'$$.model.providerID'),json_extract(data,'$$.providerID')) IN ('opencode','opencode-go') AND json_type(data,'$$.cost') IN ('integer','real')"
+        }
+        let sql = "SELECT id,CAST(COALESCE(json_extract(data,'$$.time.completed'),time_created) AS INTEGER),json_object('session', $session, 'model',COALESCE(json_extract(data,'$$.model.id'),json_extract(data,'$$.modelID')),'provider',COALESCE(json_extract(data,'$$.model.providerID'),json_extract(data,'$$.providerID')),'tokens',json_extract(data,'$$.tokens'),'cost',json_extract(data,'$$.cost')) FROM $table WHERE json_valid(data) AND $role $filter"
+        let .Some(q) = db.query(sql) else { fail Failed { why: "OpenCode history could not be read" } }
+        defer q.close()
+        loop {
+            let row = q.step()
+            if row == 0 { break }
+            // One unreadable row must not discard the rest of the database.
+            if row < 0 { row_errors = true; break }
+            if !q.is_text(0) || !q.is_int(1) { row_errors = true; continue }
+            let (id, ms) = (q.text(0), q.int(1))
+            if table == "session_message" && (copies.contains(id) || (login.since is .Some(since) && ms < since)) { continue }
+            let ok = try { doc.parse_bytes_into(q.bytes(2))?; true } catch { std.json.Bad { .. } => false }
+            let .Some(at) = millis(ms) else { row_errors = true; continue }
+            if !ok { row_errors = true; continue }
+            let data = doc.root()
+            let tokens = Tokens {}
+            // `json_object` keeps an extracted object as text when it comes from another function.
+            if data.get("tokens") is .Some(used) { tokens = opencode_tokens(used) }
+            let cost: Option<f64> = if !codex && data.get("cost") is .Some(c) && c.as_f64() is .Some(c) && c >= 0.0 && !c.is_infinite() { .Some(c) } else { .None }
+            if tokens.total() == 0 && (cost ?? 0.0) == 0.0 { continue }
+            let id = "opencode:${hash(id)}"
+            if !places.insert(id.clone()) { continue }
+            let session = node_text(data, "session")
+            let model = node_text(data, "model")
+            records.push(Record {
+                id, provider: if codex { .Codex } else { .OpenCode }, at, model: if data.get("model") is .Some(m) && m.is_str() { model } else { "Unknown model" }
+                project: projects.lookup(session) ?? "", session, tokens, reported_cost: cost, source: path.clone()
+            })
+        }
+    }
+    if records.is_empty() && row_errors { fail Failed { why: "OpenCode history rows could not be read" } }
+    records
+}
+priv fn opencode_tokens(used: std.json.DocNode) -> Tokens {
+    let (read, write): (u64, u64) = (0, 0)
+    if used.get("cache") is .Some(cache) { read = node_uint(cache, "read"); write = node_uint(cache, "write") }
+    Tokens { input: node_uint(used, "input"), output: node_uint(used, "output").saturating_add(node_uint(used, "reasoning")), cache_read: read, cache_write: write }
+}
+
+pub fn opencode_limits(body: Json, now: i64) -> Vec<Limit> fails { Refusal } {
+    let used = body.get("usage")
+    if !used.is_object() { fail Refusal { why: "OpenCode returned an unreadable usage response" } }
+    let limits: Vec<Limit> = []
+    for (key, label, minutes) in [("rolling", "5-hour session", 300u64), ("weekly", "Weekly", 10080u64), ("monthly", "Monthly", 43200u64)] {
+        let data = used.get(key)
+        let .Some(l) = window(label, data.get("percent").float(), data.get("resetsAt"), .Some(minutes)) else { fail Refusal { why: "OpenCode did not report all Go usage windows" } }
+        // An unused session counts from now, so its reset says nothing.
+        if key == "rolling" && l.used_percent == 0.0 && l.resets_at is .Some(at) {
+            let off = (at - now) / SECOND - 18000
+            if off <= 2 && off >= -2 { l.resets_at = .None }
+        }
+        // A billing month is as long as its calendar month. Counting 30 days in a longer one reads
+        // the pace too high and warns about limits that last.
+        if key == "monthly" && l.resets_at is .Some(at) && month_before(at) is .Some(m) { l.minutes = .Some(m) }
+        limits.push(l)
+    }
+    limits
+}
+/// Asks the address OpenCode documents for showing Go limits in other programs. Its Console
+/// sign-in is not offered for that, so only a Go key is ever sent.
+pub fn fetch_opencode(homes: Vec<str>) -> Live needs { std.sys.Fs, std.sys.Clock, Native } fails { Refusal } {
+    let .Some(key) = go_key(homes)? else { return Live {} }
+    let answer = http(Request { url: "https://opencode.ai/inference/go/v1/usage", headers: ["User-Agent: TokenUsage/$VERSION", "Authorization: Bearer $key", "Accept: application/json"] })
+    if answer.status == 0 { fail Refusal { why: "OpenCode could not be reached. Cached values are retained." } }
+    let good = answer.status >= 200 && answer.status < 300
+    // A refusal may not carry JSON; its status still says what to do.
+    let body = parse(answer.body)
+    if answer.status < 0 || (good && body is .None) { fail Refusal { why: "OpenCode returned an unreadable usage response" } }
+    let body = body ?? .Null
+    let body = Json.of(body)
+    if answer.status == 403 && body.get("error").get("type").is("EntitlementError") { return Live {} }
+    if answer.status == 401 || answer.status == 403 { fail Refusal { why: "Sign in to OpenCode Go again, then refresh" } }
+    if !good { fail Refusal { why: "OpenCode account check returned HTTP ${answer.status}. Refresh to retry." } }
+    Live { limits: opencode_limits(body, std.time.wall_ns())?, plan: .Some("Go") }
+}

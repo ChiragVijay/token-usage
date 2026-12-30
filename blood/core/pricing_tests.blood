@@ -1,0 +1,152 @@
+/// Prices and totals. The cases are those of the Rust version.
+namespace usage
+
+priv fn listing(text: str) -> Prices { Prices { table: parse_rates(parse(text) ?? .Null) } }
+priv fn use_of(p: Provider, model: str, t: Tokens, speed: str = "") -> Record { Record { id: "test", provider: p, at: 0, model: model.clone(), tokens: t, speed: if speed.is_empty() { .None } else { .Some(speed.clone()) } } }
+priv fn near(a: f64, b: f64) -> bool { let d = a - b; d < 1e-9 && d > -1e-9 }
+priv fn per_million(p: Prices, provider: Provider, model: str) -> f64 { estimate(p, use_of(provider, model, Tokens { input: 1_000_000 })) ?? -1.0 }
+
+test "cursor models use their own rates and cache discounts" {
+    let names: [str; 6] = ["composer-2.5", "composer-2.5-fast", "cursor-grok-4.5-medium-fast", "grok-4.6-fast-high", "grok-4.7-xhigh", "grok-4.7-500k-fast"]
+    let rates: [(f64, f64, f64); 6] = [(0.5, 2.5, 0.2), (3.0, 15.0, 0.5), (4.0, 18.0, 1.0), (4.0, 12.0, 1.0), (2.0, 6.0, 0.5), (6.0, 18.0, 1.5)]
+    for i in 0..6 {
+        let .Some(r) = cursor_rate(names[i]) else { assert false; return }
+        let b = r.standard.base
+        assert near(b.input * 1e6, rates[i].0) && near(b.output * 1e6, rates[i].1) && near(b.cache_read * 1e6, rates[i].2)
+    }
+    for name in ["auto", "default", "vega", "grok-4.70", "grok-4.7-unknown", "grok-4.6-500k", "composer-2"] { assert cursor_rate(name) is .None }
+    let all = Tokens { input: 1_000_000, output: 1_000_000, cache_read: 1_000_000 }
+    let none = Prices {}
+    assert near(estimate(none, use_of(.Cursor, "composer-2.5", all)) ?? 0.0, 3.2)
+    for name in ["auto", "cursor/auto", "default", "vega"] { assert estimate(none, use_of(.Cursor, name, all)) is .None }
+    all.cache_write = 10
+    assert estimate(none, use_of(.Cursor, "composer-2.5", all)) is .None
+    assert estimate(none, use_of(.Claude, "composer-2.5", all)) is .None
+}
+test "names find their own price, and resellers do not decide for others" {
+    let p = listing("{\"gpt-5\":{\"input_cost_per_token\":1.0,\"output_cost_per_token\":2.0,\"cache_read_input_token_cost\":0.1},\"replicate/openai/gpt-5\":{\"input_cost_per_token\":9.0,\"output_cost_per_token\":9.0},\"openai/other-model\":{\"input_cost_per_token\":3.0,\"output_cost_per_token\":4.0},\"together/other-model\":{\"input_cost_per_token\":8.0,\"output_cost_per_token\":8.0},\"partial\":{\"input_cost_per_token\":1.0},\"daybreak-blue-latest\":{\"input_cost_per_token\":1.0,\"output_cost_per_token\":2.0}}")
+    assert (lookup(p.table, "GPT-5")).is_some()
+    let own = if lookup(p.table, "gpt-5") is .Some(r) { r.standard.base } else { Rates { input: 0.0, output: 0.0, cache_read: 0.0, cache_write: 0.0, cache_write_1h: 0.0 } }
+    assert own.cache_read == 0.1 && own.input == 1.0
+    assert per_million(p, .Codex, "replicate/openai/gpt-5") == 9e6
+    assert lookup(p.table, "other-model") is .None
+    assert lookup(p.table, "partial") is .None
+    assert lookup(p.table, "gpt-daybreak-blue-latest") is .Some(_)
+    let g = listing("{\"gemini/gemini-4-argon\":{\"input_cost_per_token\":2.0,\"output_cost_per_token\":9.0,\"cache_read_input_token_cost\":0.2},\"vertex_ai/gemini-4-argon\":{\"input_cost_per_token\":2.0,\"output_cost_per_token\":9.0,\"cache_read_input_token_cost\":0.2},\"reseller/google/gemini-4-argon\":{\"input_cost_per_token\":3.0,\"output_cost_per_token\":12.0},\"vertex_ai/gemini-3-pro-preview\":{\"input_cost_per_token\":2.0,\"output_cost_per_token\":12.0,\"cache_read_input_token_cost\":0.2},\"reseller/google/gemini-3-pro\":{\"input_cost_per_token\":2.0,\"output_cost_per_token\":12.0},\"gemini-3.1-pro-preview\":{\"input_cost_per_token\":0.000002,\"output_cost_per_token\":0.000012}}")
+    for name in ["gemini-4-argon", "gemini-3-pro"] { assert per_million(g, .Antigravity, name) == 2e6 }
+    assert per_million(g, .Antigravity, "reseller/google/gemini-4-argon") == 3e6
+    assert lookup(g.table, "gemini-3.1-pro") is .Some(_)
+    assert lookup(g.table, "gemini-3.2-pro") is .None
+}
+test "hour-long cache writes cost more than five-minute ones" {
+    let p = listing("{\"claude-listed\":{\"input_cost_per_token\":4e-6,\"output_cost_per_token\":2e-5,\"cache_read_input_token_cost\":2e-7,\"cache_creation_input_token_cost\":5e-6,\"cache_creation_input_token_cost_above_1hr\":8e-6},\"claude-unlisted\":{\"input_cost_per_token\":4e-6,\"output_cost_per_token\":2e-5,\"cache_creation_input_token_cost\":5e-6}}")
+    for name in ["claude-listed", "claude-unlisted"] { assert near(estimate(p, use_of(.Claude, name, Tokens { cache_write: 1_000_000, cache_write_1h: 600_000 })) ?? 0.0, 6.8) }
+}
+test "a long prompt moves the whole request to the long context rate" {
+    let p = listing("{\"claude-haiku-5-5\":{\"input_cost_per_token\":1e-7,\"output_cost_per_token\":5e-7,\"cache_read_input_token_cost\":1e-8,\"cache_creation_input_token_cost\":1.25e-7,\"input_cost_per_token_above_100k_tokens\":5e-7,\"output_cost_per_token_above_100k_tokens\":2.5e-6,\"cache_read_input_token_cost_above_100k_tokens\":5e-8,\"input_cost_per_token_above_100k_tokens_batches\":2.5e-7}}")
+    let t = Tokens { input: 10_000, cache_read: 90_000, output: 1_000 }
+    assert near(estimate(p, use_of(.Claude, "claude-haiku-5-5", t)) ?? 0.0, 0.0024)
+    t.cache_read = 90_001
+    assert near(estimate(p, use_of(.Claude, "claude-haiku-5-5", t)) ?? 0.0, 0.005 + 90_001.0 * 5e-8 + 0.0025)
+}
+test "faster and slower processing use their own rates" {
+    let p = listing("{\"gpt-6.2-sol\":{\"input_cost_per_token\":2e-6,\"output_cost_per_token\":1e-5,\"input_cost_per_token_priority\":4e-6,\"output_cost_per_token_priority\":2e-5,\"input_cost_per_token_flex\":1e-6,\"output_cost_per_token_flex\":5e-6,\"input_cost_per_token_ultrafast\":6e-6,\"output_cost_per_token_ultrafast\":3e-5,\"input_cost_per_token_above_272k_tokens\":4e-6,\"output_cost_per_token_above_272k_tokens\":1.5e-5,\"input_cost_per_token_above_272k_tokens_priority\":8e-6,\"output_cost_per_token_above_272k_tokens_priority\":3e-5},\"claude-opus-5-6\":{\"input_cost_per_token\":4e-6,\"output_cost_per_token\":2e-5}}")
+    let t = Tokens { input: 100_000, output: 10_000 }
+    let speeds: [str; 6] = ["", "default", "priority", "fast", "flex", "ultrafast"]
+    let costs: [f64; 6] = [0.3, 0.3, 0.6, 0.6, 0.15, 0.9]
+    for i in 0..6 { assert near(estimate(p, use_of(.Codex, "gpt-6.2-sol", t, speeds[i])) ?? 0.0, costs[i]) }
+    assert near(estimate(p, use_of(.Claude, "claude-opus-5-6", t, "fast")) ?? 0.0, 1.2)
+    assert near(estimate(p, use_of(.Claude, "claude-opus-5-6", t)) ?? 0.0, 0.6)
+    assert near(estimate(p, use_of(.Codex, "gpt-6.2-sol", Tokens { input: 300_000 }, "priority")) ?? 0.0, 2.4)
+}
+
+// ---- totals
+
+const LATER: i64 = 1_796_570_000_000_000_000
+priv fn sample_use(id: str, model: str) -> Record {
+    Record { id: id.clone(), provider: .Codex, at: LATER - MINUTE, model: model.clone(), session: "session", project: "sample", tokens: Tokens { input: 100, output: 50, cache_read: 200 } }
+}
+priv fn holding(records: Vec<Record>) -> Snapshot { let s = Snapshot.new(); s.records = records.clone(); s }
+
+test "sessions count once per account and model" {
+    provide { std.sys.Host } {
+        let other = sample_use("e", "model-a")
+        other.provider = .Claude
+        let second = sample_use("c", "model-a")
+        second.session = "second"
+        let missing = sample_use("f", "model-a")
+        missing.session = ""
+        let a = analyze(holding([sample_use("a", "model-a"), sample_use("b", "model-a"), second, sample_use("d", "model-b"), other, missing]), Config {}, Prices {}, .Day, .None, LATER)
+        assert a.totals.sessions == 3
+        for m in a.models { assert m.totals.sessions == (if m.provider == .Codex && m.model == "model-a" { 2 } else { 1 }) }
+    }
+}
+test "averages leave out usage that has no session or no price" {
+    provide { std.sys.Host } {
+        let rows: Vec<Record> = []
+        let sessions: [str; 4] = ["first", "second", "", "second"]
+        let input: [u64; 4] = [1_000_000, 3_000_000, 1_000_000, 5_000_000]
+        let costs: [Option<f64>; 4] = [.Some(2.0), .Some(4.0), .Some(90.0), .None]
+        for i in 0..4 { rows.push(Record { id: "$i", session: sessions[i].clone(), tokens: Tokens { input: input[i] }, reported_cost: costs[i], ..sample_use("", "unknown-model") }) }
+        let t = analyze(holding(rows), Config {}, Prices {}, .Day, .None, LATER).totals
+        assert t.spend() == .Some(96.0) && t.cost_per_session() == .Some(3.0) && t.tokens_per_session() == .Some(4_500_000)
+        assert t.cost_per_million() == .Some(96.0 / 5.0) && t.unpriced() == 5_000_000
+        let none = Totals {}
+        assert none.cost_per_session() is .None && none.tokens_per_session() is .None && none.cost_per_million() is .None
+    }
+}
+test "only what a provider reports counts as reported, and zero is an amount" {
+    provide { std.sys.Host } {
+        let costs: [Option<f64>; 5] = [.None, .Some(3.25), .Some(0.0), .Some(0.0 / 0.0), .Some(-2.0)]
+        let spent: [Option<f64>; 5] = [.None, .Some(3.25), .Some(0.0), .None, .None]
+        for i in 0..5 {
+            let r = sample_use("a", "unannounced-model")
+            r.reported_cost = costs[i]
+            let t = analyze(holding([r]), Config {}, Prices {}, .Today, .None, LATER).totals
+            assert t.spend() == spent[i] && t.tokens.total() == 350
+        }
+    }
+}
+test "ranges keep their exact ends and the columns add up" {
+    provide { std.sys.Host } {
+        let ranges: [Period; 5] = [.TwoHours, .Day, .Week, .Month, .Quarter]
+        let counts: [u64; 5] = [24, 24, 7, 30, 90]
+        for i in 0..5 {
+            let p = ranges[i]
+            let start = p.start(LATER)
+            let rows: Vec<Record> = []
+            for at in [start - 1, start, start + p.bucket_seconds() * SECOND, LATER, LATER + 1] { rows.push(Record { id: "$at", at, reported_cost: .Some(0.25), ..sample_use("", "x") }) }
+            let a = analyze(holding(rows), Config {}, Prices {}, p, .None, LATER)
+            assert a.totals.events == 3 && a.totals.spend() == .Some(0.75)
+            assert a.buckets.len() == counts[i] && a.buckets[0].start == start && a.buckets[a.buckets.len() - 1].end == LATER
+            let tokens: u64 = 0
+            let cost: f64 = 0.0
+            for b in a.buckets { tokens += b.tokens[0]; cost += b.cost[0] }
+            assert tokens == a.totals.tokens.total() && cost == 0.75
+            for k in 1..a.buckets.len() { assert a.buckets[k - 1].end == a.buckets[k].start }
+        }
+    }
+}
+test "projects, filters and models" {
+    provide { std.sys.Host } {
+        let other = Record { project: "other", session: "second", ..sample_use("b", "model-b") }
+        let old = Record { at: LATER - 3 * DAY, ..sample_use("old", "model-a") }
+        let s = holding([sample_use("a", "model-a"), other, old])
+        let i = insights(s, Config {}, Prices {}, .Day, .None, LATER)
+        assert i.projects.len() == 2
+        for p in i.projects { if p.project == "sample" { assert p.totals.events == 1 && p.totals.sessions == 1 } }
+        assert insights(s, Config {}, Prices {}, .Week, .Some(.Claude), LATER).projects.is_empty()
+        let cursor = Record { provider: .Cursor, reported_cost: .Some(1.25), ..sample_use("c", "claude-sonnet-4-6") }
+        let claude = Record { provider: .Claude, ..sample_use("d", "claude-sonnet-4-6") }
+        let a = analyze(holding([cursor, claude]), Config {}, Prices {}, .Today, .None, LATER)
+        assert a.providers[2].spend() == .Some(1.25) && a.providers[1].spend() is .None && a.models.len() == 2
+        assert analyze(holding([Record { provider: .Cursor, ..sample_use("c", "m") }, sample_use("d", "m")]), Config {}, Prices {}, .Today, .Some(.Cursor), LATER).models.len() == 1
+    }
+}
+test "figures read short, and text cannot start a formula" {
+    let values: [u64; 6] = [999, 1_000, 999_949, 999_950, 999_994_999, 999_995_000]
+    let texts: [str; 6] = ["999", "1.0K", "999.9K", "1.00M", "999.99M", "1.00B"]
+    for i in 0..6 { assert compact(values[i]) == texts[i] }
+    for v in ["=HYPERLINK(\"https://example.invalid\")", "+1", "-1", "@SUM(A1)", "  =1", "\tdata", "\rdata", "\ndata", "\u{0}=1", "\u{feff}=1"] { assert csv_text(v) == "'$v" }
+    assert csv_text("my-project") == "my-project"
+}
