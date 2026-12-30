@@ -14,6 +14,8 @@ Settings and cache live in `%LOCALAPPDATA%/token-usage` on Windows or `~/Library
 
 `src/alerts.rs` decides what is worth a notification and remembers it in `alerts.json` in the data folder, so a restart does not repeat it. `src/ui/notify.rs` shows it: a toast on Windows, the notification center on macOS (only from the app bundle), and the desktop's D-Bus service on Linux.
 
+A tool is announced once per limit period, when its weekly or monthly limit is set to run out early. That is the same case that puts a dot on the tray icon. The reset is announced after that. Five-hour limits and close calls stay quiet. In privacy mode, a notification does not name the tool.
+
 `src/startup.rs` puts the app on the system's own per-user list, which is also where the switch in Settings reads its state. There is no copy in `settings.json`.
 
 | System | Entry |

@@ -79,7 +79,17 @@ One tool failing does not stop the others. The error text goes into that tool's 
 | OpenCode Go | `opencode/` | Calls OpenCode's usage address with the Go key |
 | Cursor | `cursor.rs`, `cursor/auth.rs` | Calls Cursor's services with the saved sign-in |
 
-The first four go through `src/providers/tool.rs`. It finds the program, runs it in an empty folder, and stops it when the time limit passes. The [README](../README.md#how-limits-are-read) explains why each route was chosen. That choice is guarded by a test in `tests/privacy.rs`, which fails if the source mentions certain private sign-ins or addresses.
+The first four go through `src/providers/tool.rs`. It finds the program, runs it in an empty folder, and stops it when the time limit passes. Where a provider offers a way for other programs to read limits, the app uses it, so the provider's tool keeps its own sign-in. That choice is guarded by a test in `tests/privacy.rs`, which fails if the source mentions certain private sign-ins or addresses.
+
+`kiro-cli` is asked at most every 15 minutes, because each report leaves an empty chat in Kiro.
+
+#### Cursor
+
+Cursor is the exception: it has not documented or approved its account services for other apps.
+
+- **Sign-in:** `CURSOR_AUTH_TOKEN` or `CURSOR_ACCESS_TOKEN` is used alone when set. Otherwise the app tries the command line's sign-in, then the desktop app's when that one is missing or refused. An encrypted desktop sign-in can be read only on Windows, by the same Windows user. On macOS and Linux, sign in with the Cursor command line or set one of the variables.
+- **Limits:** new plans have a shared weekly allowance. Legacy plans have monthly pools for Cursor's own models and for other models. On new plans, third-party models are paid usage and not a separate allowance.
+- **Costs:** the amounts Cursor reports win. The Cursor prices written in `src/pricing.rs` cover Composer 2.5 and Grok 4.5 to 4.7, with their fast variants, when an amount is missing.
 
 ### History
 
