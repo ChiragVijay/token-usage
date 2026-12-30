@@ -21,6 +21,20 @@ public static class U {
   [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string dev; public ushort sv,dv,size,extra; public uint fields; public int px,py; public uint ori,fix; public short color,duplex,yres,tt,collate; [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string form; public ushort lp; public uint bpp,w,h,flags,freq,a,b,c,d,e,f,g,i;}
  [DllImport("user32",CharSet=CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string d,int m,ref DM x);
  [DllImport("user32",CharSet=CharSet.Unicode)] static extern int ChangeDisplaySettingsW(ref DM x,int f);
+ [DllImport("kernel32",SetLastError=true)] static extern IntPtr OpenProcess(int a,bool i,int p);
+ [StructLayout(LayoutKind.Sequential)] struct MBI{public IntPtr b,ab;public uint ap;public ushort part;public IntPtr size;public uint state,prot,type;}
+ [DllImport("kernel32")] static extern IntPtr VirtualQueryEx(IntPtr p,IntPtr a,out MBI m,IntPtr l);
+ [DllImport("kernel32")] static extern bool ReadProcessMemory(IntPtr p,IntPtr a,byte[] b,IntPtr n,out IntPtr r);
+ [DllImport("kernel32")] static extern bool WriteProcessMemory(IntPtr p,IntPtr a,byte[] b,IntPtr n,out IntPtr r);
+ // GPUI remembers the screen its window is on by its handle. Give that note a handle
+ // Windows no longer knows, as it is after a real screen was removed or came back.
+ public static int Stale(int pid,long mon,float w,float h){int n=0;var p=OpenProcess(0x438,false,pid);long a=0x10000;MBI m;var dead=BitConverter.GetBytes(mon+0x7770000L);
+  while(VirtualQueryEx(p,(IntPtr)a,out m,(IntPtr)Marshal.SizeOf(typeof(MBI)))!=IntPtr.Zero){long z=m.size.ToInt64();
+   if(m.state==0x1000&&m.type==0x20000&&m.prot==4&&z<(1L<<28)){var b=new byte[z];IntPtr r;ReadProcessMemory(p,m.b,b,(IntPtr)z,out r);long k=r.ToInt64();
+    for(long i=0;i+8<=k;i+=8)if(BitConverter.ToInt64(b,(int)i)==mon){bool ok=false;for(long j=Math.Max(0,i-80);j<i+80&&j+8<=k;j+=4)if(BitConverter.ToSingle(b,(int)j)==w&&BitConverter.ToSingle(b,(int)j+4)==h)ok=true;
+     if(ok){IntPtr o;if(WriteProcessMemory(p,(IntPtr)(m.b.ToInt64()+i),dead,(IntPtr)8,out o))n++;}}}
+   a=m.b.ToInt64()+z;if(a>=0x7fffffff0000L)break;}
+  return n;}
  public static string Mons(){var s=new List<string>();EnumDisplayMonitors(IntPtr.Zero,IntPtr.Zero,(IntPtr m,IntPtr d,ref R r,IntPtr p)=>{s.Add(String.Format("{0:x}[{1},{2},{3},{4}]",m.ToInt64(),r.l,r.t,r.r,r.b));return true;},IntPtr.Zero);return String.Join(" ",s);}
  public static string Modes(){var s=new HashSet<string>();var x=new DM();x.size=(ushort)Marshal.SizeOf(typeof(DM));for(int i=0;EnumDisplaySettingsW(null,i,ref x);i++)s.Add(x.w+"x"+x.h);return String.Join(" ",s);}
  public static int Mode(uint w,uint h){var x=new DM();x.size=(ushort)Marshal.SizeOf(typeof(DM));EnumDisplaySettingsW(null,-1,ref x);x.w=w;x.h=h;x.fields=0x180000;return ChangeDisplaySettingsW(ref x,0);}
@@ -39,15 +53,12 @@ Set-Content "$d\settings.json" '{"online":false}'; Set-Content "$d\window.json" 
 $env:TOKEN_USAGE_DATA_DIR=$d
 Start-Process $inst; foreach($i in 1..20){ if((W) -ne 0){break}; Start-Sleep 1 }; Start-Sleep 3
 State "started"
-$v=Get-PnpDevice -Class Display -Status OK -EA SilentlyContinue
+$w0=1024; $h0=768
 $flips=@{
- "mode"={ $x=[U]::Mode(1280,720); Start-Sleep 1; Write-Host "   mode result $x"; State "   during"; [void][U]::Mode($script:w0,$script:h0) }
- "device"={ $v | Disable-PnpDevice -Confirm:$false; Start-Sleep 2; State "   during"; $v | Enable-PnpDevice -Confirm:$false }
+ "same screen"={ [void][U]::Mode(1280,720); Start-Sleep 1; State "   during"; [void][U]::Mode(1024,768) }
+ "screen gone"={ $id=(Get-Process token-usage).Id; $n=[U]::Stale($id,0x10001,1024,768); Write-Host "   notes made stale: $n"; [void][U]::Mode(1280,720); Start-Sleep 1; State "   during"; [void][U]::Mode(1024,768) }
 }
-$cur=[System.Windows.Forms.Screen]
-Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $w0=$b.Width; $h0=$b.Height
-Write-Host "screen $w0 x $h0; display devices: $($v.FriendlyName); modes $([U]::Modes())"
-foreach($f in "mode","device"){
+foreach($f in "same screen","screen gone"){
  Hide; State "$f hidden, before"; & $flips[$f]; Start-Sleep 2; State "$f hidden, AFTER"
  Second; State "$f then opened again"
  [void][U]::ShowWindowAsync((W),6); Start-Sleep 1; State "$f minimized, before"; & $flips[$f]; Start-Sleep 2; State "$f minimized, AFTER"

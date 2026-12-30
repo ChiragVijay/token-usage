@@ -15,7 +15,7 @@ jobs:
       - shell: pwsh
         run: |
           gh release download ${{ matrix.tag }} -p '*.exe' -D dl
-          ./try/run.ps1 (Get-ChildItem dl/*.exe).FullName ${{ matrix.tag }}
+          ./try/run.ps1 (Get-ChildItem dl/token-usage-*.exe | Select-Object -First 1).FullName ${{ matrix.tag }}
   fixed:
     runs-on: windows-latest
     timeout-minutes: 40
