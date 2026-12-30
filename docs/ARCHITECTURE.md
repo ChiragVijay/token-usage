@@ -124,6 +124,8 @@ OpenCode's databases feed two tools. Messages through OpenCode's own services co
 
 Closing the window hides it while the tray icon is there, and the app goes on refreshing. The quick view is a second small window that draws from the same `Dashboard`.
 
+On Windows, `window::follow_screens` sees the window's messages before GPUI does. When the window's screen goes away or comes back, GPUI shows the window even if it was hidden, so that message is kept from it. A hidden window whose screen is gone is moved to another one when it is opened.
+
 ## Files the app writes
 
 Everything is in one data folder, which `config::data_dir` picks: `%LOCALAPPDATA%\token-usage` on Windows, `~/Library/Application Support/token-usage` on macOS, and usually `~/.local/share/token-usage` on Linux.
