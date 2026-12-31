@@ -4,7 +4,7 @@ B=$1; N=$2; S=shots; mkdir -p $S; export TOKEN_USAGE_DATA_DIR=$RUNNER_TEMP/data-
 echo '{"online":false}' > "$TOKEN_USAGE_DATA_DIR/settings.json"; echo '{"x":60,"y":80,"width":700,"height":600}' > "$TOKEN_USAGE_DATA_DIR/window.json"
 see(){ sleep 1.2; echo "[$N] $1"; ./probe wins $P; screencapture -x "$S/$N-$((++i))-${1// /-}.png" 2>/dev/null; }
 click(){ ./probe click $P $I $1; }
-start(){ "$B" $1 > log-$N.txt 2>&1 & P=$!; for t in $(seq 20); do sleep 1; I=$(./probe icon $P) && break; done; echo "[$N] icon at $I"; sleep 2; }
+start(){ "$B" $1 > log-$N.txt 2>&1 & P=$!; for t in $(seq 20); do sleep 1; I=$(./probe icon $P) && [ "${I#* }" -lt 40 ] && break; done; echo "[$N] icon at $I"; sleep 2; }
 start; see "started"
 open -a TextEdit; sleep 3; osascript -e 'tell application "TextEdit" to make new document' >/dev/null 2>&1; sleep 1
 if [ "$3" = old ]; then
