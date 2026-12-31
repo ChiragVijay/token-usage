@@ -20,7 +20,7 @@ mod window;
 pub(crate) use window::claim_single_instance;
 #[cfg(windows)]
 pub(crate) use window::follow_screens;
-pub(crate) use window::{WINDOW_TITLE, opening_place};
+pub(crate) use window::{APP_NAME, opening_place, window_title};
 
 use chrono::Utc;
 use gpui::{div, prelude::*, px, rgb, *};
@@ -715,9 +715,17 @@ impl Dashboard {
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     fn housekeep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tray_attempted {
-            self.tray_attempted = true;
             match tray::create() {
+                // The panel can start after an app that opens at startup.
+                Err(_)
+                    if cfg!(target_os = "linux")
+                        && self.waiting
+                        && Instant::now() < self.start_at =>
+                {
+                    return;
+                }
                 Ok(tray) => {
+                    self.tray_attempted = true;
                     self.tray = Some(tray);
                     window::configure_tray_app();
                     #[cfg(target_os = "macos")]
@@ -727,6 +735,7 @@ impl Dashboard {
                     self.update_tray();
                 }
                 Err(error) => {
+                    self.tray_attempted = true;
                     self.tray_error = Some(error.to_string());
                     // Without the icon there would be no way to the window.
                     if self.waiting {
@@ -1001,18 +1010,22 @@ impl Dashboard {
         if let Some(rect) = rect.filter(|rect| rect.size.width > 0) {
             self.tray_rect = Some(rect);
         }
-        // A left click opens the quick view beside the icon. On macOS a click
-        // opens the menu, which holds the same item.
-        if !cfg!(target_os = "macos")
-            && matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: tray_icon::MouseButton::Left,
-                    button_state: tray_icon::MouseButtonState::Up,
-                    ..
-                }
-            )
+        // A left click opens the quick view beside the icon. The menu, with the
+        // full window and Quit, is on the right click.
+        if let TrayIconEvent::Click {
+            button: tray_icon::MouseButton::Left,
+            button_state: tray_icon::MouseButtonState::Up,
+            position,
+            ..
+        } = event
         {
+            // Linux says where the click was, or 0, 0, but not where the icon is.
+            if cfg!(target_os = "linux") && (position.x, position.y) != (0., 0.) {
+                self.tray_rect = Some(tray_icon::Rect {
+                    position,
+                    size: tray_icon::dpi::PhysicalSize::new(1, 1),
+                });
+            }
             self.toggle_pocket(window, cx);
         }
     }
@@ -1091,20 +1104,15 @@ impl Dashboard {
             .filter_map(|row| row.out_at().map(|at| (at, row.subject())))
             .min();
         let tooltip = match &first {
-            Some((at, subject)) if !self.config.privacy => format!(
-                "{}\n{} runs out {}",
-                tray::TOOLTIP,
-                subject,
+            Some((at, subject)) if !self.config.privacy => Some(format!(
+                "{subject} runs out {}",
                 outlook::about(*at, self.now)
-            ),
-            _ => tray::TOOLTIP.to_string(),
+            )),
+            _ => None,
         };
         if let Some(tray) = &mut self.tray {
             tray.show(first.is_some());
-            if let Some(icon) = &tray.icon {
-                icon.set_title(tray::menu_bar_title());
-                let _ = icon.set_tooltip(Some(tooltip));
-            }
+            tray.hover(tooltip);
         }
     }
     /// Goes on with the path once a file dialog is answered. The dialog is never

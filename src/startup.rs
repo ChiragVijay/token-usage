@@ -60,7 +60,11 @@ pub fn follow_moved_app() {
 }
 
 /// What the system should start: the program, or the app bundle on macOS.
+/// A build from `cargo run` is never the one to start.
 fn target() -> Option<PathBuf> {
+    if crate::development() {
+        return None;
+    }
     let exe = std::env::current_exe().ok()?;
     #[cfg(target_os = "macos")]
     return installed_bundle(&exe);

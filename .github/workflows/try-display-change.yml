@@ -1,39 +1,50 @@
-name: Try display change
+name: Try tray clicks
 on:
   push:
     branches: [try-display-change]
 permissions:
   contents: read
+env: {GH_TOKEN: "${{ github.token }}"}
 jobs:
-  old:
-    runs-on: windows-latest
-    timeout-minutes: 15
-    strategy: {fail-fast: false, matrix: {tag: [v0.4.0, v0.4.1]}}
-    env: {GH_TOKEN: "${{ github.token }}"}
-    steps:
-      - uses: actions/checkout@v7
-      - shell: pwsh
-        run: |
-          gh release download ${{ matrix.tag }} -p '*.exe' -D dl
-          ./try/run.ps1 (Get-ChildItem dl/token-usage-*.exe | Select-Object -First 1).FullName ${{ matrix.tag }}
-  fixed:
-    runs-on: windows-latest
+  mac:
+    runs-on: macos-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.97.1
         with: {components: clippy}
       - uses: actions/cache@v5
-        with: {path: "target\n~/.cargo/registry", key: "try-${{ github.sha }}", restore-keys: try-}
-      - run: cargo build --locked --bin token-usage
-      - shell: pwsh
-        run: ./try/run.ps1 (Resolve-Path target/debug/token-usage.exe).Path fixed
-  tests:
+        with: {path: "target\n~/.cargo/registry", key: "mac-${{ github.sha }}", restore-keys: mac-}
+      - run: cargo build --locked
+      - run: |
+          sw_vers; swiftc try/probe.swift -o probe
+          gh release download v0.4.2 -p 'token-usage-*.dmg' -D dl; hdiutil attach -nobrowse -mountpoint /tmp/dmg dl/*.dmg >/dev/null; cp -R "/tmp/dmg/Token Usage.app" old.app
+          bash try/mac.sh "$PWD/old.app/Contents/MacOS/token-usage" old old
+          bash try/mac.sh "$PWD/target/debug/token-usage" new
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: {name: mac-shots, path: shots}
+      - if: always()
+        run: cargo test --locked 2>&1 | grep -E "^test result|FAILED|panicked|error"
+      - if: always()
+        run: cargo clippy --locked --all-targets -- -D warnings
+  windows:
     runs-on: windows-latest
     timeout-minutes: 40
+    strategy: {fail-fast: false, matrix: {mode: [dev, release]}}
+    env: {CARGO_PROFILE_RELEASE_LTO: "off", CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.97.1
         with: {components: clippy}
-      - run: cargo test --locked
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - uses: actions/cache@v5
+        with: {path: "target\n~/.cargo/registry", key: "win-${{ matrix.mode }}-${{ github.sha }}", restore-keys: "win-${{ matrix.mode }}-"}
+      - run: cargo build --locked --bin token-usage ${{ matrix.mode == 'release' && '--release' || '' }}
+      - shell: pwsh
+        run: |
+          gh release download v0.4.2 -p 'token-usage-*.exe' -D dl
+          ./try/win.ps1 (Get-ChildItem dl/*.exe | Select-Object -First 1).FullName (Join-Path $PWD target/release/token-usage.exe) ${{ matrix.mode }}
+      - if: matrix.mode == 'dev'
+        run: cargo test --locked
+      - if: matrix.mode == 'dev'
+        run: cargo clippy --locked --all-targets -- -D warnings

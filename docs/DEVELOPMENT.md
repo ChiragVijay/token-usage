@@ -1,20 +1,122 @@
 # Development and releases
 
-## Updates
+How to build, test and publish Token Usage, and how it installs, updates and starts on each system. [Architecture](ARCHITECTURE.md) explains how the code fits together.
 
-On Windows x64 and Apple Silicon Macs, the desktop app checks the latest stable GitHub release when it starts and once a day while it runs, also from the tray. A check that fails is repeated after 30 minutes. A newer version offers **Update now** or **Delay**. Downloads and installation begin only when you choose **Update now**; the app then exits so a helper can replace it and relaunch it. **Delay** dismisses that version until the next launch; a version newer than the delayed one is still offered. You can also use **Settings → About → Check for updates**.
+- [Set up and check](#set-up-and-check)
+- [Tests](#tests)
+- [Package a build](#package-a-build)
+- [Publishing a release](#publishing-a-release)
+- [Install, update and startup](#install-update-and-startup)
+- [Generated files](#generated-files)
 
-On Windows, **Update now** replaces the per-user install at `%LOCALAPPDATA%\Token Usage\token-usage.exe` and relaunches it. That folder is only the program and `Licenses.txt`, which the installed app writes when it starts. Settings stay in `%LOCALAPPDATA%\token-usage`. On macOS, copy the app out of the DMG before updating. If the installed copy cannot be replaced, the downloaded EXE or DMG is opened for manual installation. Mac replacement prepares the new app on the installation volume and keeps the previous app until replacement succeeds. A failed replacement restores the previous app; if restoration also fails, its backup remains in a folder named `Token Usage.app.update-*` beside the installation.
+## Set up and check
 
-Intel Mac builds and other architectures do not receive automatic updates. The CLI does not check for app updates.
+The [README](../README.md#build-from-source) lists what you need for each system. Pushes and pull requests start no checks on GitHub, so run these before you push:
 
-Settings and cache live in `%LOCALAPPDATA%/token-usage` on Windows or `~/Library/Application Support/token-usage` on macOS. `TOKEN_USAGE_DATA_DIR` overrides that location.
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+```
 
-## Alerts and startup
+`mise.toml` has shortcuts for some commands. `mise run test` is quicker because it leaves out the desktop app, so it skips the tests in `src/ui/`.
 
-`src/alerts.rs` decides what is worth a notification and remembers it in `alerts.json` in the data folder, so a restart does not repeat it. `src/ui/notify.rs` shows it: a toast on Windows, the notification center on macOS (only from the app bundle), and the desktop's D-Bus service on Linux.
+**On Windows, the desktop app installs itself even from `cargo run`.** It replaces the installed copy and starts that one. If the installed copy is a newer version, that copy opens instead of your build. See [Windows install](#windows-install).
 
-`src/startup.rs` puts the app on the system's own per-user list, which is also where the switch in Settings reads its state. There is no copy in `settings.json`.
+These environment variables help when trying things out:
+
+| Variable | What it does |
+| --- | --- |
+| `TOKEN_USAGE_DATA_DIR` | Keeps settings and saved data in another folder |
+| `TOKEN_USAGE_CODEX_HOME`, `TOKEN_USAGE_CLAUDE_HOME` and so on | Replaces the folders where that tool is normally looked for |
+| `TOKEN_USAGE_TIMING=1` | Makes the desktop app print how long slow drawing and calculations take |
+
+## Tests
+
+Unit tests sit at the bottom of the file they test. The files in `tests/` cover what crosses modules:
+
+| File | What it checks |
+| --- | --- |
+| `accounting.rs` | Token and cost totals, periods, export, the cache |
+| `history.rs` | Each tool's history format, and that copies count once |
+| `limits.rs` | How each tool's answer about limits is read |
+| `agents.rs` | Finding tools, and Kiro, OpenCode and Antigravity data |
+| `refresh.rs` | What a refresh keeps and drops, by running the `usage` command |
+| `privacy.rs` | Offline stays offline, and which sign-ins the code may touch |
+| `macos-update.sh`, `macos-dmg.sh` | The Mac update helper, and building the disk image. Only the release workflow runs them |
+
+## Package a build
+
+```sh
+cargo run --bin package
+```
+
+This makes a release build for the system you are on and puts it in `dist/`:
+
+| System | Result |
+| --- | --- |
+| Windows | `Token Usage-windows/`, with the app and the `usage` command |
+| macOS | `Token Usage.app`, and the `usage` command beside it |
+| Linux | `token-usage-linux/` and the same as a `.tar.gz`. Its `install.sh` installs for the current user, with the command named `token-usage-cli` |
+
+The Mac app is ad-hoc signed, so no Apple Developer account is needed. macOS asks for approval the first time it is opened, as the [README](../README.md#install) describes.
+
+## Publishing a release
+
+1. On GitHub, open **Actions → Release → Run workflow** and select `main`.
+2. Choose a `patch`, `minor` or `major` version bump, then run it.
+
+`finish` is for one case only: an earlier run committed the version but did not publish it. It builds and publishes the current version.
+
+### What the workflow does
+
+These jobs run side by side, from the commit you started on:
+
+- **Tests** on Linux and Windows. Linux also checks formatting and the license notices, and runs Clippy.
+- **Windows build** of `token-usage-X.Y.Z.exe`.
+- **Mac tests and build** of `token-usage-X.Y.Z.dmg`, for Apple silicon. This also tests the update helper, and checks that the disk image opens.
+
+Publishing then happens in two steps:
+
+1. **Windows**, once the Linux and Windows tests and the Windows build have passed. It does not wait for the Mac. The version is committed to `Cargo.toml` and `Cargo.lock`, merged with anything pushed in the meantime. The release goes out with the `vX.Y.Z` tag, and its notes say that the macOS build is pending.
+2. **macOS**, once the Mac job has passed too. The disk image is added to the same release, with the first-launch instructions in its notes.
+
+Each download is also uploaded without a version in its name, as `token-usage.exe` and `token-usage.dmg`, for app versions that look for that name.
+
+The workflow pushes the version commit itself, so branch rules must allow that.
+
+### If something fails
+
+| What failed | What to do |
+| --- | --- |
+| A Linux or Windows test, or the Windows build | Nothing was committed or published. Fix it and start the workflow again. |
+| Publishing Windows | Use **Re-run failed jobs** within a day, while the EXE is kept. After that, choose `finish` if the version was committed, or the same bump again if it was not. |
+| The Mac job, or adding its files | Use **Re-run failed jobs**. The built DMG is kept for 7 days. |
+
+The Windows release may already be out when the Mac part fails. `finish` cannot help then, because it refuses a version that is already released. A re-run uses the same commit, so if the code needs a fix, publish a new version.
+
+## Install, update and startup
+
+### Windows install
+
+`src/install.rs` runs first each time the app starts. A copy started from anywhere else installs itself to `%LOCALAPPDATA%\Token Usage\token-usage.exe`, adds a Start menu shortcut, starts the installed copy and exits. If the installed copy is running, it is closed first. If it is a newer version, it is kept and opened instead.
+
+The folder holds only the program and `Licenses.txt`. Settings are kept apart, in the [data folder](ARCHITECTURE.md#files-the-app-writes).
+
+### Updates
+
+`src/update.rs` looks for the latest stable GitHub release when the app starts and once a day after that. A failed check is repeated after 30 minutes. This covers Windows x64 and Apple silicon Macs. Other builds and the `usage` command never check.
+
+- **Offering:** nothing is downloaded until someone chooses **Update now**. **Delay** puts that version off until the next launch. A Mac is offered a version only once its disk image is in the release.
+- **Checking the download:** its size and SHA-256 must match what GitHub lists, or nothing is changed.
+- **Replacing:** the app exits, and a helper script replaces it and opens it again. If the new copy cannot be put in place, the previous one is put back.
+- **When it cannot be replaced**, for example because its folder is read-only, the downloaded EXE or DMG is opened instead. A Mac app that still runs from its disk image is such a case.
+
+On a Mac, if the previous app cannot be put back either, it stays in a folder named `Token Usage.app.update-*` beside where the app was.
+
+### Opening at startup
+
+`src/startup.rs` puts the app on the system's own list for the current user. The switch in Settings reads that list, so `settings.json` has no copy.
 
 | System | Entry |
 | --- | --- |
@@ -22,49 +124,26 @@ Settings and cache live in `%LOCALAPPDATA%/token-usage` on Windows or `~/Library
 | macOS | `~/Library/LaunchAgents/dev.chirag.token-usage.startup.plist` |
 | Linux | `~/.config/autostart/token-usage.desktop` |
 
-The entry starts the app with `--tray`: the window stays hidden, and the first checks wait 30 seconds for the network. If the app was moved, the entry is corrected the next time it is opened.
+The entry starts the app with `--tray`. The window stays hidden, and the first checks wait 30 seconds for the network. If the app was moved, the entry is corrected the next time it is opened.
 
-## Development
+## Generated files
 
-```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
-cargo run --bin package
-```
+Commit these together with the change that made them necessary. A normal build only reads them.
 
-Packaging creates a release build in `dist/` for the current platform. The macOS app is ad-hoc signed; the DMG container is unsigned. No Apple Developer credentials are needed. See the [README installation notes](../README.md#install) for first-launch approval.
+### License notices
 
-## App icons
-
-The green gauge artwork lives in `assets/AppIcon.svg`; `assets/tray/glyph.svg` and `assets/tray/alert.svg` are the monochrome tray marks (the alert one adds a dot when an allowance will run out before it resets). Run `node scripts/generate-icons.cjs` with the `sharp` package available to regenerate the PNG, multi-size Windows ICO, macOS ICNS, and tray RGBA assets. Commit the generated assets with artwork changes. Builds do not require Node.js.
-
-## Licenses
-
-`LICENSE` covers the app. `docs/licenses/THIRD-PARTY.txt` holds the notices of the packages, icons and font inside it. After changing `Cargo.lock`, write it again with Python 3.10 or later and commit it:
+`docs/licenses/THIRD-PARTY.txt` holds the notices of the packages, icons and font inside the app. After changing `Cargo.lock`, write it again with Python 3.10 or later:
 
 ```sh
 python3 scripts/third-party-notices.py
 ```
 
-The release stops if the file is out of date. `src/licenses.rs` puts both into one `Licenses.txt`: beside the installed program on Windows, in the app's `Contents/Resources` on macOS, and in the Linux folder.
+The release stops if the file is out of date. `src/licenses.rs` joins it with `LICENSE` into the `Licenses.txt` that goes along with every copy of the app.
 
-## Font
+### Icons
 
-The app ships Figtree (`assets/fonts`, SIL Open Font License in `docs/licenses/Figtree-OFL.txt`) in the three weights it uses, so the window looks the same on every system. Letters Figtree does not have fall back to the system font.
+The artwork is `assets/AppIcon.svg` for the app, and `glyph.svg` and `alert.svg` in `assets/tray/` for the tray. The alert one adds the warning dot. After changing any of them, make the other sizes and formats again. This needs Node.js and the `sharp` package:
 
-## Publishing a release
-
-The **Release** workflow is the only one. Pushes and pull requests start no checks, so run the commands under [Development](#development) before you push.
-
-1. Open **Actions → Release → Run workflow** and select `main`.
-2. Choose a `patch`, `minor`, or `major` version bump. Choose `finish` only when an earlier run committed the version and did not publish it; it builds and publishes the current version.
-3. Run the workflow. These jobs run side by side from the commit you started it on, with the new version set in each build:
-   - The tests run on Linux, macOS and Windows. Linux also checks formatting and the license notices, and runs Clippy.
-   - The Windows job builds `token-usage-X.Y.Z.exe`.
-   - The Apple Silicon Mac job tests the update helper, builds the app, checks that it is ARM64, and builds `token-usage-X.Y.Z.dmg`. It then verifies and mounts the disk image. The app is ad-hoc signed; the DMG container is unsigned.
-4. When every job has passed, the publish job commits the version to `Cargo.toml` and `Cargo.lock` on the selected branch, together with anything pushed in the meantime. It uploads both files to a draft release, plus identical `token-usage.exe` and `token-usage.dmg` copies for updaters that require fixed filenames. It adds the macOS first-launch instructions to the release notes and publishes the release, which creates the `vX.Y.Z` tag, so desktop update checks can discover it.
-
-If a test or a build fails, nothing is committed or published. Fix it and start the workflow again. If only the publish job fails, use **Re-run failed jobs** within a day, while the built files are kept. After that, choose `finish`, whether or not the draft is there.
-
-The workflow needs permission to push the version commit and write releases; branch rules must allow that push.
+```sh
+node scripts/generate-icons.cjs
+```

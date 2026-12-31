@@ -80,7 +80,7 @@ mod platform {
         .map_err(|_| WIN32_ERROR(1))
     }
     fn register() {
-        let _ = set(w!("DisplayName"), crate::ui::WINDOW_TITLE);
+        let _ = set(w!("DisplayName"), crate::ui::APP_NAME);
         // The notification shows without its icon if the file cannot be written.
         if let Ok(folder) = token_usage::config::data_dir() {
             let icon = folder.join("icon.png");
@@ -285,15 +285,12 @@ mod platform {
 }
 
 /// The desktop's notification service, over D-Bus. Clicks arrive as a signal
-/// on the GTK thread that also owns the tray icon.
+/// on a thread that runs GLib's loop.
 #[cfg(target_os = "linux")]
 mod platform {
     use super::*;
-    use gtk::{
-        gio,
-        glib::{self, ToVariant, VariantDict},
-    };
-    use std::cell::RefCell;
+    use gio::glib::{self, ToVariant, VariantDict};
+    use std::{cell::RefCell, sync::mpsc};
 
     const SERVICE: &str = "org.freedesktop.Notifications";
     const PATH: &str = "/org/freedesktop/Notifications";
@@ -305,6 +302,7 @@ mod platform {
     }
 
     pub fn send(notice: &Notice, inbox: &Inbox) -> Result<(), String> {
+        run_loop();
         let (notice, inbox) = (notice.clone(), inbox.clone());
         glib::MainContext::default().invoke(move || {
             let Some(bus) = bus(&inbox) else {
@@ -315,7 +313,7 @@ mod platform {
             hints.insert("desktop-entry", "token-usage");
             let body = glib::markup_escape_text(&notice.body);
             let message = glib::Variant::tuple_from_iter([
-                crate::ui::WINDOW_TITLE.to_variant(),
+                crate::ui::APP_NAME.to_variant(),
                 0_u32.to_variant(),
                 "token-usage".to_variant(),
                 notice.title.to_variant(),
@@ -346,6 +344,21 @@ mod platform {
             );
         });
         Ok(())
+    }
+    /// Starts GLib's loop on the first use. It owns the context before this
+    /// returns, so what is sent there runs on its thread and not on this one.
+    fn run_loop() {
+        static STARTED: std::sync::Once = std::sync::Once::new();
+        STARTED.call_once(|| {
+            let (ready, started) = mpsc::channel();
+            std::thread::spawn(move || {
+                let context = glib::MainContext::default();
+                let _owner = context.acquire();
+                let _ = ready.send(());
+                glib::MainLoop::new(Some(&context), false).run();
+            });
+            let _ = started.recv();
+        });
     }
     /// The session bus, listening for clicks from the first use on.
     fn bus(inbox: &Inbox) -> Option<gio::DBusConnection> {

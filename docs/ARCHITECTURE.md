@@ -1,13 +1,22 @@
 # Architecture
 
-This is a guide to how Token Usage fits together, for someone opening the code for the first time. The [README](../README.md) says what the app does, and [Development and releases](DEVELOPMENT.md) covers building, updating and publishing it.
+How Token Usage fits together, for someone opening the code for the first time. [Development and releases](DEVELOPMENT.md) covers building, testing and publishing it.
+
+- [The short version](#the-short-version)
+- [Where things are](#where-things-are)
+- [The data](#the-data)
+- [What happens in a refresh](#what-happens-in-a-refresh)
+- [From records to numbers](#from-records-to-numbers)
+- [The interface](#the-interface)
+- [Files the app writes](#files-the-app-writes)
+- [Before you change something](#before-you-change-something)
 
 ## The short version
 
-Token Usage answers two questions about six AI tools: how much of each limit is left, and what the usage so far adds up to. The answers come from two separate places.
+The app answers two questions about six AI tools, from two separate places:
 
-- **Limits** come from the provider, mostly by running its own command-line tool.
-- **History** comes from files that the tools already keep on this computer. Cursor is the exception: its history comes from its account service or a CSV export.
+- **How much of each limit is left?** This comes from the provider, mostly through its own command-line tool.
+- **What does the usage add up to?** This comes from the history files that the tools keep on this computer. Cursor is the exception: its history comes from its account service or a CSV export.
 
 A refresh gathers both into one `Snapshot`. The window, the tray, the alerts and the command-line report all read that snapshot.
 
@@ -51,9 +60,12 @@ The crate is a library with three programs on top. The library never depends on 
 - **`records`**: one `UsageRecord` for each piece of usage, with its time, model, session, project and tokens. `reported_cost` is set only when the provider named an amount.
 - **`providers`**: one `ProviderStatus` for each tool, with its plan, its `LimitWindow`s, and when they were read. `stale` marks limits from an older check.
 
-A Codex, Claude, OpenCode or Antigravity record comes from local files, and a Cursor record from its account or a CSV. Kiro has limits but no records, because it reports credits and not tokens.
+Kiro has limits but no records, because it reports credits and not tokens.
 
-Two details matter when you add up tokens. `input` never includes cached tokens, whatever the source file does, so each reader converts to that. `cache_write_1h` is a part of `cache_write`, not an extra amount.
+Two details matter when you add up tokens:
+
+- `input` never includes cached tokens. Some source files do include them, so each reader converts.
+- `cache_write_1h` is a part of `cache_write`, not an extra amount.
 
 ## What happens in a refresh
 
@@ -64,7 +76,12 @@ Two details matter when you add up tokens. `input` never includes cached tokens,
 
 Results are merged as they arrive, and each one is passed to a `progress` callback. Limits therefore show up without waiting for a long history to be read. The finished snapshot is saved once, at the end.
 
-One tool failing does not stop the others. The error text goes into that tool's `detail`, and its older limits stay, marked `stale`. They are cleared when the tool turns out to be signed out (`tool::SignedOut`), or when the OpenCode key is gone or different, because they could belong to another account. For the same reason, Cursor's account history is dropped when a different Cursor account answers.
+One tool failing does not stop the others. The error text goes into that tool's `detail`, and its older limits stay, marked `stale`.
+
+Data that could belong to another account is not kept:
+
+- **Limits** are cleared when the tool turns out to be signed out (`tool::SignedOut`), or when the OpenCode key is gone or different.
+- **Cursor's account history** is dropped when a different Cursor account answers.
 
 ### Limits
 
@@ -79,15 +96,28 @@ One tool failing does not stop the others. The error text goes into that tool's 
 | OpenCode Go | `opencode/` | Calls OpenCode's usage address with the Go key |
 | Cursor | `cursor.rs`, `cursor/auth.rs` | Calls Cursor's services with the saved sign-in |
 
-The first four go through `src/providers/tool.rs`. It finds the program, runs it in an empty folder, and stops it when the time limit passes. The [README](../README.md#how-limits-are-read) explains why each route was chosen. That choice is guarded by a test in `tests/privacy.rs`, which fails if the source mentions certain private sign-ins or addresses.
+The first four go through `src/providers/tool.rs`. It finds the program, runs it in an empty folder, and stops it when the time limit passes. The provider's tool keeps its own sign-in, and the app never reads it. A test in `tests/privacy.rs` guards that: it fails if the source mentions certain private sign-ins or addresses.
+
+Two of them are not asked on every refresh:
+
+- **`kiro-cli`** is asked at most every 15 minutes, because each report leaves an empty chat in Kiro.
+- **`agy`** is left alone for 15 minutes after it fails, because it takes long to say so. A refresh that someone asks for tries it anyway.
+
+#### Cursor
+
+Cursor has not documented or approved its account services for other apps.
+
+- **Sign-in:** `CURSOR_AUTH_TOKEN` or `CURSOR_ACCESS_TOKEN` is used alone when set. Otherwise the app tries the command line's sign-in, then the desktop app's when that one is missing or refused. An encrypted desktop sign-in can be read only on Windows, by the same Windows user. On macOS and Linux, sign in with the Cursor command line or set one of the variables.
+- **Limits:** new plans have one shared weekly allowance, and third-party models are paid usage on top of it. Legacy plans have monthly pools for Cursor's own models and for other models, and can have a weekly one for Grok Bot.
+- **Costs:** the amounts Cursor reports win. The Cursor prices written in `src/pricing.rs` cover Composer 2.5 and Grok 4.5 to 4.7, with their fast variants, when an amount is missing.
 
 ### History
 
 `src/providers/scan.rs` decides which files to read and what to do when one cannot be read. The formats are parsed in `history.rs` (Codex and Claude JSONL, and Cursor CSV), `opencode/history.rs` and `antigravity/history.rs` (SQLite databases).
 
 - **The tools' own files are never changed.** Databases are opened read-only, through `local::database` or the same SQLite setting.
-- **Unchanged files are not read again.** Parsed records are cached by path, size and modification time. For a database, its `-wal` file counts too, since new rows land there first. Cursor CSVs and the Codex usage inside OpenCode are read each time.
-- **Results of deleted files are dropped.** At the end of a refresh, `local::deleted` looks for files that are gone while their tool's folder is still there. Results from a drive that is not connected, or from a tool that is switched off, stay. `Store::shrink` rewrites the database when at least 1 MB and a quarter of it is unused.
+- **Unchanged files are not read again.** Parsed records are cached by path, size and modification time. For a database, its `-wal` file counts too, since new rows land there first. Cursor CSVs, the Codex usage inside OpenCode, and files with lines that could not be read are read each time.
+- **Results of deleted files are dropped.** This happens at the end of a refresh, for files that are gone while their tool's folder is still there (`local::deleted`). Results from a drive that is not connected, or from a tool that is switched off, stay.
 - **The same usage counts once.** Tools copy lines when a session is resumed or forked. Record IDs are built so that copies get the same ID, and the fullest copy wins. Forked Codex sessions have new IDs, so `remove_copied_usage` drops the lines that repeat the parent.
 - **A bad file does not erase its usage.** The records it gave last time are kept, and a notice says that something could not be read.
 
@@ -95,11 +125,13 @@ OpenCode's databases feed two tools. Messages through OpenCode's own services co
 
 ## From records to numbers
 
-`analytics::analyze` adds up the records in a period, by tool, by model and by chart bucket. `analytics::insights` does it by project. "Today" and the 7, 30 and 90 day periods start at local midnight. Only the command's `2h` and `24h` are rolling.
+**Totals.** `analytics::analyze` adds up the records in a period, by tool, by model and by chart bucket. `analytics::insights` does it by project. "Today" and the 7, 30 and 90 day periods start at local midnight. Only the command's `2h` and `24h` count back from now.
 
-`analytics::record_cost` decides what a record cost. A reported amount always wins. Otherwise `pricing::estimate` uses LiteLLM's public price table, downloaded again once it is a day old, plus a few Cursor prices written in the code. A model with no known price gives `None`, which the window shows as `-` and never as $0.
+**Costs.** `analytics::record_cost` decides what a record cost. A reported amount always wins. Otherwise `pricing::estimate` uses LiteLLM's public price table, downloaded again once it is a day old, plus a few Cursor prices written in the code. A model with no known price gives `None`, which the window shows as `-` and never as $0.
 
-`runway::forecast` takes the average pace since a limit window began and works out whether it runs out before the reset. `runway::binding` picks the one limit that decides for a tool. The bands on the main page, the dot on the tray icon and the alerts all use these two functions, so they agree with each other.
+**Forecasts.** `runway::forecast` takes the average pace since a limit window began and works out whether it runs out before the reset. `runway::binding` picks the one limit that decides for a tool, leaving out windows of a day or less. The bands on the main page, the dot on the tray icon and the alerts all use these two functions, so they agree with each other.
+
+**Alerts.** `src/alerts.rs` announces a tool once per limit period, when the limit that decides is set to run out early. After that it announces the reset. Five-hour limits and close calls stay quiet. What was announced is kept in `alerts.json`, so a restart does not repeat it.
 
 ## The interface
 
@@ -116,15 +148,17 @@ OpenCode's databases feed two tools. Messages through OpenCode's own services co
 | `theme.rs`, `controls.rs`, `views.rs` | Colors, sizes, fonts, and shared pieces |
 | `window.rs`, `notify.rs` | Window handling and notifications for each system |
 
-**A click** becomes a `UiAction`, and `Dashboard::perform` carries it out. The tray menu and nearly all keyboard shortcuts go the same way.
+- **A click becomes a `UiAction`**, and `Dashboard::perform` carries it out. The tray menu and nearly all keyboard shortcuts go the same way.
+- **Slow work stays off the interface thread.** A background thread sends a `RefreshMsg` through the `Inbox`, which wakes the window, and `drain` applies it.
+- **`housekeep` runs once a second** for things that depend on time: the next refresh, the daily update check, alerts, and saving the window's position.
+- **Drawing does not add up the history.** `render` runs often, so it only reads finished values from `derived.rs`. When the history, the period or a filter changes, the value is worked out again in the background and the old one stays on screen until then.
+- **Closing the window hides it** while the tray icon is there, and the app goes on refreshing. The quick view is a second small window that draws from the same `Dashboard`.
 
-**Slow work stays off the interface thread.** A background thread sends a `RefreshMsg` through the `Inbox`, which wakes the window, and `drain` applies it. A second loop, `housekeep`, runs once a second for things that depend on time: the next refresh, the daily update check, alerts, and saving the window's position.
+`notify.rs` shows a toast on Windows, uses the notification center on macOS (only from the app bundle), and the desktop's D-Bus service on Linux. In privacy mode, a notification does not name the tool.
 
-**Drawing does not add up the history.** `render` runs often, so it only reads finished values from `derived.rs`. When the history, the period or a filter changes, the value is worked out again in the background and the old one stays on screen until then.
+The app ships its font, Figtree, so the window looks the same on every system. Letters that Figtree does not have come from the system font.
 
-Closing the window hides it while the tray icon is there, and the app goes on refreshing. The quick view is a second small window that draws from the same `Dashboard`.
-
-On Windows, `window::follow_screens` sees the window's messages before GPUI does. GPUI shows its window whenever a screen is connected, removed or turned back on, so that message is kept from it. A hidden window whose screen is gone is moved to another one when it is opened.
+On Windows, `window::follow_screens` handles screen changes before GPUI does. Otherwise GPUI would show a hidden window whenever its screen goes away or comes back. If that screen is still gone when the window is opened, the window moves to another one.
 
 ## Files the app writes
 
@@ -138,19 +172,21 @@ Everything is in one data folder, which `config::data_dir` picks: `%LOCALAPPDATA
 | `alerts.json` | Warnings already sent, so a restart does not repeat them |
 | `window.json` | Where the window was |
 | `tools/` | The empty folder that provider commands run in |
-| `updates/` | Used while an update is installed on Windows or macOS |
+| `updates/` | Used while the app is installed or updated on Windows, and updated on macOS |
 | `icon.png` | Windows only: the icon on notifications |
 | `instance.lock`, `instance.sock` | Linux only: keep a second copy from opening |
 
-`usage.db` is a cache for the most part. If it is damaged, `Store` replaces it, and the next refresh fills it again from the tools.
+`usage.db` is mostly a cache. If it is damaged, `Store` replaces it, and the next refresh fills it again from the tools.
 
-The app and the `usage` command share this folder. The command reads the settings and never saves them, but a refresh it runs does update `usage.db`. A few things live outside the folder: the Windows install, its Start menu shortcut and notification entry, and the startup entry. [Development and releases](DEVELOPMENT.md) covers the install and startup.
+The app and the `usage` command share this folder. The command never changes the settings, but a refresh it runs does update `usage.db`.
+
+Outside the folder are the [Windows install](DEVELOPMENT.md#windows-install) with its Start menu shortcut, the [startup entry](DEVELOPMENT.md#opening-at-startup), and a registry entry for Windows notifications.
 
 ## Before you change something
 
 - **The order of `Provider` is part of the settings file.** `settings.json` stores the tools' switches and folders as lists in that order. Add a new tool at the end, and never reorder them.
 - **A changed parser needs a new database version.** Cached records are reused while a file stays the same. Raise `user_version` in `src/store.rs`, or old results remain. If record IDs changed too, look at `forget_renamed_records` there.
-- **Error wording has an effect.** `outlook::gap` in `src/ui/outlook.rs` reads words such as "command-line tool" and "could not" in a tool's `detail` to choose between "install it", "try again" and "sign in". Settings recognizes some lines by their exact text as well, in `reported_error` in `src/connections.rs`.
+- **Error wording has an effect.** `outlook::gap` in `src/ui/outlook.rs` reads words such as "command-line tool" and "could not" in a tool's `detail` to choose between "install it", "try again" and "sign in". Settings also recognizes some lines by their exact text, in `reported_error` in `src/connections.rs`.
 - **Display privacy is applied where a value is drawn.** Use `Dashboard::money`, `number` and `count` for new figures, so they are hidden with the rest.
 - **System-specific code is not compiled everywhere.** Much of the install, update, tray and notification code is behind `cfg`. A build on one system says nothing about the others.
 
@@ -161,18 +197,3 @@ The app and the `usage` command share this folder. The command reads the setting
 3. Write its adapter in `src/providers/`, then add it to `live::fetch` for limits and to `scan_local` for history.
 4. Add it to `src/connections.rs`, and give it a color and a logo in `src/ui/theme.rs`.
 5. Test it with small files shaped like the real ones.
-
-## Tests
-
-Unit tests sit at the bottom of the file they test. The files in `tests/` cover what crosses modules:
-
-| File | What it checks |
-| --- | --- |
-| `accounting.rs` | Token and cost totals, periods, export, the cache |
-| `history.rs` | Each tool's history format, and that copies count once |
-| `limits.rs` | How each tool's answer about limits is read |
-| `agents.rs` | Finding tools, and Kiro, OpenCode and Antigravity data |
-| `refresh.rs` | What a refresh keeps and drops, by running the `usage` command |
-| `privacy.rs` | Offline stays offline, and which sign-ins the code may touch |
-
-A few environment variables help when trying things out. `TOKEN_USAGE_DATA_DIR` points the app at another data folder, and `TOKEN_USAGE_CODEX_HOME`, `TOKEN_USAGE_CLAUDE_HOME` and so on replace the folders where a tool is normally looked for. `TOKEN_USAGE_TIMING=1` makes the desktop app print how long slow drawing and calculations take.
