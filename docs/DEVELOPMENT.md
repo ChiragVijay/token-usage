@@ -21,7 +21,7 @@ cargo test --all-targets
 
 `mise.toml` has shortcuts for some commands. `mise run test` is quicker because it leaves out the desktop app, so it skips the tests in `src/ui/`.
 
-**On Windows, the desktop app installs itself even from `cargo run`.** It replaces the installed copy and starts that one. If the installed copy is a newer version, that copy opens instead of your build. See [Windows install](#windows-install).
+**`cargo run` starts the desktop app and leaves the installed one alone.** Your build does not install itself, does not take over opening at startup, and opens beside the installed app if that is running. Its window is titled "Token Usage (development)". Both use the same settings and saved data unless you set `TOKEN_USAGE_DATA_DIR`. An unoptimized build behaves this way however it is started.
 
 These environment variables help when trying things out:
 
@@ -99,7 +99,7 @@ The Windows release may already be out when the Mac part fails. `finish` cannot 
 
 ### Windows install
 
-`src/install.rs` runs first each time the app starts. A copy started from anywhere else installs itself to `%LOCALAPPDATA%\Token Usage\token-usage.exe`, adds a Start menu shortcut, starts the installed copy and exits. If the installed copy is running, it is closed first. If it is a newer version, it is kept and opened instead.
+`src/install.rs` runs first each time the app starts. A release build started from anywhere else, except by `cargo run`, installs itself to `%LOCALAPPDATA%\Token Usage\token-usage.exe`, adds a Start menu shortcut, starts the installed copy and exits. If the installed copy is running, it is closed first. If it is a newer version, it is kept and opened instead.
 
 The folder holds only the program and `Licenses.txt`. Settings are kept apart, in the [data folder](ARCHITECTURE.md#files-the-app-writes).
 

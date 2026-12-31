@@ -34,6 +34,6 @@ case "close", "full":
   let ws = ax(app, "AXWindows") as? [AXUIElement] ?? []
   for w in ws { if let c = ax(w, "AXCloseButton") {
     if a[1] == "close" { say("   close: \(AXUIElementPerformAction(c as! AXUIElement, "AXPress" as CFString).rawValue)") }
-    else { say("   fullscreen: \(AXUIElementSetAttributeValue(w, "AXFullScreen" as CFString, kCFBooleanTrue).rawValue)") }; break } }
+    else if let z = ax(w, "AXFullScreenButton") ?? ax(w, "AXZoomButton") { let r = rect(z as! AXUIElement); say("   fullscreen button at \(r): \(AXUIElementPerformAction(z as! AXUIElement, "AXPress" as CFString).rawValue)"); sleep(3); say("   full screen now: \(String(describing: ax(w, "AXFullScreen")))") }; break } }
   if ws.isEmpty { say("   no AX windows") }
 default: exit(2) }

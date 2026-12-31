@@ -716,14 +716,9 @@ impl Dashboard {
     fn housekeep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tray_attempted {
             match tray::create() {
-                // The panel can start after an app that opens at startup.
-                Err(_)
-                    if cfg!(target_os = "linux")
-                        && self.waiting
-                        && Instant::now() < self.start_at =>
-                {
-                    return;
-                }
+                // A start with the computer can come before the panel. The
+                // checks wait then too, and the next look tries again.
+                Err(_) if cfg!(target_os = "linux") && Instant::now() < self.start_at => return,
                 Ok(tray) => {
                     self.tray_attempted = true;
                     self.tray = Some(tray);

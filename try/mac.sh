@@ -20,4 +20,5 @@ click right; see "right click"; ./probe key $P 53; click ctrl; see "control clic
 click; sleep 1; click right; sleep 1; ./probe key $P 125 36; see "Open Token Usage from the menu"
 ./probe full $P; sleep 3; see "full screen"; ./probe close $P; see "closed from full screen"; click; see "click after full screen"
 click; click right; sleep 1; ./probe key $P 126 36; sleep 2; kill -0 $P 2>/dev/null && { echo "[$N] STILL RUNNING"; see "after quit"; kill $P; } || echo "[$N] quit from the menu ok"
+for f in $S/$N-*click-while-closed.png $S/old-*chose*.png $S/$N-*after-full*.png; do sips -Z 900 -s format jpeg -s formatOptions 45 $f --out /tmp/x.jpg >/dev/null && echo "IMG $(basename $f) $(base64 -i /tmp/x.jpg | tr -d '\n')"; done
 start --tray; see "tray start"; click; see "click after tray start"; kill $P; cat log-$N.txt; exit 0

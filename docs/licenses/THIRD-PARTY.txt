@@ -43,8 +43,6 @@ async-signal 0.2.14 (Apache-2.0)
 async-std 1.13.2 (Apache-2.0)
 async-task 4.7.1 (Apache-2.0)
 async_zip 0.0.17 (MIT)
-atk 0.18.2 (MIT)
-atk-sys 0.18.2 (MIT)
 atomic 0.5.3 (Apache-2.0)
 atomic-waker 1.1.2 (Apache-2.0)
 av-scenechange 0.14.1 (MIT)
@@ -72,8 +70,6 @@ bytemuck 1.25.2 (Apache-2.0)
 byteorder 1.5.0 (Unlicense)
 byteorder-lite 0.1.0 (Unlicense)
 bytes 1.12.1 (MIT)
-cairo-rs 0.18.5 (MIT)
-cairo-sys-rs 0.18.2 (MIT)
 calloop 0.13.0 (MIT)
 calloop-wayland-source 0.3.0 (MIT)
 cbc 0.1.2 (Apache-2.0)
@@ -124,7 +120,6 @@ digest 0.11.3 (Apache-2.0)
 dirs 4.0.0 (Apache-2.0)
 dirs 5.0.1 (Apache-2.0)
 dirs 6.0.0 (Apache-2.0)
-dirs 7.0.0 (Apache-2.0)
 dirs-sys 0.3.7 (Apache-2.0)
 dirs-sys 0.4.1 (Apache-2.0)
 dirs-sys 0.5.0 (Apache-2.0)
@@ -156,7 +151,6 @@ fastrand 1.9.0 (Apache-2.0)
 fastrand 2.5.0 (Apache-2.0)
 fax 0.2.7 (MIT)
 fdeflate 0.3.7 (Apache-2.0)
-field-offset 0.3.6 (Apache-2.0)
 filedescriptor 0.8.3 (MIT)
 filetime 0.2.29 (Apache-2.0)
 flate2 1.1.10 (Apache-2.0)
@@ -187,10 +181,6 @@ futures-lite 2.6.1 (Apache-2.0)
 futures-sink 0.3.34 (Apache-2.0)
 futures-task 0.3.34 (Apache-2.0)
 futures-util 0.3.34 (Apache-2.0)
-gdk 0.18.2 (MIT)
-gdk-pixbuf 0.18.5 (MIT)
-gdk-pixbuf-sys 0.18.0 (MIT)
-gdk-sys 0.18.2 (MIT)
 generic-array 0.14.7 (MIT)
 gethostname 1.1.0 (Apache-2.0)
 getrandom 0.2.17 (Apache-2.0)
@@ -217,8 +207,6 @@ gpui_semantic_version 0.2.2 (Apache-2.0)
 gpui_sum_tree 0.2.2 (Apache-2.0)
 gpui_util 0.2.2 (Apache-2.0)
 grid 0.18.0 (MIT)
-gtk 0.18.2 (MIT)
-gtk-sys 0.18.2 (MIT)
 h2 0.4.19 (MIT)
 half 2.7.1 (Apache-2.0)
 hashbrown 0.14.5 (Apache-2.0)
@@ -269,21 +257,17 @@ itertools 0.13.0 (Apache-2.0)
 itertools 0.14.0 (Apache-2.0)
 itoa 1.0.18 (Apache-2.0)
 keyboard-types 0.8.3 (Apache-2.0)
+ksni 0.3.9 (Unlicense)
 kurbo 0.11.3 (Apache-2.0)
 kv-log-macro 1.0.7 (Apache-2.0)
 lazy_static 1.5.1 (Apache-2.0)
 leak 0.1.2 (Apache-2.0)
 leaky-cow 0.1.1 (Apache-2.0)
 lebe 0.5.3 (BSD-3-Clause)
-libappindicator 0.9.0 (Apache-2.0)
-libappindicator-sys 0.9.0 (Apache-2.0)
 libc 0.2.189 (Apache-2.0)
-libloading 0.7.4 (ISC)
 libloading 0.8.9 (ISC)
 libm 0.2.16 (MIT)
 libsqlite3-sys 0.35.0 (MIT)
-libxdo 0.6.0 (MIT)
-libxdo-sys 0.11.0 (MIT)
 linux-raw-sys 0.12.1 (Apache-2.0)
 linux-raw-sys 0.4.15 (Apache-2.0)
 litemap 0.8.3 (Unicode-3.0)
@@ -306,7 +290,6 @@ maybe-rayon 0.1.1 (MIT)
 md-5 0.10.6 (Apache-2.0)
 memchr 2.8.3 (Unlicense)
 memmap2 0.9.11 (Apache-2.0)
-memoffset 0.9.1 (MIT)
 metal 0.29.0 (Apache-2.0)
 mime 0.3.17 (Apache-2.0)
 mime_guess 2.0.5 (MIT)
@@ -353,8 +336,6 @@ open 5.4.4 (MIT)
 openssl-probe 0.2.1 (Apache-2.0)
 option-ext 0.2.0 (MPL-2.0)
 ordered-stream 0.2.0 (Apache-2.0)
-pango 0.18.3 (MIT)
-pango-sys 0.18.0 (MIT)
 parking 2.2.1 (Apache-2.0)
 parking_lot 0.12.5 (Apache-2.0)
 parking_lot_core 0.9.12 (Apache-2.0)
@@ -501,6 +482,7 @@ system-configuration 0.6.1 (Apache-2.0)
 system-configuration-sys 0.6.0 (Apache-2.0)
 taffy 0.9.0 (MIT)
 take-until 0.2.0 (MIT)
+task-local 0.1.1 (Apache-2.0)
 tempfile 3.27.0 (Apache-2.0)
 tendril 0.4.3 (Apache-2.0)
 termcolor 1.4.1 (Unlicense)
@@ -1011,7 +993,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ==============================================================================
 
-aho-corasick 1.1.5, byteorder 1.5.0, byteorder-lite 0.1.0, csv 1.4.0, csv-core 0.1.13, globset 0.4.20, ignore 0.4.33, memchr 2.8.3, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.0, winapi-util 0.1.11
+aho-corasick 1.1.5, byteorder 1.5.0, byteorder-lite 0.1.0, csv 1.4.0, csv-core 0.1.13, globset 0.4.20, ignore 0.4.33, ksni 0.3.9, memchr 2.8.3, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.0, winapi-util 0.1.11
 
 This is free and unencumbered software released into the public domain.
 
@@ -1129,47 +1111,6 @@ MIT License
 
 Copyright (c) 2021 Harry
 Copyright (c) 2023 Cognite AS
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-atk 0.18.2, cairo-rs 0.18.5, gdk 0.18.2, gdk-pixbuf 0.18.5, gio 0.18.4, glib 0.18.5, gtk 0.18.2, pango 0.18.3
-
-The gtk-rs Project is licensed under the MIT license, see the LICENSE file or
-<http://opensource.org/licenses/MIT>.
-
-Copyrights in the gtk-rs Project project are retained by their contributors.
-No copyright assignment is required to contribute to the gtk-rs Project
-project.
-
-For full authorship information, see the version control history.
-
-This project provides interoperability with various GNOME libraries but
-doesn't distribute any parts of them. Distributing compiled libraries and
-executables that link to those libraries may be subject to terms of the GNU
-LGPL or other licenses. For more information check the license of each GNOME
-library.
-
-==============================================================================
-
-atk 0.18.2, atk-sys 0.18.2, cairo-rs 0.18.5, cairo-sys-rs 0.18.2, gdk 0.18.2, gdk-pixbuf 0.18.5, gdk-pixbuf-sys 0.18.0, gdk-sys 0.18.2, gio 0.18.4, gio-sys 0.18.1, glib 0.18.5, glib-sys 0.18.1, gobject-sys 0.18.0, gtk 0.18.2, gtk-sys 0.18.2, pango 0.18.3, pango-sys 0.18.0
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -2337,7 +2278,48 @@ SOFTWARE.
 
 ==============================================================================
 
-globwalk 0.8.1, memoffset 0.9.1
+gio 0.18.4, glib 0.18.5
+
+The gtk-rs Project is licensed under the MIT license, see the LICENSE file or
+<http://opensource.org/licenses/MIT>.
+
+Copyrights in the gtk-rs Project project are retained by their contributors.
+No copyright assignment is required to contribute to the gtk-rs Project
+project.
+
+For full authorship information, see the version control history.
+
+This project provides interoperability with various GNOME libraries but
+doesn't distribute any parts of them. Distributing compiled libraries and
+executables that link to those libraries may be subject to terms of the GNU
+LGPL or other licenses. For more information check the license of each GNOME
+library.
+
+==============================================================================
+
+gio 0.18.4, gio-sys 0.18.1, glib 0.18.5, glib-sys 0.18.1, gobject-sys 0.18.0
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==============================================================================
+
+globwalk 0.8.1
 
 Copyright (c) 2017 Gilad Naaman
 
@@ -2679,7 +2661,7 @@ USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
 
-libloading 0.7.4, libloading 0.8.9
+libloading 0.8.9
 
 Copyright © 2015, Simonas Kazlauskas
 
@@ -2980,32 +2962,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-
-==============================================================================
-
-libxdo 0.6.0, libxdo-sys 0.11.0
-
-The MIT License (MIT)
-
-Copyright (c) 2015 Mika Attila
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ==============================================================================
 

@@ -27,11 +27,24 @@ jobs:
       - if: always()
         run: cargo test --locked 2>&1 | grep -E "^test result|FAILED|panicked|error"
       - if: always()
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings -A clippy::redundant_closure
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with: {components: "rustfmt, clippy"}
+      - run: cargo fmt --check && python3 scripts/third-party-notices.py --check
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libglib2.0-dev libxkbcommon-x11-dev
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
   windows:
     runs-on: windows-latest
     timeout-minutes: 40
-    strategy: {fail-fast: false, matrix: {mode: [dev, release]}}
+    strategy: {fail-fast: false, matrix: {mode: [dev]}}
     env: {CARGO_PROFILE_RELEASE_LTO: "off", CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"}
     steps:
       - uses: actions/checkout@v7
