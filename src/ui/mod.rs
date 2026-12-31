@@ -16,11 +16,13 @@ mod usage;
 mod views;
 mod window;
 
+#[cfg(not(target_os = "macos"))]
+use window::APP_NAME;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use window::claim_single_instance;
 #[cfg(windows)]
 pub(crate) use window::follow_screens;
-pub(crate) use window::{APP_NAME, opening_place, window_title};
+pub(crate) use window::{opening_place, window_title};
 
 use chrono::Utc;
 use gpui::{div, prelude::*, px, rgb, *};
