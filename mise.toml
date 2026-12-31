@@ -2,7 +2,7 @@
 rust = "1.97.1"
 
 [tasks.dev]
-run = "cargo run --bin token-usage"
+run = "cargo run"
 
 [tasks.check]
 run = "cargo check --all-targets"

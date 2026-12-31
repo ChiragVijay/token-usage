@@ -22,7 +22,7 @@ Claude Code · ChatGPT / Codex · Cursor · Kiro · Antigravity · OpenCode
 - **Limits:** what is left for each tool, when it resets, and whether it will last at your pace.
 - **Cost and tokens:** totals by day, tool, model and project.
 - **Activity:** search and filter your history, and export it as CSV.
-- **Tray:** check your limits without opening the window.
+- **Tray:** click the icon to check your limits in the quick view, without opening the window. Right-click it for the menu.
 - **Alerts:** get a notification when a weekly or monthly limit is set to run out early, and when it resets. Off until you turn them on in **Settings**.
 - **Privacy mode:** hide amounts and project names on screen. Exports keep the real values.
 
@@ -82,17 +82,17 @@ You need Rust 1.97.1, which `mise install` sets up, and the build tools for your
 - **Linux** (Debian or Ubuntu):
 
   ```sh
-  sudo apt-get install libgtk-3-dev libxdo-dev libayatana-appindicator3-dev \
-    libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libssl-dev libxcb1-dev
+  sudo apt-get install libglib2.0-dev libxkbcommon-x11-dev \
+    libwayland-dev libvulkan-dev libfontconfig-dev libssl-dev libxcb1-dev
   ```
 
 Run the app:
 
 ```sh
-cargo run --release --bin token-usage
+cargo run --release
 ```
 
-To install it on Linux, package it and run the installer. On GNOME, the tray icon needs the AppIndicator extension.
+To install it on Linux, package it and run the installer. On GNOME, the tray icon needs the AppIndicator extension, and a double-click opens the quick view because a single click opens the menu.
 
 ```sh
 cargo run --release --bin package

@@ -36,7 +36,7 @@ fn main() {
                 focus: !in_tray,
                 window_min_size: Some(size(px(420.), px(560.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some(ui::WINDOW_TITLE.into()),
+                    title: Some(ui::window_title().into()),
                     ..Default::default()
                 }),
                 ..Default::default()

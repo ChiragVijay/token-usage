@@ -1,14 +1,14 @@
+#[cfg(target_os = "macos")]
+use gpui::{Bounds, Pixels, point, px, size};
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
     menu::{Menu, MenuId, MenuItem, PredefinedMenuItem},
 };
 
-/// Hover text only. The menu bar and tray title stay empty.
-pub const TOOLTIP: &str = "Token Usage";
-
-/// No title beside the icon. Limits and usage stay in the window.
-pub fn menu_bar_title() -> Option<&'static str> {
-    None
+/// macOS would write a title beside the icon, so there is none. Linux shows it
+/// in the hover text and in its list of tray icons.
+fn title() -> Option<&'static str> {
+    cfg!(target_os = "linux").then(super::window_title)
 }
 
 const OPEN: &str = "open";
@@ -17,8 +17,7 @@ const REFRESH: &str = "refresh";
 const QUIT: &str = "quit";
 
 pub struct Tray {
-    /// `None` on Linux, where the icon lives on the GTK thread.
-    pub icon: Option<TrayIcon>,
+    icon: TrayIcon,
     pub overview: MenuId,
     pub compact: MenuId,
     pub refresh: MenuId,
@@ -80,37 +79,6 @@ fn light_taskbar() -> bool {
     false
 }
 
-fn build() -> anyhow::Result<TrayIcon> {
-    let menu = Menu::new();
-    menu.append_items(&[
-        &MenuItem::with_id(OPEN, "Open Token Usage", true, None),
-        &MenuItem::with_id(QUICK, "Quick view", true, None),
-        &MenuItem::with_id(REFRESH, "Refresh usage", true, None),
-        &PredefinedMenuItem::separator(),
-        &MenuItem::with_id(QUIT, "Quit Token Usage", true, None),
-    ])?;
-    let icon = TrayIconBuilder::new()
-        .with_icon(glyph(false, light_taskbar())?)
-        .with_tooltip(TOOLTIP)
-        .with_menu(Box::new(menu))
-        .with_icon_as_template(cfg!(target_os = "macos"))
-        .with_menu_on_left_click(cfg!(target_os = "macos"))
-        .build()?;
-    icon.set_title(menu_bar_title());
-    Ok(icon)
-}
-
-fn ids(icon: Option<TrayIcon>) -> Tray {
-    Tray {
-        icon,
-        overview: MenuId::new(OPEN),
-        compact: MenuId::new(QUICK),
-        refresh: MenuId::new(REFRESH),
-        quit: MenuId::new(QUIT),
-        shown: (false, light_taskbar()),
-    }
-}
-
 impl Tray {
     /// Shows or clears the alert dot, and follows a taskbar theme change.
     pub fn show(&mut self, alert: bool) {
@@ -119,72 +87,82 @@ impl Tray {
             return;
         }
         self.shown = wanted;
-        #[cfg(not(target_os = "linux"))]
-        if let (Some(icon), Ok(image)) = (&self.icon, glyph(wanted.0, wanted.1)) {
+        if let Ok(image) = glyph(wanted.0, wanted.1) {
             // The template call does nothing outside macOS, and still answers Ok.
             #[cfg(target_os = "macos")]
-            let _ = icon.set_icon_with_as_template(Some(image), true);
+            let _ = self.icon.set_icon_with_as_template(Some(image), true);
             #[cfg(not(target_os = "macos"))]
-            let _ = icon.set_icon(Some(image));
+            let _ = self.icon.set_icon(Some(image));
         }
-        #[cfg(target_os = "linux")]
-        gtk::glib::MainContext::default().invoke(move || {
-            LINUX_ICON.with(|cell| {
-                if let (Some(icon), Ok(image)) = (cell.borrow().as_ref(), glyph(wanted.0, false)) {
-                    let _ = icon.set_icon(Some(image));
-                }
-            });
-        });
+    }
+
+    /// The hover text: the app's name, and `note` under it.
+    pub fn hover(&self, note: Option<String>) {
+        // Linux shows the title above it, which is the name already.
+        let name = (!cfg!(target_os = "linux")).then(|| super::window_title().to_string());
+        let lines = [name, note].into_iter().flatten().collect::<Vec<_>>();
+        let _ = self.icon.set_tooltip(Some(lines.join("\n")));
+    }
+
+    /// Where the icon is, and the screen it is on, both measured from the top
+    /// left of the main screen. Screens can differ in scale, and GPUI does not
+    /// say where each one is, so this asks macOS.
+    #[cfg(target_os = "macos")]
+    pub fn place(&self) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSScreen;
+        use objc2_foundation::NSRect;
+        let mtm = MainThreadMarker::new()?;
+        let window = self.icon.ns_status_item()?.button(mtm)?.window()?;
+        let main = NSScreen::screens(mtm).firstObject()?.frame();
+        // macOS measures upwards from the bottom of the main screen.
+        let from_top = |area: NSRect| {
+            let top = main.size.height - area.origin.y - area.size.height;
+            Bounds::new(
+                point(px(area.origin.x as f32), px(top as f32)),
+                size(px(area.size.width as f32), px(area.size.height as f32)),
+            )
+        };
+        Some((from_top(window.frame()), from_top(window.screen()?.frame())))
     }
 }
 
-#[cfg(target_os = "linux")]
-thread_local! {
-    /// The tray icon, owned by the GTK thread that created it.
-    static LINUX_ICON: std::cell::RefCell<Option<TrayIcon>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(not(target_os = "linux"))]
 pub fn create() -> anyhow::Result<Tray> {
-    build().map(|icon| ids(Some(icon)))
-}
-
-/// GTK owns the tray on Linux and must run its own loop. The icon is built and
-/// kept on that thread; menu clicks still arrive on tray-icon's global channel.
-#[cfg(target_os = "linux")]
-pub fn create() -> anyhow::Result<Tray> {
-    let (ready, started) = std::sync::mpsc::sync_channel(1);
-    std::thread::Builder::new()
-        .name("tray".into())
-        .spawn(move || {
-            if let Err(error) = gtk::init() {
-                let _ = ready.send(Err(anyhow::anyhow!("GTK could not start: {error}")));
-                return;
-            }
-            match build() {
-                Ok(icon) => {
-                    LINUX_ICON.with(|cell| *cell.borrow_mut() = Some(icon));
-                    let _ = ready.send(Ok(()));
-                    gtk::main();
-                }
-                Err(error) => {
-                    let _ = ready.send(Err(error));
-                }
-            }
-        })?;
-    started
-        .recv()
-        .map_err(|_| anyhow::anyhow!("The tray thread stopped"))??;
-    Ok(ids(None))
+    let menu = Menu::new();
+    menu.append_items(&[
+        &MenuItem::with_id(OPEN, "Open Token Usage", true, None),
+        &MenuItem::with_id(QUICK, "Quick view", true, None),
+        &MenuItem::with_id(REFRESH, "Refresh usage", true, None),
+        &PredefinedMenuItem::separator(),
+        &MenuItem::with_id(QUIT, "Quit Token Usage", true, None),
+    ])?;
+    // A left click opens the quick view, and a right click this menu. Some Linux
+    // desktops decide for themselves and open the menu on both.
+    let icon = TrayIconBuilder::new()
+        .with_id("token-usage")
+        .with_icon(glyph(false, light_taskbar())?)
+        .with_menu(Box::new(menu))
+        .with_icon_as_template(cfg!(target_os = "macos"))
+        .with_menu_on_left_click(false)
+        .build()?;
+    icon.set_title(title());
+    let tray = Tray {
+        icon,
+        overview: MenuId::new(OPEN),
+        compact: MenuId::new(QUICK),
+        refresh: MenuId::new(REFRESH),
+        quit: MenuId::new(QUIT),
+        shown: (false, light_taskbar()),
+    };
+    tray.hover(None);
+    Ok(tray)
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn tray_shows_the_icon_without_a_title() {
-        assert!(super::menu_bar_title().is_none());
-        assert_eq!(super::TOOLTIP, "Token Usage");
-        assert!(super::TOOLTIP.is_ascii());
+    fn only_linux_gets_a_title() {
+        assert_eq!(super::title().is_some(), cfg!(target_os = "linux"));
     }
 
     #[test]

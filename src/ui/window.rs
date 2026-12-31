@@ -1,7 +1,17 @@
 use gpui::{App, Bounds, DisplayId, Pixels, Window, point, px, size};
 
-/// Native window title. The Windows single-instance lookup uses this exact text.
-pub const WINDOW_TITLE: &str = "Token Usage";
+/// The app's name in notifications and beside the tray icon.
+pub const APP_NAME: &str = "Token Usage";
+
+/// Native window title. The Windows single-instance lookup uses this exact text,
+/// so a build from `cargo run` has its own and does not find the installed app.
+pub fn window_title() -> &'static str {
+    if token_usage::development() {
+        "Token Usage (development)"
+    } else {
+        APP_NAME
+    }
+}
 
 /// Room for the title bar above the window's content, and for a taskbar below.
 const TITLE_BAR: f32 = 32.;
@@ -92,9 +102,15 @@ static CALLS: std::sync::Mutex<Option<std::os::unix::net::UnixListener>> =
 #[cfg(target_os = "linux")]
 fn claim_in(folder: &std::path::Path, in_tray: bool) -> bool {
     use std::{fs, os::unix::net};
-    let door = folder.join("instance.sock");
-    let lock =
-        fs::create_dir_all(folder).and_then(|()| fs::File::create(folder.join("instance.lock")));
+    // A build from `cargo run` opens beside the installed app.
+    let name = if token_usage::development() {
+        "instance-dev"
+    } else {
+        "instance"
+    };
+    let door = folder.join(format!("{name}.sock"));
+    let lock = fs::create_dir_all(folder)
+        .and_then(|()| fs::File::create(folder.join(format!("{name}.lock"))));
     let Ok(lock) = lock else {
         // Opening the window is safer than exiting when there can be no lock.
         return true;
@@ -161,6 +177,36 @@ pub fn show(window: &Window, cx: &App) {
     }
     cx.activate(true);
     window.activate_window();
+}
+
+/// Makes room for the quick view on macOS, without bringing the window along.
+///
+/// Closing the window hides the whole app, and the app shows no window at all
+/// until it is unhidden, which brings back every window it had. So this one is
+/// taken off the screen first. `show` puts it back.
+#[cfg(target_os = "macos")]
+pub fn unhide_without(window: &Window) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    let mtm = MainThreadMarker::new().expect("GPUI runs on the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    if app.isHidden() {
+        if let Some(window) = ns_window(window) {
+            window.orderOut(None);
+        }
+        app.unhideWithoutActivation();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn ns_window(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // The handle is the content NSView. It stays valid for this call.
+    unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() }.window()
 }
 
 /// Leaves the window as it is when a screen is connected, removed or wakes up.
@@ -329,13 +375,18 @@ pub fn claim_single_instance(in_tray: bool) -> bool {
         core::w,
     };
 
+    let name = if token_usage::development() {
+        w!("Local\\dev.chirag.token-usage.development")
+    } else {
+        w!("Local\\dev.chirag.token-usage")
+    };
     const ATTEMPTS: u32 = 50;
     const WAIT_MS: u32 = 100;
 
     let handle = unsafe {
         // CreateMutex leaves a stale last-error when it creates the object.
         SetLastError(WIN32_ERROR(0));
-        match CreateMutexW(None, true, w!("Local\\dev.chirag.token-usage")) {
+        match CreateMutexW(None, true, name) {
             Ok(handle) => handle,
             // Opening the window is safer than exiting when the lock cannot be created.
             Err(_) => return true,
@@ -392,7 +443,7 @@ pub fn claim_single_instance(in_tray: bool) -> bool {
 #[cfg(windows)]
 fn find_usage_window() -> Option<windows::Win32::Foundation::HWND> {
     use windows::{Win32::UI::WindowsAndMessaging::FindWindowW, core::HSTRING, core::w};
-    unsafe { FindWindowW(w!("Zed::Window"), &HSTRING::from(WINDOW_TITLE)).ok() }
+    unsafe { FindWindowW(w!("Zed::Window"), &HSTRING::from(window_title())).ok() }
 }
 
 #[cfg(windows)]
@@ -466,20 +517,10 @@ fn apply_macos_title_bar(window: &gpui::Window, dark: bool, colors: super::theme
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
         NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-        NSColor, NSView,
+        NSColor,
     };
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
-    };
-    // The handle is the content NSView. It stays valid for this call.
     let _main = MainThreadMarker::new().expect("GPUI runs on the main thread");
-    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-    let Some(ns_window) = view.window() else {
+    let Some(ns_window) = ns_window(window) else {
         return;
     };
     let name = if dark {
@@ -561,7 +602,7 @@ fn colorref(rgb: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{WINDOW_TITLE, centered, reachable, single_instance_action};
+    use super::{APP_NAME, centered, reachable, single_instance_action, window_title};
     use gpui::{Bounds, Pixels, point, px, size};
 
     fn area(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
@@ -687,9 +728,9 @@ mod tests {
     }
 
     #[test]
-    fn window_title_is_the_single_instance_lookup_text() {
-        assert_eq!(WINDOW_TITLE, "Token Usage");
-        assert!(WINDOW_TITLE.is_ascii());
+    fn a_test_build_does_not_look_for_the_installed_window() {
+        assert_eq!(APP_NAME, "Token Usage");
+        assert_eq!(window_title() == APP_NAME, !token_usage::development());
     }
 
     #[test]

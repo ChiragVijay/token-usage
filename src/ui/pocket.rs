@@ -312,9 +312,22 @@ impl Dashboard {
             return;
         }
         let bounds = pocket_bounds(self.tray_rect, window.scale_factor(), cx);
+        #[cfg(target_os = "macos")]
+        let bounds = self
+            .tray
+            .as_ref()
+            .and_then(|tray| tray.place())
+            .map_or(bounds, |(icon, screen)| place(Some(icon), screen));
+        #[cfg(target_os = "macos")]
+        let main = self.main_window;
         let dashboard = cx.entity().downgrade();
         // Open after this update, since the popover renders from the dashboard.
         cx.defer(move |cx| {
+            // On macOS the quick view takes the keyboard without making the app
+            // active, which would also bring its window to the front.
+            #[cfg(target_os = "macos")]
+            let _ = main.update(cx, |_, window, _| window::unhide_without(window));
+            #[cfg(not(target_os = "macos"))]
             cx.activate(true);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

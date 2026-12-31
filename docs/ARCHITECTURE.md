@@ -153,6 +153,8 @@ OpenCode's databases feed two tools. Messages through OpenCode's own services co
 - **`housekeep` runs once a second** for things that depend on time: the next refresh, the daily update check, alerts, and saving the window's position.
 - **Drawing does not add up the history.** `render` runs often, so it only reads finished values from `derived.rs`. When the history, the period or a filter changes, the value is worked out again in the background and the old one stays on screen until then.
 - **Closing the window hides it** while the tray icon is there, and the app goes on refreshing. The quick view is a second small window that draws from the same `Dashboard`.
+- **A left click on the tray icon opens the quick view, and a right click opens the menu.** A Linux desktop can decide otherwise: GNOME's AppIndicator extension opens the menu on a single click and the quick view on a double click.
+- **On macOS, closing the window hides the whole app.** Unhiding it brings back every window it had, so `window::unhide_without` takes the main one off the screen before the quick view opens. The quick view does not make the app active, which would bring the main window forward too.
 
 `notify.rs` shows a toast on Windows, uses the notification center on macOS (only from the app bundle), and the desktop's D-Bus service on Linux. In privacy mode, a notification does not name the tool.
 

@@ -5,6 +5,8 @@
 //! a Start menu shortcut is created, and the installed copy is started.
 //! Settings remain in `%LOCALAPPDATA%\token-usage`.
 //!
+//! A build from `cargo run` does none of this and runs where it is.
+//!
 //! This process exits after it starts the installed copy. It does not take the
 //! single-instance lock, so the short-lived installer cannot block that copy.
 
@@ -175,6 +177,9 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 
 #[cfg(windows)]
 pub fn install_and_handoff() {
+    if crate::development() {
+        return;
+    }
     let (Some(local), Some(roaming)) = (dirs::data_local_dir(), dirs::data_dir()) else {
         return;
     };
