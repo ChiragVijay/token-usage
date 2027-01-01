@@ -4,6 +4,9 @@ use gpui::{App, AppContext, Application, TitlebarOptions, WindowBounds, WindowOp
 gpui::actions!(token_usage, [Quit]);
 
 fn main() {
+    if token_usage::development() {
+        token_usage::config::use_development_folder();
+    }
     // A downloaded exe copies itself, starts the installed copy, and exits.
     // The lock belongs to the process that continues on and opens the window.
     #[cfg(windows)]

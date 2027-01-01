@@ -73,15 +73,13 @@ fn reachable(mut window: Bounds<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pixel
 }
 
 /// Switch to a menu-bar app only after its tray icon is available.
+#[cfg(target_os = "macos")]
 pub fn configure_tray_app() {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2::MainThreadMarker;
-        use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-        let mtm = MainThreadMarker::new().expect("GPUI runs on the main thread");
-        NSApplication::sharedApplication(mtm)
-            .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    }
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    let mtm = MainThreadMarker::new().expect("GPUI runs on the main thread");
+    NSApplication::sharedApplication(mtm)
+        .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 }
 
 /// The same for Linux, where a start with the computer leaves the app in the tray
@@ -177,6 +175,38 @@ pub fn show(window: &Window, cx: &App) {
     }
     cx.activate(true);
     window.activate_window();
+}
+
+/// The scale of the screen the tray icon is on. The window can be on another
+/// one, with another scale.
+pub fn scale_at(icon: &tray_icon::Rect) -> Option<f32> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::{
+            Foundation::POINT,
+            Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint},
+            UI::{
+                HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+                WindowsAndMessaging::USER_DEFAULT_SCREEN_DPI,
+            },
+        };
+        let middle = POINT {
+            x: icon.position.x as i32 + icon.size.width as i32 / 2,
+            y: icon.position.y as i32 + icon.size.height as i32 / 2,
+        };
+        let (mut across, mut down) = (0, 0);
+        // Writes the two numbers it is given.
+        unsafe {
+            let screen = MonitorFromPoint(middle, MONITOR_DEFAULTTONEAREST);
+            GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut across, &mut down).ok()?;
+        }
+        (across > 0).then(|| across as f32 / USER_DEFAULT_SCREEN_DPI as f32)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = icon;
+        None
+    }
 }
 
 /// Makes room for the quick view on macOS, without bringing the window along.

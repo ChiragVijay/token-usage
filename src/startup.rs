@@ -29,16 +29,23 @@ pub enum State {
     /// On the list, and switched off in the system's own settings.
     Blocked,
     /// This copy cannot be started by the system, such as a Mac app that was
-    /// not moved out of its disk image.
+    /// not moved out of its disk image, or a build from `cargo run`.
     Unavailable,
 }
 
 pub fn state() -> State {
+    if crate::development() {
+        return State::Unavailable;
+    }
     platform::state()
 }
 
 /// Puts the running copy on the list, or takes the app off it.
 pub fn set(on: bool) -> Result<(), String> {
+    // The entry is the installed app's.
+    if crate::development() {
+        return Err("A build from cargo run cannot change opening at startup.".into());
+    }
     if on {
         let target = target().ok_or("This copy of the app cannot open at startup.")?;
         platform::add(&target)
@@ -51,7 +58,8 @@ pub fn set(on: bool) -> Result<(), String> {
 /// Points the entry at this copy when the one it names is gone, for example
 /// because the app was moved. An entry that still works is left alone.
 pub fn follow_moved_app() {
-    if let (Some(listed), Some(target)) = (platform::listed(), target())
+    if !crate::development()
+        && let (Some(listed), Some(target)) = (platform::listed(), target())
         && !listed.exists()
         && state() == State::On
     {
@@ -60,11 +68,7 @@ pub fn follow_moved_app() {
 }
 
 /// What the system should start: the program, or the app bundle on macOS.
-/// A build from `cargo run` is never the one to start.
 fn target() -> Option<PathBuf> {
-    if crate::development() {
-        return None;
-    }
     let exe = std::env::current_exe().ok()?;
     #[cfg(target_os = "macos")]
     return installed_bundle(&exe);
@@ -431,6 +435,15 @@ fn erase(file: Option<PathBuf>) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_to_try_out_leaves_the_entry_alone() {
+        if crate::development() {
+            assert_eq!(state(), State::Unavailable);
+            assert!(set(true).is_err());
+            assert!(set(false).is_err());
+        }
+    }
 
     #[test]
     fn windows_starts_the_quoted_program_in_the_tray() {

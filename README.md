@@ -92,7 +92,7 @@ Run the app:
 cargo run --release
 ```
 
-To install it on Linux, package it and run the installer. On GNOME, the tray icon needs the AppIndicator extension, and a double-click opens the quick view because a single click opens the menu.
+To install it on Linux, package it and run the installer. The tray icon needs a desktop that supports StatusNotifierItem icons, such as KDE Plasma. On GNOME, that takes the AppIndicator extension, and a double-click opens the quick view because a single click opens the menu.
 
 ```sh
 cargo run --release --bin package

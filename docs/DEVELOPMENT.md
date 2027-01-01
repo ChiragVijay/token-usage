@@ -21,7 +21,7 @@ cargo test --all-targets
 
 `mise.toml` has shortcuts for some commands. `mise run test` is quicker because it leaves out the desktop app, so it skips the tests in `src/ui/`.
 
-**`cargo run` starts the desktop app and leaves the installed one alone.** Your build does not install itself, does not take over opening at startup, and opens beside the installed app if that is running. Its window is titled "Token Usage (development)". Both use the same settings and saved data unless you set `TOKEN_USAGE_DATA_DIR`. An unoptimized build behaves this way however it is started.
+**`cargo run` starts the desktop app and leaves the installed one alone.** Your build does not install or update itself, cannot change opening at startup, and opens beside the installed app if that is running. Its window is titled "Token Usage (development)". Its settings and saved data are in a folder of their own, `token-usage-development`, beside the installed app's. An unoptimized build behaves this way however it is started.
 
 These environment variables help when trying things out:
 

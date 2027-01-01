@@ -56,20 +56,26 @@ mod platform {
 
     /// The identity Windows files the notifications under. Its name and icon
     /// come from the registry, so no shortcut has to carry it.
-    const APP_ID: windows::core::PCWSTR = w!("dev.chirag.token-usage");
-    const APP_KEY: windows::core::PCWSTR =
-        w!("Software\\Classes\\AppUserModelId\\dev.chirag.token-usage");
+    /// A build from `cargo run` has its own, so it does not rewrite the other.
+    fn app_id() -> &'static str {
+        if token_usage::development() {
+            "dev.chirag.token-usage.development"
+        } else {
+            "dev.chirag.token-usage"
+        }
+    }
     /// A click only arrives while its notification is kept. The newest few are.
     static SHOWN: Mutex<Vec<ToastNotification>> = Mutex::new(vec![]);
     const KEPT: usize = 8;
 
     fn set(name: windows::core::PCWSTR, value: &str) -> Result<(), WIN32_ERROR> {
+        let key = HSTRING::from(format!("Software\\Classes\\AppUserModelId\\{}", app_id()));
         let value = HSTRING::from(value);
         // The size counts bytes, with the closing zero every HSTRING has.
         unsafe {
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
-                APP_KEY,
+                &key,
                 name,
                 REG_SZ.0,
                 Some(value.as_ptr().cast()),
@@ -80,7 +86,7 @@ mod platform {
         .map_err(|_| WIN32_ERROR(1))
     }
     fn register() {
-        let _ = set(w!("DisplayName"), crate::ui::APP_NAME);
+        let _ = set(w!("DisplayName"), crate::ui::window_title());
         // The notification shows without its icon if the file cannot be written.
         if let Ok(folder) = token_usage::config::data_dir() {
             let icon = folder.join("icon.png");
@@ -93,9 +99,7 @@ mod platform {
         }
     }
     fn notifier() -> windows::core::Result<ToastNotifier> {
-        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(unsafe {
-            APP_ID.to_string().unwrap_or_default()
-        }))
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id()))
     }
 
     pub fn send(notice: &Notice, inbox: &Inbox) -> Result<(), String> {

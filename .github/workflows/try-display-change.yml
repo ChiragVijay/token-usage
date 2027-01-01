@@ -27,3 +27,47 @@ jobs:
         run: cargo test --locked 2>&1 | grep -E "^test result|FAILED|panicked|error"
       - if: always()
         run: cargo clippy --locked --all-targets -- -D warnings -A clippy::redundant_closure -A dead_code
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with: {components: "rustfmt, clippy"}
+      - run: cargo fmt --check && python3 scripts/third-party-notices.py --check
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libglib2.0-dev libxkbcommon-x11-dev
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+  windows-tests:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with: {components: clippy}
+      - uses: actions/cache@v5
+        with: {path: "target\n~/.cargo/registry", key: "win-dev-${{ github.sha }}", restore-keys: "win-dev-"}
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    env: {CARGO_PROFILE_RELEASE_LTO: "off", CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: actions/cache@v5
+        with: {path: "target\n~/.cargo/registry", key: "win-both-${{ github.sha }}", restore-keys: "win-both-\nwin-release-"}
+      - run: cargo build --locked --bin token-usage
+      - run: cargo build --locked --bin token-usage --release
+      - shell: pwsh
+        timeout-minutes: 12
+        run: |
+          gh release download v0.4.2 -p 'token-usage-*.exe' -D dl
+          ./try/win.ps1 (Get-ChildItem dl/*.exe | Select-Object -First 1).FullName (Join-Path $PWD target/release/token-usage.exe)
+      - shell: pwsh
+        if: always()
+        timeout-minutes: 8
+        run: ./try/wake.ps1 (Join-Path $PWD target/release/token-usage.exe) new
