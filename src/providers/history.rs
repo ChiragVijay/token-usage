@@ -169,6 +169,23 @@ fn long_line_has_usage(mut piece: Vec<u8>, reader: &mut impl BufRead) -> Result<
 
 const MAX_HISTORY_LINE_BYTES: u64 = 8 * 1024 * 1024;
 
+/// What a line must hold to change the result. Nearly all of a history is
+/// conversation, so other lines are only checked for being complete. Quotes
+/// inside a message are escaped, so what someone wrote never looks like these.
+fn matters(line: &str, provider: Provider) -> bool {
+    let marks: &[&str] = match provider {
+        Provider::Claude => &["\"usage\""],
+        _ => &[
+            "\"token_count\"",
+            "\"token_usage_record\"",
+            "\"turn_context\"",
+            "\"session_meta\"",
+            "\"thread_settings_applied\"",
+        ],
+    };
+    marks.iter().any(|mark| line.contains(mark))
+}
+
 pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
     let mut parsed = Parsed {
         records: vec![],
@@ -195,8 +212,9 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
     let mut codex_usage = Unique::default();
     let mut codex_counts: Vec<UsageRecord> = Vec::new();
     let mut reader = BufReader::new(File::open(path)?);
+    let mut line = Vec::new();
     loop {
-        let mut line = Vec::new();
+        line.clear();
         if reader
             .by_ref()
             .take(MAX_HISTORY_LINE_BYTES + 1)
@@ -208,12 +226,12 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
         if line.len() as u64 > MAX_HISTORY_LINE_BYTES {
             // A pasted picture makes a line this long and carries no usage, so it
             // does not make the file incomplete.
-            if long_line_has_usage(line, &mut reader)? {
+            if long_line_has_usage(std::mem::take(&mut line), &mut reader)? {
                 parsed.skipped += 1;
             }
             continue;
         }
-        let line = match String::from_utf8(line) {
+        let line = match std::str::from_utf8(&line) {
             Ok(line) => line,
             Err(_) => {
                 parsed.skipped += 1;
@@ -223,7 +241,13 @@ pub fn read_jsonl(path: &Path, provider: Provider) -> Result<Parsed> {
         if line.trim().is_empty() {
             continue;
         }
-        let value: Value = match serde_json::from_str(&line) {
+        if !matters(line, provider) {
+            if serde_json::from_str::<serde::de::IgnoredAny>(line).is_err() {
+                parsed.skipped += 1;
+            }
+            continue;
+        }
+        let value: Value = match serde_json::from_str(line) {
             Ok(value) => value,
             Err(_) => {
                 parsed.skipped += 1;
