@@ -67,7 +67,9 @@ path = "src/bin/usage.rs"
 debug = 0
 incremental = true
 
+# Built for size. Measured against the fastest settings, nothing got noticeably slower.
 [profile.release]
-lto = "thin"
+lto = "fat"
+codegen-units = 1
+opt-level = "s"
 strip = true
-
