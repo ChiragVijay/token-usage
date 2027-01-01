@@ -67,7 +67,11 @@ impl LocalScan {
             Ok(parsed) => {
                 if parsed.skipped == 0 {
                     let source = path.to_string_lossy().into_owned();
-                    self.records.retain(|_, record| record.source != source);
+                    // Only usage kept for a failed source can be here under this name.
+                    // Without any, walking all records for every file is wasted.
+                    if !self.retained.is_empty() {
+                        self.records.retain(|_, record| record.source != source);
+                    }
                     self.complete_sources.insert(source);
                 }
                 self.extend(parsed.records);
