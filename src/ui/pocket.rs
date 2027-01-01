@@ -311,7 +311,11 @@ impl Dashboard {
         {
             return;
         }
-        let bounds = pocket_bounds(self.tray_rect, window.scale_factor(), cx);
+        let scale = self
+            .tray_rect
+            .and_then(|rect| window::scale_at(&rect))
+            .unwrap_or(window.scale_factor());
+        let bounds = pocket_bounds(self.tray_rect, scale, cx);
         #[cfg(target_os = "macos")]
         let bounds = self
             .tray

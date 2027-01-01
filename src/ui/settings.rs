@@ -259,9 +259,9 @@ impl Dashboard {
         } else {
             "System tray"
         };
-        let (tray_dot, tray_state) = if self.tray.is_some() {
+        let (tray_dot, tray_state) = if self.tray_ready {
             (theme.good, "On")
-        } else if self.tray_attempted {
+        } else if self.tray_error.is_some() {
             (theme.danger, "Unavailable")
         } else {
             (theme.faint, "Starting")
@@ -398,7 +398,7 @@ impl Dashboard {
                 self.card()
                     .child(self.setting_row(
                         tray_name,
-                        self.tray_error.as_deref().unwrap_or(if self.tray.is_some() {
+                        self.tray_error.as_deref().unwrap_or(if self.tray_keeps_running() {
                             "Closing the window keeps Token Usage running here"
                         } else {
                             "Closing the window quits the app"
@@ -501,6 +501,9 @@ impl Dashboard {
             }
             Some(startup::State::Blocked) if cfg!(target_os = "macos") => {
                 "Switched off in System Settings, under Login Items"
+            }
+            Some(startup::State::Unavailable) if token_usage::development() => {
+                "Only the installed app can do this, not a build from cargo run"
             }
             Some(startup::State::Unavailable) => {
                 "Move Token Usage to the Applications folder to use this"

@@ -17,14 +17,27 @@ const REFRESH: &str = "refresh";
 const QUIT: &str = "quit";
 
 pub struct Tray {
+    #[cfg(not(target_os = "linux"))]
     icon: TrayIcon,
+    /// The icon lives on a thread of its own, which takes what it should show.
+    #[cfg(target_os = "linux")]
+    looks: std::sync::mpsc::Sender<Look>,
     pub overview: MenuId,
     pub compact: MenuId,
     pub refresh: MenuId,
     pub quit: MenuId,
-    /// The icon shown now: whether it carries the alert dot, and whether it is
-    /// the dark glyph for a light taskbar.
-    shown: (bool, bool),
+    shown: Look,
+}
+
+/// What the icon shows.
+#[derive(Clone, Default, PartialEq)]
+struct Look {
+    /// An allowance will run out before it resets: the icon carries a dot.
+    alert: bool,
+    /// The dark glyph, for a light taskbar.
+    light_bar: bool,
+    /// The hover text under the app's name.
+    note: Option<String>,
 }
 
 /// The tray glyph for this platform. `alert` adds a dot: an allowance will run
@@ -80,28 +93,22 @@ fn light_taskbar() -> bool {
 }
 
 impl Tray {
-    /// Shows or clears the alert dot, and follows a taskbar theme change.
-    pub fn show(&mut self, alert: bool) {
-        let wanted = (alert, light_taskbar());
+    /// Shows or clears the alert dot and the line in the hover text, and follows
+    /// a taskbar theme change.
+    pub fn show(&mut self, alert: bool, note: Option<String>) {
+        let wanted = Look {
+            alert,
+            light_bar: light_taskbar(),
+            note,
+        };
         if wanted == self.shown {
             return;
         }
+        #[cfg(not(target_os = "linux"))]
+        paint(&self.icon, &wanted, &self.shown);
+        #[cfg(target_os = "linux")]
+        let _ = self.looks.send(wanted.clone());
         self.shown = wanted;
-        if let Ok(image) = glyph(wanted.0, wanted.1) {
-            // The template call does nothing outside macOS, and still answers Ok.
-            #[cfg(target_os = "macos")]
-            let _ = self.icon.set_icon_with_as_template(Some(image), true);
-            #[cfg(not(target_os = "macos"))]
-            let _ = self.icon.set_icon(Some(image));
-        }
-    }
-
-    /// The hover text: the app's name, and `note` under it.
-    pub fn hover(&self, note: Option<String>) {
-        // Linux shows the title above it, which is the name already.
-        let name = (!cfg!(target_os = "linux")).then(|| super::window_title().to_string());
-        let lines = [name, note].into_iter().flatten().collect::<Vec<_>>();
-        let _ = self.icon.set_tooltip(Some(lines.join("\n")));
     }
 
     /// Where the icon is, and the screen it is on, both measured from the top
@@ -127,7 +134,30 @@ impl Tray {
     }
 }
 
-pub fn create() -> anyhow::Result<Tray> {
+fn paint(icon: &TrayIcon, look: &Look, before: &Look) {
+    if (look.alert, look.light_bar) != (before.alert, before.light_bar)
+        && let Ok(image) = glyph(look.alert, look.light_bar)
+    {
+        // The template call does nothing outside macOS, and still answers Ok.
+        #[cfg(target_os = "macos")]
+        let _ = icon.set_icon_with_as_template(Some(image), true);
+        #[cfg(not(target_os = "macos"))]
+        let _ = icon.set_icon(Some(image));
+    }
+    if look.note != before.note {
+        let _ = icon.set_tooltip(Some(hover(look.note.as_deref())));
+    }
+}
+
+/// The hover text: the app's name, and `note` under it.
+fn hover(note: Option<&str>) -> String {
+    // Linux shows the title above it, which is the name already.
+    let name = (!cfg!(target_os = "linux")).then(super::window_title);
+    let lines = [name, note].into_iter().flatten().collect::<Vec<_>>();
+    lines.join("\n")
+}
+
+fn build(look: &Look) -> anyhow::Result<TrayIcon> {
     let menu = Menu::new();
     menu.append_items(&[
         &MenuItem::with_id(OPEN, "Open Token Usage", true, None),
@@ -140,22 +170,72 @@ pub fn create() -> anyhow::Result<Tray> {
     // desktops decide for themselves and open the menu on both.
     let icon = TrayIconBuilder::new()
         .with_id("token-usage")
-        .with_icon(glyph(false, light_taskbar())?)
+        .with_icon(glyph(look.alert, look.light_bar)?)
+        .with_tooltip(hover(look.note.as_deref()))
         .with_menu(Box::new(menu))
         .with_icon_as_template(cfg!(target_os = "macos"))
         .with_menu_on_left_click(false)
         .build()?;
     icon.set_title(title());
-    let tray = Tray {
-        icon,
+    Ok(icon)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn create() -> anyhow::Result<Tray> {
+    let shown = Look {
+        light_bar: light_taskbar(),
+        ..Default::default()
+    };
+    Ok(Tray {
+        icon: build(&shown)?,
         overview: MenuId::new(OPEN),
         compact: MenuId::new(QUICK),
         refresh: MenuId::new(REFRESH),
         quit: MenuId::new(QUIT),
-        shown: (false, light_taskbar()),
-    };
-    tray.hover(None);
-    Ok(tray)
+        shown,
+    })
+}
+
+/// The panel that shows the icon can start after the app, or be slow to answer.
+/// So another thread asks for the icon until there is one, and owns it. It says
+/// when the icon is there, and once when it still is not at `patience`.
+#[cfg(target_os = "linux")]
+pub fn start(patience: std::time::Instant, inbox: super::Inbox) -> Tray {
+    use super::RefreshMsg;
+    use std::time::{Duration, Instant};
+    let (looks, wanted) = std::sync::mpsc::channel::<Look>();
+    std::thread::spawn(move || {
+        let mut look = Look::default();
+        let mut told = false;
+        let icon = loop {
+            if let Some(newest) = wanted.try_iter().last() {
+                look = newest;
+            }
+            match build(&look) {
+                Ok(icon) => break icon,
+                Err(error) if !told && Instant::now() >= patience => {
+                    told = true;
+                    inbox.send(RefreshMsg::TrayState(Err(error.to_string())));
+                }
+                Err(_) => {}
+            }
+            std::thread::sleep(Duration::from_secs(if told { 10 } else { 1 }));
+        };
+        inbox.send(RefreshMsg::TrayState(Ok(())));
+        while let Ok(next) = wanted.recv() {
+            let next = wanted.try_iter().last().unwrap_or(next);
+            paint(&icon, &next, &look);
+            look = next;
+        }
+    });
+    Tray {
+        looks,
+        overview: MenuId::new(OPEN),
+        compact: MenuId::new(QUICK),
+        refresh: MenuId::new(REFRESH),
+        quit: MenuId::new(QUIT),
+        shown: Look::default(),
+    }
 }
 
 #[cfg(test)]

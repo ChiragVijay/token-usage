@@ -16,7 +16,7 @@ mod usage;
 mod views;
 mod window;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use window::APP_NAME;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use window::claim_single_instance;
@@ -130,6 +130,9 @@ enum RefreshMsg {
     /// The app was started again.
     #[cfg(target_os = "linux")]
     Show,
+    /// The tray icon is there, or why it is not yet.
+    #[cfg(target_os = "linux")]
+    TrayState(Result<(), String>),
     /// A notification was clicked.
     AlertOpened,
     AlertFailed(String),
@@ -187,7 +190,9 @@ pub struct Dashboard {
     pending_refresh: bool,
     /// The next refresh was asked for, so it also asks a tool that just failed.
     refresh_asked: bool,
-    tray_attempted: bool,
+    tray_asked: bool,
+    /// The icon is there.
+    tray_ready: bool,
     tray_error: Option<String>,
     last_minute: Instant,
     receiver: Receiver<RefreshMsg>,
@@ -310,7 +315,7 @@ impl Dashboard {
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             if weak
-                .update(cx, |view, _| view.tray.is_some())
+                .update(cx, |view, _| view.tray_keeps_running())
                 .unwrap_or(false)
             {
                 window::hide(window, cx);
@@ -372,7 +377,8 @@ impl Dashboard {
             refreshing: false,
             pending_refresh: false,
             refresh_asked: false,
-            tray_attempted: false,
+            tray_asked: false,
+            tray_ready: false,
             tray_error: None,
             last_minute: Instant::now(),
             receiver,
@@ -682,6 +688,13 @@ impl Dashboard {
         .detach();
     }
     fn check_update(&mut self, manual: bool, cx: &mut Context<Self>) {
+        // It would put the release in place of the build being tried out.
+        if token_usage::development() {
+            if manual {
+                self.message("A build from cargo run does not update itself.", cx);
+            }
+            return;
+        }
         if self.update_checking || self.update_busy {
             if manual {
                 self.message("Checking for updates.", cx);
@@ -716,34 +729,28 @@ impl Dashboard {
     }
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     fn housekeep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.tray_attempted {
-            match tray::create() {
-                // A start with the computer can come before the panel. The
-                // checks wait then too, and the next look tries again.
-                Err(_) if cfg!(target_os = "linux") && Instant::now() < self.start_at => return,
-                Ok(tray) => {
-                    self.tray_attempted = true;
-                    self.tray = Some(tray);
-                    window::configure_tray_app();
-                    #[cfg(target_os = "macos")]
-                    if !self.waiting {
-                        window::show(window, cx);
-                    }
-                    self.update_tray();
-                }
-                Err(error) => {
-                    self.tray_attempted = true;
-                    self.tray_error = Some(error.to_string());
-                    // Without the icon there would be no way to the window.
-                    if self.waiting {
-                        self.show_window(window, cx);
-                    }
-                    self.message(
-                        "System tray could not be initialized. Close the window to quit.",
-                        cx,
-                    );
-                }
+        if !self.tray_asked {
+            self.tray_asked = true;
+            #[cfg(target_os = "linux")]
+            {
+                self.tray = Some(tray::start(self.start_at, self.sender.clone()));
             }
+            #[cfg(not(target_os = "linux"))]
+            match tray::create() {
+                Ok(tray) => {
+                    self.tray = Some(tray);
+                    self.tray_ready = true;
+                    #[cfg(target_os = "macos")]
+                    {
+                        window::configure_tray_app();
+                        if !self.waiting {
+                            window::show(window, cx);
+                        }
+                    }
+                }
+                Err(error) => self.tray_failed(error.to_string(), window, cx),
+            }
+            self.update_tray();
         }
         if self.update_next.due() {
             self.check_update(false, cx);
@@ -910,6 +917,13 @@ impl Dashboard {
                 RefreshMsg::Tray(event) => self.tray_event(event, window, cx),
                 #[cfg(target_os = "linux")]
                 RefreshMsg::Show => self.show_window(window, cx),
+                #[cfg(target_os = "linux")]
+                RefreshMsg::TrayState(Ok(())) => {
+                    self.tray_ready = true;
+                    self.tray_error = None;
+                }
+                #[cfg(target_os = "linux")]
+                RefreshMsg::TrayState(Err(error)) => self.tray_failed(error, window, cx),
                 RefreshMsg::AlertOpened => {
                     self.perform(UiAction::Mode(Mode::Limits), window, cx);
                     self.show_window(window, cx);
@@ -1088,6 +1102,22 @@ impl Dashboard {
             }));
         });
     }
+    fn tray_failed(&mut self, error: String, window: &Window, cx: &mut Context<Self>) {
+        self.tray_error = Some(error);
+        // Without the icon there would be no way to the window.
+        if self.waiting {
+            self.show_window(window, cx);
+        }
+        self.message(
+            "System tray could not be initialized. Close the window to quit.",
+            cx,
+        );
+    }
+    /// Whether closing the window leaves the app running. On Linux the icon can
+    /// still be on its way then.
+    fn tray_keeps_running(&self) -> bool {
+        self.tray.is_some() && self.tray_error.is_none()
+    }
     /// The menu bar and system tray stay icon-only. No limit or usage text.
     /// The icon gains a dot when an allowance will run out before it resets,
     /// and the hover text names the first one.
@@ -1100,7 +1130,7 @@ impl Dashboard {
             .into_iter()
             .filter_map(|row| row.out_at().map(|at| (at, row.subject())))
             .min();
-        let tooltip = match &first {
+        let note = match &first {
             Some((at, subject)) if !self.config.privacy => Some(format!(
                 "{subject} runs out {}",
                 outlook::about(*at, self.now)
@@ -1108,8 +1138,7 @@ impl Dashboard {
             _ => None,
         };
         if let Some(tray) = &mut self.tray {
-            tray.show(first.is_some());
-            tray.hover(tooltip);
+            tray.show(first.is_some(), note);
         }
     }
     /// Goes on with the path once a file dialog is answered. The dialog is never
