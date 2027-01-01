@@ -1,6 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod ui;
-use gpui::{App, AppContext, Application, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 gpui::actions!(token_usage, [Quit]);
 
 fn main() {
@@ -16,20 +16,26 @@ fn main() {
     if !ui::claim_single_instance(in_tray) {
         std::process::exit(0);
     }
-    let app = Application::new().with_assets(ui::assets());
+    let app = gpui_platform::application().with_assets(ui::assets());
     app.on_reopen(ui::reopen);
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
         ui::load_fonts(cx);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
-        cx.bind_keys([gpui::KeyBinding::new("secondary-q", Quit, None)]);
+        let quit = if cfg!(target_os = "macos") {
+            "cmd-q"
+        } else {
+            "ctrl-q"
+        };
+        cx.bind_keys([gpui::KeyBinding::new(quit, Quit, None)]);
         #[cfg(target_os = "macos")]
         cx.set_menus(vec![gpui::Menu {
             name: "Token Usage".into(),
             items: vec![gpui::MenuItem::action("Quit Token Usage", Quit)],
+            disabled: false,
         }]);
         let (bounds, display_id) = ui::opening_place(cx);
-        let result = cx.open_window(
+        let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 display_id,
@@ -55,13 +61,17 @@ fn main() {
                 cx.new(|cx| gpui_component::Root::new(dashboard, window, cx))
             },
         );
-        if result.is_err() {
-            eprintln!("Token Usage could not open its native window");
-            cx.quit();
-            return;
-        }
-        if !in_tray {
-            cx.activate(true);
-        }
+        cx.spawn(async move |cx| {
+            let result = opened.await;
+            cx.update(|cx| {
+                if result.is_err() {
+                    eprintln!("Token Usage could not open its native window");
+                    cx.quit();
+                } else if !in_tray {
+                    cx.activate(true);
+                }
+            });
+        })
+        .detach();
     });
 }

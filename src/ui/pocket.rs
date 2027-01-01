@@ -351,14 +351,24 @@ impl Dashboard {
                     cx.new(|cx| gpui_component::Root::new(view, window, cx))
                 }
             });
-            if let Ok(handle) = opened {
+            cx.spawn(async move |cx| {
+                let Ok(handle) = opened.await else {
+                    return;
+                };
                 let handle: AnyWindowHandle = handle.into();
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
-                let _ = dashboard.update(cx, |view, cx| {
-                    view.pocket = Some(handle);
-                    cx.notify();
+                cx.update(|cx| {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                    let older = dashboard.update(cx, |view, cx| {
+                        cx.notify();
+                        view.pocket.replace(handle)
+                    });
+                    // Two clicks before the first quick view was up.
+                    if let Ok(Some(older)) = older {
+                        let _ = older.update(cx, |_, window, _| window.remove_window());
+                    }
                 });
-            }
+            })
+            .detach();
         });
     }
 

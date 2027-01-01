@@ -8,14 +8,20 @@ use gpui_component::{
 };
 
 impl Dashboard {
-    fn variant(&self, active: bool, cx: &Context<Self>) -> ButtonCustomVariant {
+    /// The fill at rest is set on the button itself: a variant's own color is
+    /// its border, and only a faint tint of it behind the label.
+    fn bordered(&self, button: Button, active: bool, cx: &Context<Self>) -> Button {
         let theme = self.theme();
-        ButtonCustomVariant::new(cx)
-            .color(rgb(if active { theme.wash } else { theme.panel }).into())
-            .foreground(rgb(theme.ink).into())
-            .border(rgb(theme.line).into())
-            .hover(rgb(theme.wash).into())
-            .active(rgb(theme.wash).into())
+        button
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(rgb(theme.line).into())
+                    .foreground(rgb(theme.ink).into())
+                    .hover(rgb(theme.wash).into())
+                    .active(rgb(theme.wash).into()),
+            )
+            .border_1()
+            .bg(rgb(if active { theme.wash } else { theme.panel }))
     }
     /// A bordered button. Labels and icons carry their own color so hover never
     /// recolors them.
@@ -34,10 +40,14 @@ impl Dashboard {
             .small()
             .h(px(CONTROL_HEIGHT))
             .rounded(px(RADIUS))
-            .when(text.is_empty(), |button| {
-                button.w(px(CONTROL_HEIGHT)).px(px(0.))
+            .map(|button| {
+                if text.is_empty() {
+                    button.w(px(CONTROL_HEIGHT)).px(px(0.))
+                } else {
+                    button.px_3()
+                }
             })
-            .custom(self.variant(active, cx))
+            .map(|button| self.bordered(button, active, cx))
             .when_some(glyph, |button, glyph| {
                 button.child(
                     icon(glyph, theme)
@@ -84,8 +94,9 @@ impl Dashboard {
             .small()
             .h(px(CONTROL_HEIGHT))
             .w(px(width))
+            .px_3()
             .rounded(px(RADIUS))
-            .custom(self.variant(active, cx))
+            .map(|button| self.bordered(button, active, cx))
             .child(
                 div()
                     .w(px(width - 42.))

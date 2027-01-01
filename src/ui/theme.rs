@@ -245,10 +245,7 @@ pub fn sync_components(dark: bool, window: &mut gpui::Window, cx: &mut gpui::App
 }
 /// Tabular figures keep columns of numbers aligned without a monospace font.
 pub fn tabular<E: Styled>(mut element: E) -> E {
-    element
-        .text_style()
-        .get_or_insert_with(Default::default)
-        .font_features = Some(gpui::FontFeatures(std::sync::Arc::new(vec![(
+    element.text_style().font_features = Some(gpui::FontFeatures(std::sync::Arc::new(vec![(
         "tnum".into(),
         1,
     )])));

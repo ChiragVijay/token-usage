@@ -243,6 +243,7 @@ impl Dashboard {
                     offset: point(px(0.), px(8.)),
                     blur_radius: px(28.),
                     spread_radius: px(0.),
+                    inset: false,
                 }])
                 .flex()
                 .flex_col()

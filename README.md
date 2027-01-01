@@ -75,7 +75,7 @@ Cursor has not documented or approved its account services for use by other apps
 
 ## Build from source
 
-You need Rust 1.97.1, which `mise install` sets up, and the build tools for your system:
+You need Rust 1.100.1, which `mise install` sets up, and the build tools for your system:
 
 - **Windows:** Visual Studio C++ Build Tools and a Windows SDK.
 - **macOS:** the Xcode command-line tools.

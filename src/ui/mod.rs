@@ -311,7 +311,7 @@ impl Dashboard {
         token_usage::pricing::start(config.online);
         sync_components(config.dark, window, cx);
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             if weak
@@ -1173,7 +1173,7 @@ impl Dashboard {
                 if page == Page::Settings {
                     self.read_system();
                 }
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             UiAction::Period(period) => {
                 self.period = period;
@@ -1445,9 +1445,9 @@ impl Dashboard {
                 "escape" => Some(UiAction::CloseDetail),
                 "tab" => {
                     if mods.shift {
-                        window.focus_prev();
+                        window.focus_prev(cx);
                     } else {
-                        window.focus_next();
+                        window.focus_next(cx);
                     }
                     None
                 }
@@ -1511,7 +1511,7 @@ impl Render for Dashboard {
                         cx.notify();
                     }
                     if !view.focus.contains_focused(window, cx) {
-                        window.focus(&view.focus);
+                        window.focus(&view.focus, cx);
                     }
                 }),
             )

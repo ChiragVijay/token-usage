@@ -12,57 +12,65 @@ This file is written by scripts/third-party-notices.py.
 
 PACKAGES
 
+accesskit 0.24.1 (Apache-2.0)
+accesskit_atspi_common 0.19.1 (Apache-2.0)
+accesskit_consumer 0.38.0 (Apache-2.0)
+accesskit_macos 0.26.3 (Apache-2.0)
+accesskit_unix 0.22.1 (Apache-2.0)
+accesskit_windows 0.34.0 (Apache-2.0)
+addr2line 0.27.1 (Apache-2.0)
 adler2 2.0.1 (Apache-2.0)
-aes 0.8.4 (Apache-2.0)
-ahash 0.8.12 (Apache-2.0)
+aes 0.9.4 (Apache-2.0)
+ahash 0.8.17 (Apache-2.0)
 aho-corasick 1.1.5 (Unlicense)
 aligned 0.4.3 (Apache-2.0)
 aligned-vec 0.6.4 (MIT)
+allocator-api2 0.2.22 (Apache-2.0)
+annotate-snippets 0.12.18 (Apache-2.0)
+anstyle 1.0.15 (Apache-2.0)
 anyhow 1.0.104 (Apache-2.0)
 arc-swap 1.9.2 (Apache-2.0)
+arraydeque 0.5.1 (Apache-2.0)
 arrayref 0.3.9 (BSD-2-Clause)
-arrayvec 0.7.8 (Apache-2.0)
+arrayvec 0.7.9 (Apache-2.0)
 as-raw-xcb-connection 1.0.1 (Apache-2.0)
 as-slice 0.2.1 (Apache-2.0)
 ash 0.38.0+1.3.281 (Apache-2.0)
-ash-window 0.13.0 (Apache-2.0)
 ashpd 0.11.1 (MIT)
-ashpd 0.12.3 (MIT)
+ashpd 0.13.13 (MIT)
+ashpd 0.14.3 (MIT)
 async-broadcast 0.7.2 (Apache-2.0)
-async-channel 1.9.0 (Apache-2.0)
 async-channel 2.5.0 (Apache-2.0)
 async-compression 0.4.50 (Apache-2.0)
 async-executor 1.14.0 (Apache-2.0)
 async-fs 2.2.0 (Apache-2.0)
-async-global-executor 2.4.1 (Apache-2.0)
 async-io 2.6.0 (Apache-2.0)
 async-lock 3.4.2 (Apache-2.0)
 async-net 2.0.0 (Apache-2.0)
 async-process 2.5.0 (Apache-2.0)
 async-signal 0.2.14 (Apache-2.0)
-async-std 1.13.2 (Apache-2.0)
-async-task 4.7.1 (Apache-2.0)
-async_zip 0.0.17 (MIT)
-atomic 0.5.3 (Apache-2.0)
+async-task 4.8.0 (Apache-2.0)
 atomic-waker 1.1.2 (Apache-2.0)
+atspi 0.29.0 (Apache-2.0)
+atspi-common 0.13.0 (Apache-2.0)
+atspi-proxies 0.13.0 (Apache-2.0)
 av-scenechange 0.14.1 (MIT)
 av1-grain 0.2.5 (BSD-2-Clause)
 avif-serialize 0.8.9 (BSD-3-Clause)
+backtrace 0.3.77 (Apache-2.0)
 base62 2.2.6 (MIT)
 base64 0.22.1 (Apache-2.0)
 base64 0.23.1 (Apache-2.0)
-bit-set 0.8.0 (Apache-2.0)
-bit-vec 0.8.0 (Apache-2.0)
+bit-set 0.11.1 (Apache-2.0)
+bit-vec 0.10.2 (Apache-2.0)
 bit_field 0.10.3 (Apache-2.0)
 bitflags 1.3.2 (Apache-2.0)
 bitflags 2.13.2 (Apache-2.0)
 bitstream-io 4.10.0 (Apache-2.0)
-blade-graphics 0.7.1 (MIT)
-blade-util 0.3.0 (MIT)
-block 0.1.6 (MIT)
 block-buffer 0.10.4 (Apache-2.0)
 block-buffer 0.12.1 (Apache-2.0)
-block-padding 0.3.3 (Apache-2.0)
+block-padding 0.4.2 (Apache-2.0)
+block2 0.5.1 (MIT)
 block2 0.6.2 (MIT)
 blocking 1.7.0 (Apache-2.0)
 bstr 1.13.1 (Apache-2.0)
@@ -70,36 +78,30 @@ bytemuck 1.25.2 (Apache-2.0)
 byteorder 1.5.0 (Unlicense)
 byteorder-lite 0.1.0 (Unlicense)
 bytes 1.12.1 (MIT)
-calloop 0.13.0 (MIT)
-calloop-wayland-source 0.3.0 (MIT)
-cbc 0.1.2 (Apache-2.0)
+calloop 0.14.5 (MIT)
+calloop-wayland-source 0.4.2 (MIT)
+cbc 0.2.1 (Apache-2.0)
 cfg-if 1.0.5 (Apache-2.0)
-cgl 0.3.2 (Apache-2.0)
 chacha20 0.10.2 (Apache-2.0)
 chrono 0.4.45 (Apache-2.0)
-cipher 0.4.4 (Apache-2.0)
-cocoa 0.26.0 (Apache-2.0)
-cocoa-foundation 0.2.0 (Apache-2.0)
-codespan-reporting 0.12.0 (Apache-2.0)
+cipher 0.5.3 (Apache-2.0)
+cmov 0.5.4 (Apache-2.0)
+codespan-reporting 0.13.1 (Apache-2.0)
 color_quant 1.1.0 (MIT)
-command-fds 0.3.3 (Apache-2.0)
 compression-codecs 0.4.45 (Apache-2.0)
 compression-core 0.4.33 (Apache-2.0)
 concurrent-queue 2.5.0 (Apache-2.0)
 const-oid 0.10.2 (Apache-2.0)
-const-random 0.1.18 (Apache-2.0)
+const-random 0.1.20 (Apache-2.0)
 core-foundation 0.10.0 (Apache-2.0)
-core-foundation 0.9.4 (Apache-2.0)
 core-foundation-sys 0.8.7 (Apache-2.0)
 core-graphics 0.24.0 (Apache-2.0)
-core-graphics-types 0.1.3 (Apache-2.0)
 core-graphics-types 0.2.0 (Apache-2.0)
-core-graphics2 0.4.1 (Apache-2.0)
 core-text 21.0.0 (Apache-2.0)
-core-video 0.4.3 (Apache-2.0)
 core_detect 1.0.0 (Apache-2.0)
 core_maths 0.1.1 (MIT)
-cosmic-text 0.14.2 (Apache-2.0)
+cosmic-text 0.19.0 (Apache-2.0)
+cpubits 0.1.1 (Apache-2.0)
 cpufeatures 0.2.17 (Apache-2.0)
 cpufeatures 0.3.1 (Apache-2.0)
 crc32fast 1.5.2 (Apache-2.0)
@@ -112,71 +114,62 @@ crypto-common 0.1.7 (Apache-2.0)
 crypto-common 0.2.2 (Apache-2.0)
 csv 1.4.0 (Unlicense)
 csv-core 0.1.13 (Unlicense)
-ctor 0.4.3 (Apache-2.0)
+ctor 1.0.15 (Apache-2.0)
+ctutils 0.4.9 (Apache-2.0)
 data-url 0.3.2 (Apache-2.0)
-deflate64 0.1.12 (MIT)
+derive_more 2.1.1 (MIT)
 digest 0.10.7 (Apache-2.0)
 digest 0.11.3 (Apache-2.0)
-dirs 4.0.0 (Apache-2.0)
-dirs 5.0.1 (Apache-2.0)
 dirs 6.0.0 (Apache-2.0)
-dirs-sys 0.3.7 (Apache-2.0)
-dirs-sys 0.4.1 (Apache-2.0)
 dirs-sys 0.5.0 (Apache-2.0)
 dispatch2 0.3.1 (Apache-2.0)
 dlib 0.5.3 (MIT)
 downcast-rs 1.2.1 (Apache-2.0)
 dpi 0.1.2 (Apache-2.0 and MIT)
-dtor 0.0.6 (Apache-2.0)
 dunce 1.0.5 (Apache-2.0)
 dyn-clone 1.0.20 (Apache-2.0)
 either 1.18.0 (Apache-2.0)
 encoding_rs 0.8.42 (Apache-2.0 and BSD-3-Clause)
+encoding_rs_io 0.1.8 (Apache-2.0)
 endi 1.1.1 (MIT)
 enum-iterator 2.3.0 (0BSD)
 enumflags2 0.7.12 (Apache-2.0)
 equator 0.4.2 (MIT)
 equivalent 1.0.2 (Apache-2.0)
-erased-serde 0.4.10 (Apache-2.0)
 errno 0.3.14 (Apache-2.0)
 etagere 0.2.15 (Apache-2.0)
 euclid 0.22.14 (Apache-2.0)
-event-listener 2.5.3 (Apache-2.0)
 event-listener 5.4.2 (Apache-2.0)
 event-listener-strategy 0.5.4 (Apache-2.0)
 exr 1.74.2 (BSD-3-Clause)
 fallible-iterator 0.3.0 (Apache-2.0)
 fallible-streaming-iterator 0.1.9 (Apache-2.0)
-fastrand 1.9.0 (Apache-2.0)
 fastrand 2.5.0 (Apache-2.0)
 fax 0.2.7 (MIT)
 fdeflate 0.3.7 (Apache-2.0)
 filedescriptor 0.8.3 (MIT)
-filetime 0.2.29 (Apache-2.0)
 flate2 1.1.10 (Apache-2.0)
 float-cmp 0.9.0 (MIT)
 float-ord 0.3.2 (Apache-2.0)
-float_next_after 1.0.0 (MIT)
 fluent-uri 0.1.4 (MIT)
-flume 0.11.1 (Apache-2.0)
-fnv 1.0.7 (Apache-2.0)
+flume 0.12.0 (Apache-2.0)
 foldhash 0.1.5 (Zlib)
+foldhash 0.2.0 (Zlib)
+font-types 0.11.3 (Apache-2.0)
 font-types 0.12.5 (Apache-2.0)
 fontconfig-parser 0.5.8 (MIT)
-fontdb 0.16.2 (MIT)
 fontdb 0.23.0 (MIT)
+fontdb 0.24.0 (MIT)
 foreign-types 0.5.0 (Apache-2.0)
 foreign-types-shared 0.3.1 (Apache-2.0)
 form_urlencoded 1.2.2 (Apache-2.0)
 freetype-sys 0.20.1 (MIT)
-fsevent-sys 4.1.0 (MIT)
 futf 0.1.5 (Apache-2.0)
 futures 0.3.34 (Apache-2.0)
 futures-channel 0.3.34 (Apache-2.0)
 futures-core 0.3.34 (Apache-2.0)
 futures-executor 0.3.34 (Apache-2.0)
 futures-io 0.3.34 (Apache-2.0)
-futures-lite 1.13.0 (Apache-2.0)
 futures-lite 2.6.1 (Apache-2.0)
 futures-sink 0.3.34 (Apache-2.0)
 futures-task 0.3.34 (Apache-2.0)
@@ -187,37 +180,47 @@ getrandom 0.2.17 (Apache-2.0)
 getrandom 0.3.4 (Apache-2.0)
 getrandom 0.4.3 (Apache-2.0)
 gif 0.14.2 (Apache-2.0)
+gimli 0.34.1 (Apache-2.0)
 gio 0.18.4 (MIT)
 gio-sys 0.18.1 (MIT)
 glib 0.18.5 (MIT)
 glib-sys 0.18.1 (MIT)
 globset 0.4.20 (Unlicense)
 globwalk 0.8.1 (MIT)
+glow 0.18.0 (Apache-2.0)
 gobject-sys 0.18.0 (MIT)
-gpu-alloc 0.6.2 (Apache-2.0)
-gpu-alloc-ash 0.7.1 (Apache-2.0)
-gpu-alloc-types 0.3.1 (Apache-2.0)
-gpui 0.2.2 (Apache-2.0)
-gpui-component 0.5.0 (Apache-2.0)
-gpui_collections 0.2.2 (Apache-2.0)
-gpui_http_client 0.2.2 (Apache-2.0)
-gpui_media 0.2.2 (Apache-2.0)
-gpui_refineable 0.2.2 (Apache-2.0)
-gpui_semantic_version 0.2.2 (Apache-2.0)
-gpui_sum_tree 0.2.2 (Apache-2.0)
-gpui_util 0.2.2 (Apache-2.0)
-grid 0.18.0 (MIT)
-h2 0.4.19 (MIT)
+gpu-allocator 0.28.0 (Apache-2.0)
+gpui 0.3.0 (Apache-2.0)
+gpui-base 1.2.0 (Apache-2.0)
+gpui-component 1.2.0 (Apache-2.0)
+gpui-kit-assets 1.2.0 (Apache-2.0)
+gpui_http_client 0.3.0 (Apache-2.0)
+gpui_platform 0.3.0 (Apache-2.0)
+gpui_platform_apple 0.3.0 (Apache-2.0)
+gpui_platform_linux 0.3.0 (Apache-2.0)
+gpui_platform_macos 0.3.0 (Apache-2.0)
+gpui_platform_windows 0.3.0 (Apache-2.0)
+gpui_refineable 0.3.0 (Apache-2.0)
+gpui_renderer_d3d11 0.3.0 (Apache-2.0)
+gpui_renderer_wgpu 0.3.0 (Apache-2.0)
+gpui_scheduler 0.3.0 (Apache-2.0)
+gpui_shared_string 0.3.0 (Apache-2.0)
+gpui_sum_tree 0.3.0 (Apache-2.0)
+gpui_util 0.3.0 (Apache-2.0)
+granit-parser 1.3.0 (Apache-2.0)
 half 2.7.1 (Apache-2.0)
+harfrust 0.12.0 (MIT)
+harfrust 0.5.2 (MIT)
+hash32 0.3.1 (Apache-2.0)
 hashbrown 0.14.5 (Apache-2.0)
 hashbrown 0.15.5 (Apache-2.0)
+hashbrown 0.16.1 (Apache-2.0)
 hashbrown 0.17.1 (Apache-2.0)
 hashlink 0.10.0 (Apache-2.0)
+heapless 0.9.4 (Apache-2.0)
 hex 0.4.3 (Apache-2.0)
-hexf-parse 0.2.1 (CC0-1.0)
-hkdf 0.12.4 (Apache-2.0)
-hmac 0.12.1 (Apache-2.0)
-home 0.5.12 (Apache-2.0)
+hkdf 0.13.0 (Apache-2.0)
+hmac 0.13.0 (Apache-2.0)
 html5ever 0.27.0 (Apache-2.0)
 http 1.5.0 (Apache-2.0)
 http-body 1.1.0 (MIT)
@@ -228,140 +231,157 @@ hyper 1.11.1 (MIT)
 hyper-rustls 0.27.10 (Apache-2.0)
 hyper-util 0.1.21 (MIT)
 iana-time-zone 0.1.65 (Apache-2.0)
-icu_collections 2.3.0 (Unicode-3.0)
-icu_locale_core 2.3.0 (Unicode-3.0)
-icu_normalizer 2.3.0 (Unicode-3.0)
-icu_normalizer_data 2.3.0 (Unicode-3.0)
-icu_properties 2.3.0 (Unicode-3.0)
-icu_properties_data 2.3.0 (Unicode-3.0)
-icu_provider 2.3.1 (Unicode-3.0)
+icu_collections 2.4.0 (Unicode-3.0)
+icu_locale_core 2.4.0 (Unicode-3.0)
+icu_locale_fallback 2.4.0 (Unicode-3.0)
+icu_locale_fallback_data 2.4.0 (Unicode-3.0)
+icu_normalizer 2.4.0 (Unicode-3.0)
+icu_normalizer_data 2.4.0 (Unicode-3.0)
+icu_properties 2.4.0 (Unicode-3.0)
+icu_properties_data 2.4.0 (Unicode-3.0)
+icu_provider 2.4.0 (Unicode-3.0)
+icu_segmenter 2.4.0 (Unicode-3.0)
+icu_segmenter_data 2.4.0 (Unicode-3.0)
 idna 1.1.0 (Apache-2.0)
 idna_adapter 1.2.2 (Apache-2.0)
 ignore 0.4.33 (Unlicense)
 image 0.25.10 (Apache-2.0)
 image-webp 0.2.4 (Apache-2.0)
-imagesize 0.13.0 (MIT)
+imagesize 0.15.0 (MIT)
 imgref 1.12.3 (Apache-2.0)
 indexmap 2.14.2 (Apache-2.0)
-inotify 0.10.2 (ISC)
+inotify 0.11.5 (ISC)
 inotify-sys 0.1.8 (ISC)
-inout 0.1.4 (Apache-2.0)
-instant 0.1.13 (BSD-3-Clause)
+inout 0.2.6 (Apache-2.0)
 inventory 0.3.24 (Apache-2.0)
-io-surface 0.16.1 (Apache-2.0)
 ipnet 2.12.2 (Apache-2.0)
 is-docker 0.2.0 (MIT)
 is-wsl 0.4.0 (MIT)
 itertools 0.11.0 (Apache-2.0)
-itertools 0.13.0 (Apache-2.0)
 itertools 0.14.0 (Apache-2.0)
 itoa 1.0.18 (Apache-2.0)
+jiff 0.2.46 (Unlicense)
+jiff 1.2.0 (Unlicense)
+jiff-core 0.1.8 (Unlicense)
+jiff-core 1.1.2 (Unlicense)
+jiff-tzdb 0.1.10 (Unlicense)
+jiff-tzdb 1.0.1 (Unlicense)
+jiff-tzdb-platform 0.1.3 (Unlicense)
+jiff-tzdb-platform 1.0.0 (Unlicense)
 keyboard-types 0.8.3 (Apache-2.0)
+khronos-egl 6.0.0 (Apache-2.0)
 ksni 0.3.9 (Unlicense)
-kurbo 0.11.3 (Apache-2.0)
-kv-log-macro 1.0.7 (Apache-2.0)
+kurbo 0.13.2 (Apache-2.0)
 lazy_static 1.5.1 (Apache-2.0)
-leak 0.1.2 (Apache-2.0)
-leaky-cow 0.1.1 (Apache-2.0)
 lebe 0.5.3 (BSD-3-Clause)
 libc 0.2.189 (Apache-2.0)
 libloading 0.8.9 (ISC)
 libm 0.2.16 (MIT)
 libsqlite3-sys 0.35.0 (MIT)
+linebender_resource_handle 0.1.1 (Apache-2.0)
+link-section 0.19.5 (Apache-2.0)
 linux-raw-sys 0.12.1 (Apache-2.0)
-linux-raw-sys 0.4.15 (Apache-2.0)
 litemap 0.8.3 (Unicode-3.0)
 lock_api 0.4.14 (Apache-2.0)
 log 0.4.34 (Apache-2.0)
 loop9 0.1.5 (MIT)
 lru-slab 0.1.3 (Apache-2.0)
 lsp-types 0.97.0 (MIT)
-lyon 1.0.19 (Apache-2.0)
-lyon_algorithms 1.0.21 (Apache-2.0)
 lyon_geom 1.0.19 (Apache-2.0)
 lyon_path 1.0.19 (Apache-2.0)
-lyon_tessellation 1.0.22 (Apache-2.0)
 mac 0.1.1 (Apache-2.0)
-malloc_buf 0.0.6 (MIT)
+mach2 0.6.0 (Apache-2.0)
+macro_rules_attribute 0.2.3 (Apache-2.0)
 markdown 1.0.0 (MIT)
 markup5ever 0.12.1 (Apache-2.0)
 markup5ever_rcdom 0.3.0 (Apache-2.0)
 maybe-rayon 0.1.1 (MIT)
-md-5 0.10.6 (Apache-2.0)
+md-5 0.11.0 (Apache-2.0)
 memchr 2.8.3 (Unlicense)
 memmap2 0.9.11 (Apache-2.0)
-metal 0.29.0 (Apache-2.0)
-mime 0.3.17 (Apache-2.0)
-mime_guess 2.0.5 (MIT)
 miniz_oxide 0.8.9 (Apache-2.0)
 miniz_oxide 0.9.1 (Apache-2.0)
-mint 0.5.9 (MIT)
 mio 1.2.3 (MIT)
 moxcms 0.8.1 (Apache-2.0)
 muda 0.20.0 (Apache-2.0)
-naga 25.0.1 (Apache-2.0)
-nanorand 0.7.0 (Zlib)
+naga 31.0.1 (Apache-2.0)
+naga-types 31.0.1 (Apache-2.0)
 new_debug_unreachable 1.0.6 (MIT)
-nix 0.29.0 (MIT)
-nix 0.31.3 (MIT)
 no_std_io2 0.9.4 (Apache-2.0)
+nohash-hasher 0.2.0 (Apache-2.0)
 nom 8.0.0 (MIT)
 normpath 1.5.2 (Apache-2.0)
-notify 7.0.0 (CC0-1.0)
-notify-types 1.0.1 (Apache-2.0)
+notify 9.0.1 (CC0-1.0)
+notify-rust 4.19.0 (Apache-2.0)
+notify-types 2.3.1 (Apache-2.0)
 ntapi 0.4.3 (Apache-2.0)
 num 0.4.3 (Apache-2.0)
 num-bigint 0.4.8 (Apache-2.0)
-num-bigint-dig 0.8.6 (Apache-2.0)
+num-bigint-dig 0.9.1 (Apache-2.0)
 num-complex 0.4.6 (Apache-2.0)
 num-integer 0.1.47 (Apache-2.0)
 num-iter 0.1.46 (Apache-2.0)
 num-rational 0.4.2 (Apache-2.0)
 num-traits 0.2.19 (Apache-2.0)
 num_cpus 1.17.0 (Apache-2.0)
-objc 0.2.7 (MIT)
+objc-sys 0.3.5 (MIT)
+objc2 0.5.3 (MIT)
 objc2 0.6.4 (MIT)
+objc2-app-kit 0.2.2 (MIT)
 objc2-app-kit 0.3.2 (Apache-2.0)
+objc2-cloud-kit 0.3.2 (Apache-2.0)
+objc2-core-data 0.2.2 (MIT)
+objc2-core-data 0.3.2 (Apache-2.0)
 objc2-core-foundation 0.3.2 (Apache-2.0)
 objc2-core-graphics 0.3.2 (Apache-2.0)
+objc2-core-image 0.2.2 (MIT)
+objc2-core-image 0.3.2 (Apache-2.0)
+objc2-core-services 0.3.2 (Apache-2.0)
+objc2-core-text 0.3.2 (Apache-2.0)
+objc2-core-video 0.3.2 (Apache-2.0)
 objc2-encode 4.1.0 (MIT)
+objc2-foundation 0.2.2 (MIT)
 objc2-foundation 0.3.2 (MIT)
+objc2-io-surface 0.3.2 (Apache-2.0)
+objc2-metal 0.2.2 (MIT)
 objc2-metal 0.3.2 (Apache-2.0)
+objc2-quartz-core 0.2.2 (MIT)
 objc2-quartz-core 0.3.2 (Apache-2.0)
+objc2-security 0.3.2 (Apache-2.0)
+objc2-uniform-type-identifiers 0.3.2 (Apache-2.0)
 objc2-user-notifications 0.3.2 (Apache-2.0)
-objc_exception 0.1.2 (MIT)
+object 0.40.0 (Apache-2.0)
 once_cell 1.21.4 (Apache-2.0)
-oo7 0.5.0 (MIT)
-open 5.4.4 (MIT)
-openssl-probe 0.2.1 (Apache-2.0)
+oo7 0.7.3 (MIT)
+open 5.4.5 (MIT)
 option-ext 0.2.0 (MPL-2.0)
+ordered-float 5.5.1 (MIT)
 ordered-stream 0.2.0 (Apache-2.0)
 parking 2.2.1 (Apache-2.0)
 parking_lot 0.12.5 (Apache-2.0)
 parking_lot_core 0.9.12 (Apache-2.0)
 pathfinder_geometry 0.5.1 (Apache-2.0)
 pathfinder_simd 0.5.6 (Apache-2.0)
-pbkdf2 0.12.2 (Apache-2.0)
+pbkdf2 0.13.0 (Apache-2.0)
 percent-encoding 2.3.2 (Apache-2.0)
 phf 0.11.3 (MIT)
+phf 0.13.1 (MIT)
 phf_shared 0.11.3 (MIT)
+phf_shared 0.13.1 (MIT)
 pico-args 0.5.0 (MIT)
 pin-project 1.1.13 (Apache-2.0)
 pin-project-lite 0.2.17 (Apache-2.0)
-pin-utils 0.1.1 (Apache-2.0)
 piper 0.2.5 (Apache-2.0)
-png 0.17.16 (Apache-2.0)
 png 0.18.1 (Apache-2.0)
 polling 3.11.0 (Apache-2.0)
-pollster 0.2.5 (Apache-2.0)
 pollster 0.4.0 (Apache-2.0)
-postage 0.5.0 (MIT)
+polycool 0.4.0 (Apache-2.0)
 potential_utf 0.1.6 (Unicode-3.0)
 ppv-lite86 0.2.21 (Apache-2.0)
 precomputed-hash 0.1.1 (MIT)
+presser 0.3.1 (Apache-2.0)
 proc-macro2 1.0.107 (Apache-2.0)
 profiling 1.0.18 (Apache-2.0)
-psm 0.1.32 (Apache-2.0)
 pulp 0.22.3 (MIT)
 pulp-wasm-simd-flag 0.1.1 (MIT)
 pxfm 0.1.30 (Apache-2.0)
@@ -387,101 +407,82 @@ raw-cpuid 11.6.0 (MIT)
 raw-window-handle 0.6.2 (Apache-2.0)
 rayon 1.12.0 (Apache-2.0)
 rayon-core 1.13.0 (Apache-2.0)
+read-fonts 0.37.0 (Apache-2.0)
 read-fonts 0.41.0 (Apache-2.0)
 reborrow 0.5.5 (MIT)
 ref-cast 1.0.27 (Apache-2.0)
 regex 1.13.1 (Apache-2.0)
 regex-automata 0.4.18 (Apache-2.0)
 regex-syntax 0.8.11 (Apache-2.0)
+renderdoc-sys 1.1.0 (Apache-2.0)
 reqwest 0.12.28 (Apache-2.0)
-resvg 0.45.1 (Apache-2.0)
+resvg 0.49.0 (Apache-2.0)
 rfd 0.15.4 (MIT)
 rgb 0.8.53 (MIT)
 ring 0.17.14 (Apache-2.0 and ISC)
 ropey 2.0.0-beta.1 (Apache-2.0)
 roxmltree 0.20.0 (Apache-2.0)
+roxmltree 0.21.3 (Apache-2.0)
 rusqlite 0.37.0 (MIT)
-rust-embed 8.12.0 (MIT)
-rust-embed-utils 8.12.0 (MIT)
-rust-i18n 3.1.5 (MIT)
-rust-i18n-support 3.1.5 (MIT)
+rust-i18n 4.2.4 (MIT)
+rust-i18n-support 4.2.4 (MIT)
+rustc-demangle 0.1.28 (Apache-2.0)
 rustc-hash 1.1.0 (Apache-2.0)
 rustc-hash 2.1.3 (Apache-2.0)
-rustix 0.38.44 (Apache-2.0)
 rustix 1.1.5 (Apache-2.0)
 rustls 0.23.45 (Apache-2.0)
-rustls-native-certs 0.8.4 (Apache-2.0)
-rustls-pemfile 2.2.0 (Apache-2.0)
 rustls-pki-types 1.15.1 (Apache-2.0)
 rustls-webpki 0.103.15 (ISC)
-rustybuzz 0.14.1 (MIT)
-rustybuzz 0.20.1 (MIT)
 ryu 1.0.23 (Apache-2.0)
 same-file 1.0.6 (Unlicense)
-schannel 0.1.29 (MIT)
 schemars 1.2.2 (MIT)
 scoped-tls 1.0.1 (Apache-2.0)
 scopeguard 1.2.0 (Apache-2.0)
 seahash 4.1.0 (MIT)
-security-framework 3.7.0 (Apache-2.0)
-security-framework-sys 2.17.0 (Apache-2.0)
 self_cell 1.3.0 (Apache-2.0)
+semver 1.0.28 (Apache-2.0)
 serde 1.0.229 (Apache-2.0)
+serde-saphyr 1.3.0 (Apache-2.0)
+serde_bytes 0.11.19 (Apache-2.0)
 serde_core 1.0.229 (Apache-2.0)
-serde_fmt 1.1.0 (Apache-2.0)
 serde_json 1.0.151 (Apache-2.0)
-serde_json_lenient 0.2.4 (Apache-2.0)
 serde_spanned 0.6.9 (Apache-2.0)
 serde_urlencoded 0.7.1 (Apache-2.0)
-serde_yaml 0.9.34+deprecated (Apache-2.0)
 sha1_smol 1.0.1 (BSD-3-Clause)
 sha2 0.10.9 (Apache-2.0)
 sha2 0.11.0 (Apache-2.0)
-shlex 1.3.0 (Apache-2.0)
 signal-hook-registry 1.4.8 (Apache-2.0)
 simd-adler32 0.3.10 (MIT)
 simdutf8 0.1.5 (Apache-2.0)
+similar 2.7.0 (Apache-2.0)
 simplecss 0.2.2 (Apache-2.0)
 siphasher 1.0.4 (Apache-2.0)
+skrifa 0.40.0 (Apache-2.0)
 skrifa 0.44.0 (Apache-2.0)
 slab 0.4.12 (MIT)
 slotmap 1.1.1 (Zlib)
-smallvec 1.16.2 (Apache-2.0)
+smallvec 1.16.8 (Apache-2.0)
 smol 2.0.2 (Apache-2.0)
-smol_str 0.2.2 (Apache-2.0)
+smol_str 0.3.7 (Apache-2.0)
 socket2 0.6.5 (Apache-2.0)
+spin 0.10.1 (MIT)
 spin 0.9.9 (MIT)
-spirv 0.3.0+sdk-1.3.268.0 (Apache-2.0)
+spirv 0.4.0+sdk-1.4.341.0 (Apache-2.0)
 stable_deref_trait 1.2.1 (Apache-2.0)
-stacker 0.1.25 (Apache-2.0)
-stacksafe 0.1.4 (Apache-2.0)
 static_assertions 1.1.0 (Apache-2.0)
 str_indices 0.4.4 (Apache-2.0)
-streaming-iterator 0.1.9 (Apache-2.0)
 strict-num 0.1.1 (MIT)
 string_cache 0.8.9 (Apache-2.0)
-strum 0.26.3 (MIT)
-strum 0.27.2 (MIT)
+strum 0.28.0 (MIT)
 subtle 2.6.1 (BSD-3-Clause)
-sval 2.22.0 (Apache-2.0)
-sval_buffer 2.22.0 (Apache-2.0)
-sval_dynamic 2.22.0 (Apache-2.0)
-sval_fmt 2.22.0 (Apache-2.0)
-sval_json 2.22.0 (Apache-2.0)
-sval_nested 2.22.0 (Apache-2.0)
-sval_ref 2.22.0 (Apache-2.0)
-sval_serde 2.22.0 (Apache-2.0)
 svg_fmt 0.4.5 (Apache-2.0)
-svgtypes 0.15.3 (Apache-2.0)
+svgtypes 0.16.2 (Apache-2.0)
 swash 0.2.10 (Apache-2.0)
 syn 3.0.6 (Apache-2.0)
 sync_wrapper 1.0.2 (Apache-2.0)
 sys-locale 0.3.2 (Apache-2.0)
 sysinfo 0.31.4 (MIT)
-system-configuration 0.6.1 (Apache-2.0)
-system-configuration-sys 0.6.0 (Apache-2.0)
-taffy 0.9.0 (MIT)
-take-until 0.2.0 (MIT)
+taffy 0.16.1 (MIT)
 task-local 0.1.1 (Apache-2.0)
 tempfile 3.27.0 (Apache-2.0)
 tendril 0.4.3 (Apache-2.0)
@@ -489,13 +490,12 @@ termcolor 1.4.1 (Unlicense)
 thiserror 1.0.69 (Apache-2.0)
 thiserror 2.0.21 (Apache-2.0)
 tiff 0.11.3 (MIT)
-tiny-skia 0.11.4 (BSD-3-Clause)
-tiny-skia-path 0.11.4 (BSD-3-Clause)
-tinystr 0.8.4 (Unicode-3.0)
+tiny-skia 0.12.0 (BSD-3-Clause)
+tiny-skia-path 0.12.0 (BSD-3-Clause)
+tinystr 0.8.5 (Unicode-3.0)
 tinyvec 1.13.3 (Apache-2.0)
-tokio 1.53.1 (MIT)
+tokio 1.54.2 (MIT)
 tokio-rustls 0.26.6 (Apache-2.0)
-tokio-socks 0.5.3 (MIT)
 tokio-util 0.7.19 (MIT)
 toml 0.8.23 (Apache-2.0)
 toml_datetime 0.6.11 (Apache-2.0)
@@ -508,42 +508,26 @@ tower-service 0.3.3 (MIT)
 tracing 0.1.44 (MIT)
 tracing-core 0.1.36 (MIT)
 tray-icon 0.25.1 (Apache-2.0)
-tree-sitter 0.25.10 (MIT)
-tree-sitter-json 0.24.8 (MIT)
-tree-sitter-language 0.1.7 (MIT)
 triomphe 0.1.16 (Apache-2.0)
 try-lock 0.2.5 (MIT)
-ttf-parser 0.20.0 (Apache-2.0)
-ttf-parser 0.21.1 (Apache-2.0)
 ttf-parser 0.25.1 (Apache-2.0)
-typeid 1.0.3 (Apache-2.0)
 typenum 1.20.1 (Apache-2.0)
-unicase 2.9.0 (Apache-2.0)
 unicode-bidi 0.3.18 (Apache-2.0)
-unicode-bidi-mirroring 0.2.0 (Apache-2.0)
-unicode-bidi-mirroring 0.4.0 (Apache-2.0)
-unicode-ccc 0.2.0 (Apache-2.0)
-unicode-ccc 0.4.0 (Apache-2.0)
 unicode-id 0.3.7 (Apache-2.0)
 unicode-ident 1.0.26 (Apache-2.0 and Unicode-3.0)
 unicode-linebreak 0.1.5 (Apache-2.0)
-unicode-properties 0.1.4 (Apache-2.0)
 unicode-script 0.5.8 (Apache-2.0)
 unicode-segmentation 1.13.3 (Apache-2.0)
 unicode-vo 0.1.0 (Apache-2.0)
 unicode-width 0.2.2 (Apache-2.0)
-unsafe-libyaml 0.2.11 (MIT)
 untrusted 0.9.0 (ISC)
 url 2.5.8 (Apache-2.0)
 urlencoding 2.1.3 (MIT)
-usvg 0.45.1 (Apache-2.0)
+usvg 0.49.0 (Apache-2.0)
 utf-8 0.7.6 (Apache-2.0)
 utf8_iter 1.0.4 (Apache-2.0)
 uuid 1.26.1 (Apache-2.0)
 v_frame 0.3.9 (BSD-2-Clause)
-value-bag 1.14.1 (Apache-2.0)
-value-bag-serde1 1.14.1 (Apache-2.0)
-value-bag-sval2 1.14.1 (Apache-2.0)
 waker-fn 1.2.0 (Apache-2.0)
 walkdir 2.5.0 (Unlicense)
 want 0.3.1 (MIT)
@@ -552,78 +536,91 @@ wasm-bindgen-shared 0.2.129 (Apache-2.0)
 wayland-backend 0.3.17 (MIT)
 wayland-client 0.31.15 (MIT)
 wayland-cursor 0.31.14 (MIT)
-wayland-protocols 0.31.2 (MIT)
 wayland-protocols 0.32.13 (MIT)
-wayland-protocols-plasma 0.2.0 (MIT)
+wayland-protocols-plasma 0.3.12 (MIT)
+wayland-protocols-wlr 0.3.12 (MIT)
 wayland-sys 0.31.11 (MIT)
+web-time 1.1.0 (Apache-2.0)
 webpki-roots 1.0.9 (CDLA-Permissive-2.0)
 weezl 0.1.12 (Apache-2.0)
-which 6.0.3 (MIT)
+wgpu 31.0.1 (Apache-2.0)
+wgpu-core 31.0.1 (Apache-2.0)
+wgpu-core-deps-linux-android-bsd 31.0.1 (Apache-2.0)
+wgpu-hal 31.0.1 (Apache-2.0)
+wgpu-naga-bridge 31.0.1 (Apache-2.0)
+wgpu-sync 31.0.1 (Apache-2.0)
+wgpu-types 31.0.1 (Apache-2.0)
+which 8.0.7 (MIT)
 winapi 0.3.9 (Apache-2.0)
 winapi-util 0.1.11 (Unlicense)
 windows 0.57.0 (Apache-2.0)
 windows 0.61.3 (Apache-2.0)
+windows 0.62.2 (Apache-2.0)
 windows-capture 1.5.0 (MIT)
 windows-collections 0.2.0 (Apache-2.0)
+windows-collections 0.3.2 (Apache-2.0)
 windows-core 0.57.0 (Apache-2.0)
 windows-core 0.61.2 (Apache-2.0)
+windows-core 0.62.2 (Apache-2.0)
 windows-future 0.2.1 (Apache-2.0)
+windows-future 0.3.2 (Apache-2.0)
 windows-link 0.1.3 (Apache-2.0)
+windows-link 0.101.0 (Apache-2.0)
 windows-link 0.2.1 (Apache-2.0)
 windows-numerics 0.2.0 (Apache-2.0)
-windows-registry 0.4.0 (Apache-2.0)
-windows-registry 0.5.3 (Apache-2.0)
+windows-numerics 0.3.1 (Apache-2.0)
+windows-registry 0.6.1 (Apache-2.0)
 windows-result 0.1.2 (Apache-2.0)
 windows-result 0.3.4 (Apache-2.0)
-windows-strings 0.3.1 (Apache-2.0)
+windows-result 0.4.1 (Apache-2.0)
 windows-strings 0.4.2 (Apache-2.0)
-windows-sys 0.52.0 (Apache-2.0)
+windows-strings 0.5.1 (Apache-2.0)
+windows-sys 0.101.0 (Apache-2.0)
 windows-sys 0.59.0 (Apache-2.0)
 windows-sys 0.61.2 (Apache-2.0)
 windows-targets 0.52.6 (Apache-2.0)
-windows-targets 0.53.5 (Apache-2.0)
 windows-threading 0.1.0 (Apache-2.0)
+windows-threading 0.2.1 (Apache-2.0)
 windows_x86_64_msvc 0.52.6 (Apache-2.0)
-windows_x86_64_msvc 0.53.1 (Apache-2.0)
 winnow 0.7.15 (MIT)
 winnow 1.0.4 (MIT)
-winsafe 0.0.19 (MIT)
-workspace-hack 0.1.0 (CC0-1.0)
 writeable 0.6.4 (Unicode-3.0)
 x11 2.21.0 (MIT)
-x11-clipboard 0.9.3 (MIT)
 x11rb 0.13.2 (Apache-2.0)
 x11rb-protocol 0.13.2 (Apache-2.0)
-xattr 0.2.3 (Apache-2.0)
 xcb 1.7.1 (MIT)
-xcursor 0.3.11 (MIT)
-xim-ctext 0.3.0 (MIT)
-xim-parser 0.2.2 (MIT)
+xcursor 0.3.12 (MIT)
 xkbcommon 0.8.0 (MIT)
 xkeysym 0.2.1 (Apache-2.0)
 xml5ever 0.18.1 (Apache-2.0)
 xmlwriter 0.1.0 (MIT)
+xxhash-rust 0.8.21 (BSL-1.0)
 y4m 0.8.0 (MIT)
 yazi 0.2.1 (Apache-2.0)
 yeslogic-fontconfig-sys 6.0.1 (MIT)
-yoke 0.8.3 (Unicode-3.0)
+yoke 0.8.4 (Unicode-3.0)
 zbus 5.19.0 (MIT)
+zbus 6.6.0 (MIT)
+zbus-lockstep 0.5.2 (MIT)
 zbus_names 4.3.4 (MIT)
-zcheapstr 1.1.0 (MIT)
-zed-async-tar 0.5.0-zed (Apache-2.0)
-zed-font-kit 0.14.1-zed (Apache-2.0)
-zed-reqwest 0.12.15-zed (Apache-2.0)
-zed-scap 0.0.8-zed (MIT)
-zed-sum-tree 0.2.0 (Apache-2.0)
-zed-xim 0.4.0-zed (MIT)
+zbus_utils 6.3.0 (MIT)
+zbus_xml 5.2.1 (MIT)
+zcheapstr 1.4.0 (MIT)
+zed-font-kit 0.3.0 (Apache-2.0)
+zed-scap 0.3.0 (MIT)
+zed-xim 0.3.0 (MIT)
+zed-xim-ctext 0.3.0 (MIT)
+zed-xim-parser 0.3.0 (MIT)
 zeno 0.3.3 (Apache-2.0)
 zerocopy 0.8.59 (Apache-2.0)
 zerofrom 0.1.8 (Unicode-3.0)
 zeroize 1.9.0 (Apache-2.0)
 zerotrie 0.2.5 (Unicode-3.0)
-zerovec 0.11.8 (Unicode-3.0)
+zerovec 0.11.9 (Unicode-3.0)
+zgvariant 2.1.0 (MIT)
 zlib-rs 0.6.8 (Zlib)
 zmij 1.0.23 (MIT)
+zruntime 0.2.4 (MIT)
 zune-core 0.5.3 (Apache-2.0)
 zune-inflate 0.2.54 (Apache-2.0)
 zune-jpeg 0.5.15 (Apache-2.0)
@@ -640,7 +637,7 @@ For every package above that names Apache-2.0.
 
                               Apache License
                         Version 2.0, January 2004
-                     https://www.apache.org/licenses/LICENSE-2.0
+                     http://www.apache.org/licenses/
 
 TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
@@ -832,7 +829,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-	https://www.apache.org/licenses/LICENSE-2.0
+	http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -993,7 +990,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ==============================================================================
 
-aho-corasick 1.1.5, byteorder 1.5.0, byteorder-lite 0.1.0, csv 1.4.0, csv-core 0.1.13, globset 0.4.20, ignore 0.4.33, ksni 0.3.9, memchr 2.8.3, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.0, winapi-util 0.1.11
+aho-corasick 1.1.5, byteorder 1.5.0, byteorder-lite 0.1.0, csv 1.4.0, csv-core 0.1.13, globset 0.4.20, ignore 0.4.33, jiff 0.2.46, jiff 1.2.0, jiff-core 0.1.8, jiff-core 1.1.2, jiff-tzdb 0.1.10, jiff-tzdb 1.0.1, jiff-tzdb-platform 0.1.3, jiff-tzdb-platform 1.0.0, ksni 0.3.9, memchr 2.8.3, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.0, winapi-util 0.1.11
 
 This is free and unencumbered software released into the public domain.
 
@@ -1079,38 +1076,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
 
-ashpd 0.11.1, ashpd 0.12.3
+ashpd 0.11.1, ashpd 0.13.13, ashpd 0.14.3
 
 MIT License
 
 Copyright (c) 2020 Bilal Elmoussaoui
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-async_zip 0.0.17
-
-MIT License
-
-Copyright (c) 2021 Harry
-Copyright (c) 2023 Cognite AS
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -1246,11 +1216,11 @@ THE SOFTWARE.
 
 ==============================================================================
 
-blade-graphics 0.7.1
+block2 0.5.1, objc2 0.5.3
 
 MIT License
 
-Copyright (c) the blade-graphics authors
+Copyright (c) Steven Sheldon, Mads Marquart
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -1272,59 +1242,7 @@ SOFTWARE.
 
 ==============================================================================
 
-blade-util 0.3.0
-
-MIT License
-
-Copyright (c) the blade-util authors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-block 0.1.6, malloc_buf 0.0.6, objc 0.2.7, objc_exception 0.1.2
-
-MIT License
-
-Copyright (c) Steven Sheldon
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-block2 0.6.2, objc2 0.6.4, objc2-encode 4.1.0
+block2 0.6.2, objc-sys 0.3.5, objc2 0.6.4, objc2-encode 4.1.0
 
 MIT License
 
@@ -1380,7 +1298,7 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-calloop 0.13.0
+calloop 0.14.5
 
 Copyright (c) 2018 Victor Berger
 
@@ -1404,7 +1322,7 @@ THE SOFTWARE.
 
 ==============================================================================
 
-calloop-wayland-source 0.3.0
+calloop-wayland-source 0.4.2
 
 Copyright (c) 2023 Kirill Chibisov
 
@@ -1480,14 +1398,11 @@ SOFTWARE.
 
 ==============================================================================
 
-deflate64 0.1.12
+derive_more 2.1.1
 
 The MIT License (MIT)
 
-Copyright (c) .NET Foundation and Contributors
-Copyright (c) anatawa12 2023
-
-All rights reserved.
+Copyright (c) 2016 Jelte Fennema
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -1672,7 +1587,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
 
-endi 1.1.1, unicode-ident 1.0.26, unsafe-libyaml 0.2.11, x11 2.21.0, zmij 1.0.23, zvariant_utils 4.2.0
+endi 1.1.1, unicode-ident 1.0.26, x11 2.21.0, zbus-lockstep 0.5.2, zmij 1.0.23, zvariant_utils 4.2.0
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1845,34 +1760,6 @@ IN THE SOFTWARE.
 
 ==============================================================================
 
-float_next_after 1.0.0
-
-MIT License
-
-Copyright (c) 2020 Scripta Qumranica Electronica
-
-Created by Bronson Brown-deVost
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
 fluent-uri 0.1.4
 
 MIT License
@@ -1899,7 +1786,7 @@ SOFTWARE.
 
 ==============================================================================
 
-foldhash 0.1.5
+foldhash 0.1.5, foldhash 0.2.0
 
 Copyright (c) 2024 Orson Peters
 
@@ -1949,7 +1836,7 @@ SOFTWARE.
 
 ==============================================================================
 
-fontdb 0.16.2, fontdb 0.23.0
+fontdb 0.23.0, fontdb 0.24.0
 
 The MIT License (MIT)
 
@@ -2226,32 +2113,6 @@ Legal Terms
 
 ==============================================================================
 
-fsevent-sys 4.1.0
-
-The MIT License (MIT)
-
-Copyright (c) 2015 Pierre Baillet
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
 generic-array 0.14.7
 
 The MIT License (MIT)
@@ -2343,11 +2204,31 @@ SOFTWARE.
 
 ==============================================================================
 
-grid 0.18.0
+gpui-kit-assets 1.2.0
 
-MIT License
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M14.83 14.83a4 4 0 1 1 0-5.66" />
+</svg>
 
-Copyright (c) 2020 Armin Becher
+==============================================================================
+
+harfrust 0.12.0
+
+The MIT License (MIT)
+
+Copyright (c) HarfBuzz developers
+Copyright (c) 2020 Yevhenii Reizner
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -2369,33 +2250,29 @@ SOFTWARE.
 
 ==============================================================================
 
-h2 0.4.19
+harfrust 0.5.2
 
-Copyright (c) 2017 h2 authors
+MIT License
 
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
+Copyright (c) the harfrust authors
 
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ==============================================================================
 
@@ -2477,7 +2354,7 @@ THE SOFTWARE.
 
 ==============================================================================
 
-icu_collections 2.3.0, icu_locale_core 2.3.0, icu_normalizer 2.3.0, icu_normalizer_data 2.3.0, icu_properties 2.3.0, icu_properties_data 2.3.0, icu_provider 2.3.1, litemap 0.8.3, potential_utf 0.1.6, tinystr 0.8.4, writeable 0.6.4, yoke 0.8.3, zerofrom 0.1.8, zerotrie 0.2.5, zerovec 0.11.8
+icu_collections 2.4.0, icu_locale_core 2.4.0, icu_locale_fallback 2.4.0, icu_locale_fallback_data 2.4.0, icu_normalizer 2.4.0, icu_normalizer_data 2.4.0, icu_properties 2.4.0, icu_properties_data 2.4.0, icu_provider 2.4.0, icu_segmenter 2.4.0, icu_segmenter_data 2.4.0, litemap 0.8.3, potential_utf 0.1.6, tinystr 0.8.5, writeable 0.6.4, yoke 0.8.4, zerofrom 0.1.8, zerotrie 0.2.5, zerovec 0.11.9
 
 UNICODE LICENSE V3
 
@@ -2528,7 +2405,7 @@ ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation a
 
 ==============================================================================
 
-imagesize 0.13.0
+imagesize 0.15.0
 
 MIT License
 
@@ -2554,7 +2431,7 @@ SOFTWARE.
 
 ==============================================================================
 
-inotify 0.10.2, inotify-sys 0.1.8
+inotify 0.11.5, inotify-sys 0.1.8
 
 Copyright (c) Hanno Braun and contributors
 
@@ -2569,38 +2446,6 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
 OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
-
-==============================================================================
-
-instant 0.1.13
-
-Copyright (c) 2019, Sébastien Crozet
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-3. Neither the name of the author nor the names of its contributors may be used
-   to endorse or promote products derived from this software without specific
-   prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
-ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
 
@@ -3056,58 +2901,6 @@ SOFTWARE.
 
 ==============================================================================
 
-mime_guess 2.0.5
-
-The MIT License (MIT)
-
-Copyright (c) 2015 Austin Bonander
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-mint 0.5.9
-
-MIT License
-
-Copyright (c) 2017 Dzmitry Malyshau
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
 mio 1.2.3
 
 Copyright (c) 2014 Carl Lerche and other MIO contributors
@@ -3132,34 +2925,7 @@ THE SOFTWARE.
 
 ==============================================================================
 
-nanorand 0.7.0
-
-The zlib/libpng License
-=======================
-
-Copyright (c) 2021 lucy
-
-This software is provided 'as-is', without any express or implied warranty. In
-no event will the authors be held liable for any damages arising from the use of
-this software.
-
-Permission is granted to anyone to use this software for any purpose, including
-commercial applications, and to alter it and redistribute it freely, subject to
-the following restrictions:
-
-1.  The origin of this software must not be misrepresented; you must not claim
-    that you wrote the original software. If you use this software in a product,
-    an acknowledgment in the product documentation would be appreciated but is
-    not required.
-
-2.  Altered source versions must be plainly marked as such, and must not be
-    misrepresented as being the original software.
-
-3.  This notice may not be removed or altered from any source distribution.
-
-==============================================================================
-
-new_debug_unreachable 1.0.6
+new_debug_unreachable 1.0.6, ordered-float 5.5.1
 
 Copyright (c) 2015 Jonathan Reem
 
@@ -3189,32 +2955,6 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-nix 0.29.0, nix 0.31.3
-
-The MIT License (MIT)
-
-Copyright (c) 2015 Carl Lerche + nix-rust Authors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-==============================================================================
-
 nom 8.0.0
 
 Copyright (c) 2014-2019 Geoffroy Couprie
@@ -3240,7 +2980,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-notify 7.0.0
+notify 9.0.1
 
 Creative Commons CC0 1.0 Universal
 
@@ -3286,7 +3026,85 @@ For these and/or other purposes and motivations, and without any expectation of 
 
 ==============================================================================
 
-objc2-foundation 0.3.2
+objc2-app-kit 0.2.2
+
+MIT License
+
+Copyright (c) the objc2-app-kit authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==============================================================================
+
+objc2-core-data 0.2.2
+
+MIT License
+
+Copyright (c) the objc2-core-data authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==============================================================================
+
+objc2-core-image 0.2.2
+
+MIT License
+
+Copyright (c) the objc2-core-image authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==============================================================================
+
+objc2-foundation 0.2.2, objc2-foundation 0.3.2
 
 MIT License
 
@@ -3312,7 +3130,59 @@ SOFTWARE.
 
 ==============================================================================
 
-oo7 0.5.0
+objc2-metal 0.2.2
+
+MIT License
+
+Copyright (c) the objc2-metal authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==============================================================================
+
+objc2-quartz-core 0.2.2
+
+MIT License
+
+Copyright (c) the objc2-quartz-core authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==============================================================================
+
+oo7 0.7.3
 
 MIT License
 
@@ -3338,7 +3208,7 @@ SOFTWARE.
 
 ==============================================================================
 
-open 5.4.4
+open 5.4.5
 
 The MIT License (MIT)
 =====================
@@ -3746,7 +3616,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 ==============================================================================
 
-phf 0.11.3, phf_shared 0.11.3
+phf 0.11.3, phf 0.13.1, phf_shared 0.11.3, phf_shared 0.13.1
 
 The MIT License (MIT)
 
@@ -3792,32 +3662,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-
-==============================================================================
-
-postage 0.5.0
-
-MIT License
-
-Copyright (c) 2022 Austin Jones
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ==============================================================================
 
@@ -4183,33 +4027,7 @@ limitations under the License.
 
 ==============================================================================
 
-rust-embed 8.12.0, rust-embed-utils 8.12.0
-
-The MIT License (MIT)
-
-Copyright (c) 2018 pyros2097
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-rust-i18n 3.1.5
+rust-i18n 4.2.4
 
 MIT License
 
@@ -4235,7 +4053,7 @@ SOFTWARE.
 
 ==============================================================================
 
-rust-i18n-support 3.1.5
+rust-i18n-support 4.2.4
 
 MIT License
 
@@ -4282,72 +4100,6 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 The files under third-party/chromium are licensed as described in
 third-party/chromium/LICENSE.
-
-==============================================================================
-
-rustybuzz 0.14.1
-
-The MIT License (MIT)
-
-Copyright (c) HarfBuzz developers
-Copyright (c) 2020 Evgeniy Reizner
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-rustybuzz 0.20.1
-
-The MIT License (MIT)
-
-Copyright (c) HarfBuzz developers
-Copyright (c) 2020 Yevhenii Reizner
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-schannel 0.1.29
-
-Copyright (c) 2015 steffengy
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
@@ -4548,7 +4300,7 @@ the following restrictions:
 
 ==============================================================================
 
-spin 0.9.9, tracing-core 0.1.36
+spin 0.10.1, spin 0.9.9, tracing-core 0.1.36
 
 The MIT License (MIT)
 
@@ -4598,7 +4350,7 @@ THE SOFTWARE.
 
 ==============================================================================
 
-strum 0.26.3, strum 0.27.2
+strum 0.28.0
 
 MIT License
 
@@ -4684,7 +4436,7 @@ SOFTWARE.
 
 ==============================================================================
 
-taffy 0.9.0
+taffy 0.16.1
 
 MIT License
 
@@ -4696,30 +4448,6 @@ in the Software without restriction, including without limitation the rights
 to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-take-until 0.2.0
-
-Copyright 2019 Hannes De Valkeneer
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the "Software"), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software is furnished to do so,
-subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
@@ -4760,7 +4488,7 @@ SOFTWARE.
 
 ==============================================================================
 
-tiny-skia 0.11.4, tiny-skia-path 0.11.4
+tiny-skia 0.12.0, tiny-skia-path 0.12.0
 
 Copyright (c) 2011 Google Inc. All rights reserved.
 Copyright (c) 2020 Yevhenii Reizner All rights reserved.
@@ -4795,37 +4523,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
 
-tokio 1.53.1, tokio-util 0.7.19
+tokio 1.54.2, tokio-util 0.7.19
 
 MIT License
 
 Copyright (c) Tokio Contributors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-tokio-socks 0.5.3
-
-MIT License
-
-Copyright (c) 2018 Yilin Chen
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -4934,477 +4636,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-
-tree-sitter 0.25.10
-
-COPYRIGHT AND PERMISSION NOTICE (ICU 58 and later)
-
-Copyright © 1991-2019 Unicode, Inc. All rights reserved.
-Distributed under the Terms of Use in https://www.unicode.org/copyright.html.
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of the Unicode data files and any associated documentation
-(the "Data Files") or Unicode software and any associated documentation
-(the "Software") to deal in the Data Files or Software
-without restriction, including without limitation the rights to use,
-copy, modify, merge, publish, distribute, and/or sell copies of
-the Data Files or Software, and to permit persons to whom the Data Files
-or Software are furnished to do so, provided that either
-(a) this copyright and permission notice appear with all copies
-of the Data Files or Software, or
-(b) this copyright and permission notice appear in associated
-Documentation.
-
-THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
-WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT OF THIRD PARTY RIGHTS.
-IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS
-NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL
-DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
-DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
-TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
-PERFORMANCE OF THE DATA FILES OR SOFTWARE.
-
-Except as contained in this notice, the name of a copyright holder
-shall not be used in advertising or otherwise to promote the sale,
-use or other dealings in these Data Files or Software without prior
-written authorization of the copyright holder.
-
----------------------
-
-Third-Party Software Licenses
-
-This section contains third-party software notices and/or additional
-terms for licensed third-party software components included within ICU
-libraries.
-
-1. ICU License - ICU 1.8.1 to ICU 57.1
-
-COPYRIGHT AND PERMISSION NOTICE
-
-Copyright (c) 1995-2016 International Business Machines Corporation and others
-All rights reserved.
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, and/or sell copies of the Software, and to permit persons
-to whom the Software is furnished to do so, provided that the above
-copyright notice(s) and this permission notice appear in all copies of
-the Software and that both the above copyright notice(s) and this
-permission notice appear in supporting documentation.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
-OF THIRD PARTY RIGHTS. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
-HOLDERS INCLUDED IN THIS NOTICE BE LIABLE FOR ANY CLAIM, OR ANY
-SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES, OR ANY DAMAGES WHATSOEVER
-RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF
-CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
-CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-
-Except as contained in this notice, the name of a copyright holder
-shall not be used in advertising or otherwise to promote the sale, use
-or other dealings in this Software without prior written authorization
-of the copyright holder.
-
-All trademarks and registered trademarks mentioned herein are the
-property of their respective owners.
-
-2. Chinese/Japanese Word Break Dictionary Data (cjdict.txt)
-
- #     The Google Chrome software developed by Google is licensed under
- # the BSD license. Other software included in this distribution is
- # provided under other licenses, as set forth below.
- #
- #  The BSD License
- #  http://opensource.org/licenses/bsd-license.php
- #  Copyright (C) 2006-2008, Google Inc.
- #
- #  All rights reserved.
- #
- #  Redistribution and use in source and binary forms, with or without
- # modification, are permitted provided that the following conditions are met:
- #
- #  Redistributions of source code must retain the above copyright notice,
- # this list of conditions and the following disclaimer.
- #  Redistributions in binary form must reproduce the above
- # copyright notice, this list of conditions and the following
- # disclaimer in the documentation and/or other materials provided with
- # the distribution.
- #  Neither the name of  Google Inc. nor the names of its
- # contributors may be used to endorse or promote products derived from
- # this software without specific prior written permission.
- #
- #
- #  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
- # CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
- # INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
- # MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- # DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
- # LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- # CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- # SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
- # BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
- # LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
- # NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
- # SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- #
- #
- #  The word list in cjdict.txt are generated by combining three word lists
- # listed below with further processing for compound word breaking. The
- # frequency is generated with an iterative training against Google web
- # corpora.
- #
- #  * Libtabe (Chinese)
- #    - https://sourceforge.net/project/?group_id=1519
- #    - Its license terms and conditions are shown below.
- #
- #  * IPADIC (Japanese)
- #    - http://chasen.aist-nara.ac.jp/chasen/distribution.html
- #    - Its license terms and conditions are shown below.
- #
- #  ---------COPYING.libtabe ---- BEGIN--------------------
- #
- #  /*
- #   * Copyright (c) 1999 TaBE Project.
- #   * Copyright (c) 1999 Pai-Hsiang Hsiao.
- #   * All rights reserved.
- #   *
- #   * Redistribution and use in source and binary forms, with or without
- #   * modification, are permitted provided that the following conditions
- #   * are met:
- #   *
- #   * . Redistributions of source code must retain the above copyright
- #   *   notice, this list of conditions and the following disclaimer.
- #   * . Redistributions in binary form must reproduce the above copyright
- #   *   notice, this list of conditions and the following disclaimer in
- #   *   the documentation and/or other materials provided with the
- #   *   distribution.
- #   * . Neither the name of the TaBE Project nor the names of its
- #   *   contributors may be used to endorse or promote products derived
- #   *   from this software without specific prior written permission.
- #   *
- #   * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- #   * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
- #   * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
- #   * FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
- #   * REGENTS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
- #   * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
- #   * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
- #   * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
- #   * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
- #   * STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- #   * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
- #   * OF THE POSSIBILITY OF SUCH DAMAGE.
- #   */
- #
- #  /*
- #   * Copyright (c) 1999 Computer Systems and Communication Lab,
- #   *                    Institute of Information Science, Academia
- #       *                    Sinica. All rights reserved.
- #   *
- #   * Redistribution and use in source and binary forms, with or without
- #   * modification, are permitted provided that the following conditions
- #   * are met:
- #   *
- #   * . Redistributions of source code must retain the above copyright
- #   *   notice, this list of conditions and the following disclaimer.
- #   * . Redistributions in binary form must reproduce the above copyright
- #   *   notice, this list of conditions and the following disclaimer in
- #   *   the documentation and/or other materials provided with the
- #   *   distribution.
- #   * . Neither the name of the Computer Systems and Communication Lab
- #   *   nor the names of its contributors may be used to endorse or
- #   *   promote products derived from this software without specific
- #   *   prior written permission.
- #   *
- #   * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- #   * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
- #   * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
- #   * FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
- #   * REGENTS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
- #   * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
- #   * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
- #   * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
- #   * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
- #   * STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- #   * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
- #   * OF THE POSSIBILITY OF SUCH DAMAGE.
- #   */
- #
- #  Copyright 1996 Chih-Hao Tsai @ Beckman Institute,
- #      University of Illinois
- #  c-tsai4@uiuc.edu  http://casper.beckman.uiuc.edu/~c-tsai4
- #
- #  ---------------COPYING.libtabe-----END--------------------------------
- #
- #
- #  ---------------COPYING.ipadic-----BEGIN-------------------------------
- #
- #  Copyright 2000, 2001, 2002, 2003 Nara Institute of Science
- #  and Technology.  All Rights Reserved.
- #
- #  Use, reproduction, and distribution of this software is permitted.
- #  Any copy of this software, whether in its original form or modified,
- #  must include both the above copyright notice and the following
- #  paragraphs.
- #
- #  Nara Institute of Science and Technology (NAIST),
- #  the copyright holders, disclaims all warranties with regard to this
- #  software, including all implied warranties of merchantability and
- #  fitness, in no event shall NAIST be liable for
- #  any special, indirect or consequential damages or any damages
- #  whatsoever resulting from loss of use, data or profits, whether in an
- #  action of contract, negligence or other tortuous action, arising out
- #  of or in connection with the use or performance of this software.
- #
- #  A large portion of the dictionary entries
- #  originate from ICOT Free Software.  The following conditions for ICOT
- #  Free Software applies to the current dictionary as well.
- #
- #  Each User may also freely distribute the Program, whether in its
- #  original form or modified, to any third party or parties, PROVIDED
- #  that the provisions of Section 3 ("NO WARRANTY") will ALWAYS appear
- #  on, or be attached to, the Program, which is distributed substantially
- #  in the same form as set out herein and that such intended
- #  distribution, if actually made, will neither violate or otherwise
- #  contravene any of the laws and regulations of the countries having
- #  jurisdiction over the User or the intended distribution itself.
- #
- #  NO WARRANTY
- #
- #  The program was produced on an experimental basis in the course of the
- #  research and development conducted during the project and is provided
- #  to users as so produced on an experimental basis.  Accordingly, the
- #  program is provided without any warranty whatsoever, whether express,
- #  implied, statutory or otherwise.  The term "warranty" used herein
- #  includes, but is not limited to, any warranty of the quality,
- #  performance, merchantability and fitness for a particular purpose of
- #  the program and the nonexistence of any infringement or violation of
- #  any right of any third party.
- #
- #  Each user of the program will agree and understand, and be deemed to
- #  have agreed and understood, that there is no warranty whatsoever for
- #  the program and, accordingly, the entire risk arising from or
- #  otherwise connected with the program is assumed by the user.
- #
- #  Therefore, neither ICOT, the copyright holder, or any other
- #  organization that participated in or was otherwise related to the
- #  development of the program and their respective officials, directors,
- #  officers and other employees shall be held liable for any and all
- #  damages, including, without limitation, general, special, incidental
- #  and consequential damages, arising out of or otherwise in connection
- #  with the use or inability to use the program or any product, material
- #  or result produced or otherwise obtained by using the program,
- #  regardless of whether they have been advised of, or otherwise had
- #  knowledge of, the possibility of such damages at any time during the
- #  project or thereafter.  Each user will be deemed to have agreed to the
- #  foregoing by his or her commencement of use of the program.  The term
- #  "use" as used herein includes, but is not limited to, the use,
- #  modification, copying and distribution of the program and the
- #  production of secondary products from the program.
- #
- #  In the case where the program, whether in its original form or
- #  modified, was distributed or delivered to or received by a user from
- #  any person, organization or entity other than ICOT, unless it makes or
- #  grants independently of ICOT any specific warranty to the user in
- #  writing, such person, organization or entity, will also be exempted
- #  from and not be held liable to the user for any such damages as noted
- #  above as far as the program is concerned.
- #
- #  ---------------COPYING.ipadic-----END----------------------------------
-
-3. Lao Word Break Dictionary Data (laodict.txt)
-
- #  Copyright (c) 2013 International Business Machines Corporation
- #  and others. All Rights Reserved.
- #
- # Project: http://code.google.com/p/lao-dictionary/
- # Dictionary: http://lao-dictionary.googlecode.com/git/Lao-Dictionary.txt
- # License: http://lao-dictionary.googlecode.com/git/Lao-Dictionary-LICENSE.txt
- #              (copied below)
- #
- #  This file is derived from the above dictionary, with slight
- #  modifications.
- #  ----------------------------------------------------------------------
- #  Copyright (C) 2013 Brian Eugene Wilson, Robert Martin Campbell.
- #  All rights reserved.
- #
- #  Redistribution and use in source and binary forms, with or without
- #  modification,
- #  are permitted provided that the following conditions are met:
- #
- #
- # Redistributions of source code must retain the above copyright notice, this
- #  list of conditions and the following disclaimer. Redistributions in
- #  binary form must reproduce the above copyright notice, this list of
- #  conditions and the following disclaimer in the documentation and/or
- #  other materials provided with the distribution.
- #
- #
- # THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- # "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
- # LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
- # FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
- # COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,
- # INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
- # (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
- # SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
- # HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
- # STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
- # OF THE POSSIBILITY OF SUCH DAMAGE.
- #  --------------------------------------------------------------------------
-
-4. Burmese Word Break Dictionary Data (burmesedict.txt)
-
- #  Copyright (c) 2014 International Business Machines Corporation
- #  and others. All Rights Reserved.
- #
- #  This list is part of a project hosted at:
- #    github.com/kanyawtech/myanmar-karen-word-lists
- #
- #  --------------------------------------------------------------------------
- #  Copyright (c) 2013, LeRoy Benjamin Sharon
- #  All rights reserved.
- #
- #  Redistribution and use in source and binary forms, with or without
- #  modification, are permitted provided that the following conditions
- #  are met: Redistributions of source code must retain the above
- #  copyright notice, this list of conditions and the following
- #  disclaimer.  Redistributions in binary form must reproduce the
- #  above copyright notice, this list of conditions and the following
- #  disclaimer in the documentation and/or other materials provided
- #  with the distribution.
- #
- #    Neither the name Myanmar Karen Word Lists, nor the names of its
- #    contributors may be used to endorse or promote products derived
- #    from this software without specific prior written permission.
- #
- #  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
- #  CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
- #  INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
- #  MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- #  DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS
- #  BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- #  EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
- #  TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
- #  DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
- #  ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
- #  TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
- #  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
- #  SUCH DAMAGE.
- #  --------------------------------------------------------------------------
-
-5. Time Zone Database
-
-  ICU uses the public domain data and code derived from Time Zone
-Database for its time zone support. The ownership of the TZ database
-is explained in BCP 175: Procedure for Maintaining the Time Zone
-Database section 7.
-
- # 7.  Database Ownership
- #
- #    The TZ database itself is not an IETF Contribution or an IETF
- #    document.  Rather it is a pre-existing and regularly updated work
- #    that is in the public domain, and is intended to remain in the
- #    public domain.  Therefore, BCPs 78 [RFC5378] and 79 [RFC3979] do
- #    not apply to the TZ Database or contributions that individuals make
- #    to it.  Should any claims be made and substantiated against the TZ
- #    Database, the organization that is providing the IANA
- #    Considerations defined in this RFC, under the memorandum of
- #    understanding with the IETF, currently ICANN, may act in accordance
- #    with all competent court orders.  No ownership claims will be made
- #    by ICANN or the IETF Trust on the database or the code.  Any person
- #    making a contribution to the database or code waives all rights to
- #    future claims in that contribution or in the TZ Database.
-
-6. Google double-conversion
-
-Copyright 2006-2011, the V8 project authors. All rights reserved.
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-    * Redistributions of source code must retain the above copyright
-      notice, this list of conditions and the following disclaimer.
-    * Redistributions in binary form must reproduce the above
-      copyright notice, this list of conditions and the following
-      disclaimer in the documentation and/or other materials provided
-      with the distribution.
-    * Neither the name of Google Inc. nor the names of its
-      contributors may be used to endorse or promote products derived
-      from this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-==============================================================================
-
-tree-sitter-json 0.24.8
-
-MIT License
-
-Copyright (c) Max Brunsfeld, Amaan Qureshi
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-tree-sitter-language 0.1.7
-
-The MIT License (MIT)
-
-Copyright (c) 2018 Max Brunsfeld
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ==============================================================================
 
@@ -5574,7 +4805,7 @@ THE SOFTWARE.
 
 ==============================================================================
 
-wayland-backend 0.3.17, wayland-client 0.31.15, wayland-cursor 0.31.14, wayland-protocols 0.31.2, wayland-protocols 0.32.13, wayland-sys 0.31.11
+wayland-backend 0.3.17, wayland-client 0.31.15, wayland-cursor 0.31.14, wayland-protocols 0.32.13, wayland-protocols-plasma 0.3.12, wayland-protocols-wlr 0.3.12, wayland-sys 0.31.11
 
 Copyright (c) 2015 Elinor Berger
 
@@ -5598,7 +4829,7 @@ THE SOFTWARE.
 
 ==============================================================================
 
-wayland-protocols 0.31.2, wayland-protocols 0.32.13
+wayland-protocols 0.32.13
 
 Copyright © 2008-2013 Kristian Høgsberg
 Copyright © 2010-2013 Intel Corporation
@@ -5636,7 +4867,7 @@ The above is the version of the MIT "Expat" License used by X.org:
 
 ==============================================================================
 
-wayland-protocols-plasma 0.2.0
+wayland-protocols-plasma 0.3.12
 
                   GNU LESSER GENERAL PUBLIC LICENSE
                        Version 2.1, February 1999
@@ -6214,7 +5445,7 @@ insights.
 
 ==============================================================================
 
-which 6.0.3
+which 8.0.7
 
 Copyright (c) 2015 fangyuanziti
 
@@ -6287,43 +5518,6 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-winsafe 0.0.19
-
-Copyright (c) 2019-present, Rodrigo Cesar de Freitas Dias
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-x11-clipboard 0.9.3
-
-MIT License
-Copyright (c) 2017 quininer@live.com
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-
 xcb 1.7.1
 
 Copyright (c) 2013 James Miller <james@aatch.net>
@@ -6355,37 +5549,11 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-xcursor 0.3.11
+xcursor 0.3.12
 
 MIT License
 
 Copyright (c) 2020 Samuele Esposito
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-
-xim-ctext 0.3.0, xim-parser 0.2.2
-
-MIT License
-
-Copyright (c) Riey
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -6463,6 +5631,34 @@ SOFTWARE.
 
 ==============================================================================
 
+xxhash-rust 0.8.21
+
+Boost Software License - Version 1.0 - August 17th, 2003
+
+Permission is hereby granted, free of charge, to any person or organization
+obtaining a copy of the software and accompanying documentation covered by
+this license (the "Software") to use, reproduce, display, distribute,
+execute, and transmit the Software, and to prepare derivative works of the
+Software, and to permit third-parties to whom the Software is furnished to
+do so, all subject to the following:
+
+The copyright notices in the Software and this entire statement, including
+the above license grant, this restriction and the following disclaimer,
+must be included in all copies of the Software, in whole or in part, and
+all derivative works of the Software, unless such copies or derivative
+works are solely in the form of machine-executable object code generated by
+a source language processor.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT
+SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
+FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+
 y4m 0.8.0
 
 The MIT License (MIT)
@@ -6519,7 +5715,7 @@ SOFTWARE.
 
 ==============================================================================
 
-zbus 5.19.0, zbus_names 4.3.4, zvariant 5.15.0
+zbus 5.19.0, zbus 6.6.0, zbus_names 4.3.4, zbus_utils 6.3.0, zbus_xml 5.2.1, zvariant 5.15.0
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 
@@ -6549,7 +5745,7 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-zcheapstr 1.1.0
+zcheapstr 1.4.0
 
 Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors
 
@@ -6579,7 +5775,7 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
-zed-scap 0.0.8-zed
+zed-scap 0.3.0
 
 MIT License
 
@@ -6606,7 +5802,7 @@ SOFTWARE.
 
 ==============================================================================
 
-zed-xim 0.4.0-zed
+zed-xim 0.3.0
 
 MIT License
 
@@ -6632,6 +5828,62 @@ SOFTWARE.
 
 ==============================================================================
 
+zed-xim-ctext 0.3.0, zed-xim-parser 0.3.0
+
+MIT License
+
+Copyright (c) Riey
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==============================================================================
+
+zgvariant 2.1.0
+
+Copyright (c) 2026 Zeeshan Ali Khan & zgvariant contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+
 zlib-rs 0.6.8
 
 (C) 2024 Trifecta Tech Foundation
@@ -6653,3 +5905,39 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
+
+==============================================================================
+
+zruntime 0.2.4
+
+Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+The broadcast channel (`src/broadcast.rs`), its tests (`src/tests/broadcast.rs`) and its
+benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
+(https://github.com/smol-rs/async-broadcast), under the license above and this notice:
+
+Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan

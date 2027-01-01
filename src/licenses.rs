@@ -42,7 +42,7 @@ mod tests {
             "Copyright (c) 2026 Chirag Vijay",
             "SIL OPEN FONT LICENSE",
             "Robin Ebers",
-            "gpui 0.2.2",
+            "gpui 0.3.0",
         ] {
             assert!(TEXT.contains(part), "{part}");
         }

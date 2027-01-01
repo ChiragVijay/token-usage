@@ -50,7 +50,7 @@ jobs:
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
-  # Rust 1.97.1 matches the pin in mise.toml, here and in both builds.
+  # Rust 1.100.1 matches the pin in mise.toml, here and in both builds.
   test:
     name: Test (${{ matrix.os }})
     needs: version
@@ -61,7 +61,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
       - name: Check formatting
@@ -92,7 +92,7 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: dtolnay/rust-toolchain@1.100.1
       - name: Set version
         run: test "$(python scripts/bump-version.py "$BUMP" | tr -d '\r')" = "$VERSION"
       - name: Build
@@ -120,7 +120,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: dtolnay/rust-toolchain@1.100.1
       - name: Test
         run: cargo test --locked
       - name: Set version
