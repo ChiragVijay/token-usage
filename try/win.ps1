@@ -12,6 +12,8 @@ public static class U {
  [DllImport("user32")] public static extern bool PostMessageW(IntPtr h,int m,IntPtr w,IntPtr l);
  [DllImport("user32")] static extern void keybd_event(byte k,byte s,int f,IntPtr e); public static void Key(byte k){keybd_event(k,0,0,IntPtr.Zero);keybd_event(k,0,2,IntPtr.Zero);}
  static string T(IntPtr h){var t=new StringBuilder(99);GetWindowTextW(h,t,99);return t.ToString();} static string C(IntPtr h){var t=new StringBuilder(99);GetClassNameW(h,t,99);return t.ToString();}
+ [DllImport("user32")] static extern bool SetCursorPos(int x,int y); [DllImport("user32")] static extern void mouse_event(int f,int x,int y,int d,IntPtr e);
+ public static void OpenButton(){R r;GetWindowRect(Quick,out r);SetCursorPos(r.r-68,r.b-36);System.Threading.Thread.Sleep(300);mouse_event(2,0,0,0,IntPtr.Zero);mouse_event(4,0,0,0,IntPtr.Zero);}
  public static IntPtr Main,Tray,Quick; public static bool MainShown,MainMin,Menu; public static int MainZ,QuickZ,OtherZ;
  public static string Look(int pid,string other){Main=Tray=Quick=IntPtr.Zero;MainShown=MainMin=Menu=false;MainZ=QuickZ=OtherZ=99;int z=0;EnumWindows((h,x)=>{int p;GetWindowThreadProcessId(h,out p);bool v=IsWindowVisible(h);if(v)z++;if(T(h).Contains(other)&&v&&OtherZ==99)OtherZ=z;if(p!=pid)return true;string c=C(h);
   if(c=="tray_icon_app")Tray=h; if(c=="#32768"&&v)Menu=true; if(c=="Zed::Window"){if(T(h).Length>0){Main=h;MainShown=v;MainMin=IsIconic(h);if(v)MainZ=z;}else if(v){Quick=h;QuickZ=z;}}return true;},IntPtr.Zero);
@@ -37,12 +39,13 @@ function Clicks($p,$who){
  Click; Look $p; Check "left click: quick view opens, full window stays hidden, no menu" ([U]::Quick -ne 0 -and -not [U]::MainShown -and -not [U]::Menu)
  Click; Look $p; Check "second click: quick view closes, full window stays hidden" ([U]::Quick -eq 0 -and -not [U]::MainShown)
  Tray 0x204; Tray 0x205; Start-Sleep 2; Look $p; Check "right click: menu, and no window" ([U]::Menu -and [U]::Quick -eq 0 -and -not [U]::MainShown); [U]::Key(0x1B); Start-Sleep 1; [U]::Key(0x1B); Start-Sleep 1
- [void][U]::PostMessageW([U]::Tray,0x111,[IntPtr]1001,[IntPtr]::Zero); Start-Sleep 2; Look $p; Check "menu, Quick view: only quick view" ([U]::Quick -ne 0 -and -not [U]::MainShown); Click
- [void][U]::PostMessageW([U]::Tray,0x111,[IntPtr]1000,[IntPtr]::Zero); Start-Sleep 2; Look $p; Check "menu, Open Token Usage: full window" ([U]::MainShown -and [U]::Quick -eq 0)
+ [void][U]::PostMessageW([U]::Tray,0x111,[IntPtr]1002,[IntPtr]::Zero); Start-Sleep 2; Look $p; Check "menu, Quick view: only quick view" ([U]::Quick -ne 0 -and -not [U]::MainShown); Click
+ [void][U]::PostMessageW([U]::Tray,0x111,[IntPtr]1001,[IntPtr]::Zero); Start-Sleep 2; Look $p; Check "menu, Open Token Usage: full window" ([U]::MainShown -and [U]::Quick -eq 0)
  [void][U]::ShowWindowAsync([U]::Main,6); Start-Sleep 1; Click; Look $p; Check "left click while minimized: stays minimized" ([U]::Quick -ne 0 -and [U]::MainMin); Click
- [void][U]::ShowWindowAsync([U]::Main,9); Start-Sleep 1; $n=Get-Process notepad | ? { $_.MainWindowHandle -ne 0 } | Select -First 1; (New-Object -ComObject WScript.Shell).AppActivate($n.Id) | Out-Null; Start-Sleep 1; Look $p; $behind=[U]::OtherZ -lt [U]::MainZ
- Click; Look $p; Check "left click with the full window behind another: it stays behind (was behind: $behind)" ([U]::Quick -ne 0 -and [U]::OtherZ -lt [U]::MainZ)
- (New-Object -ComObject WScript.Shell).AppActivate($n.Id) | Out-Null; Start-Sleep 1; Look $p; if([U]::Quick -ne 0){ Click }
+ [void][U]::ShowWindowAsync([U]::Main,9); Start-Sleep 1; $n=(Get-Process notepad | ? { $_.MainWindowHandle -ne 0 } | Select -First 1).MainWindowHandle
+ [void][U]::ShowWindowAsync($n,6); Start-Sleep 1; [void][U]::ShowWindowAsync($n,9); Start-Sleep 1; Look $p; $behind=[U]::OtherZ -lt [U]::MainZ; Say "        Notepad z$([U]::OtherZ)"
+ Click; Look $p; Say "        Notepad z$([U]::OtherZ)"; Check "left click with the full window behind Notepad: it stays behind" ($behind -and [U]::Quick -ne 0 -and [U]::OtherZ -lt [U]::MainZ); Click
+ Close $p; Click; [void][U]::Look($p.Id,"Notepad"); [U]::OpenButton(); Start-Sleep 2; Look $p; Check "Open window in quick view: full window, quick view gone" ([U]::MainShown -and [U]::Quick -eq 0)
  Close $p
 }
 Start-Process notepad; Start-Sleep 2

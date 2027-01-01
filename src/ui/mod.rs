@@ -16,7 +16,7 @@ mod usage;
 mod views;
 mod window;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use window::APP_NAME;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use window::claim_single_instance;

@@ -6,27 +6,6 @@ permissions:
   contents: read
 env: {GH_TOKEN: "${{ github.token }}"}
 jobs:
-  mac:
-    runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.97.1
-        with: {components: clippy}
-      - uses: actions/cache@v5
-        with: {path: "target\n~/.cargo/registry", key: "mac-${{ github.sha }}", restore-keys: mac-}
-      - run: cargo build --locked
-      - run: |
-          sw_vers; swiftc try/probe.swift -o probe
-          gh release download v0.4.2 -p 'token-usage-*.dmg' -D dl; hdiutil attach -nobrowse -mountpoint /tmp/dmg dl/*.dmg >/dev/null; cp -R "/tmp/dmg/Token Usage.app" old.app
-          bash try/mac.sh "$PWD/target/debug/token-usage" new
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: {name: mac-shots, path: shots}
-      - if: always()
-        run: cargo test --locked 2>&1 | grep -E "^test result|FAILED|panicked|error"
-      - if: always()
-        run: cargo clippy --locked --all-targets -- -D warnings -A clippy::redundant_closure -A dead_code
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 40

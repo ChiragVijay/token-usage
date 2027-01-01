@@ -164,7 +164,7 @@ On Windows, `window::follow_screens` handles screen changes before GPUI does. Ot
 
 ## Files the app writes
 
-Everything is in one data folder, which `config::data_dir` picks: `%LOCALAPPDATA%\token-usage` on Windows, `~/Library/Application Support/token-usage` on macOS, and usually `~/.local/share/token-usage` on Linux.
+Everything is in one data folder, which `config::data_dir` picks: `%LOCALAPPDATA%\token-usage` on Windows, `~/Library/Application Support/token-usage` on macOS, and usually `~/.local/share/token-usage` on Linux. The desktop app uses `token-usage-development` in the same place when it is [a build from `cargo run`](DEVELOPMENT.md#set-up-and-check).
 
 | File | Contents |
 | --- | --- |
