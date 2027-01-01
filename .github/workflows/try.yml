@@ -1,0 +1,28 @@
+name: Test exactly what goes to main
+on:
+  push:
+    branches: [try-faster-smaller]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix: {os: [windows-latest, macos-latest, macos-15]}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - if: runner.os == 'macOS'
+        run: |
+          target/release/package --skip-build
+          sh tests/macos-dmg.sh "dist/Token Usage.app" t.dmg; ls -l t.dmg target/release/token-usage
+          TOKEN_USAGE_DATA_DIR=$PWD/d target/release/token-usage & P=$!; sleep 8; kill -0 $P && echo "== opens"; kill $P
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          ls -l target/release/token-usage.exe; ! grep -aqi vcruntime140 target/release/token-usage.exe && echo "== no runtime needed"
+          D="$LOCALAPPDATA/Token Usage"; mkdir -p "$D"; cp target/release/token-usage.exe "$D/"; "$D/token-usage.exe" & sleep 8; tasklist | grep -i token-usage && echo "== opens"; taskkill //F //IM token-usage.exe
