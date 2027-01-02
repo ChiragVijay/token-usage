@@ -1,0 +1,20 @@
+name: Test keeping usage of deleted files
+on:
+  push:
+    branches: [try-keep-history]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix: {os: [windows-latest, macos-15], part: [library, desktop]}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - if: matrix.part == 'library'
+        run: cargo test --locked --no-default-features
+      - if: matrix.part == 'desktop'
+        run: cargo test --locked
