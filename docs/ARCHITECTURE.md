@@ -117,7 +117,8 @@ Cursor has not documented or approved its account services for other apps.
 
 - **The tools' own files are never changed.** Databases are opened read-only, through `local::database` or the same SQLite setting.
 - **Unchanged files are not read again.** Parsed records are cached by path, size and modification time. For a database, its `-wal` file counts too, since new rows land there first. Cursor CSVs, the Codex usage inside OpenCode, and files with lines that could not be read are read each time.
-- **Results of deleted files are dropped.** This happens at the end of a refresh, for files that are gone while their tool's folder is still there (`local::deleted`). Results from a drive that is not connected, or from a tool that is switched off, stay.
+- **Usage of deleted files is kept.** Claude Code deletes its sessions after 30 days by default. Codex, Claude Code and Antigravity write a file for each session, so `scan::deleted_files` adds the saved records of files that are gone. They go through the same checks for copies as the others, so a moved file counts once. They are dropped a year after the file's last record, or hidden when their folder is removed in Settings.
+- **OpenCode is the exception.** It keeps everything in one database. When that is deleted, its saved records go too, unless its folder is only out of reach (`local::deleted`).
 - **The same usage counts once.** Tools copy lines when a session is resumed or forked. Record IDs are built so that copies get the same ID, and the fullest copy wins. Forked Codex sessions have new IDs, so `remove_copied_usage` drops the lines that repeat the parent.
 - **A bad file does not erase its usage.** The records it gave last time are kept, and a notice says that something could not be read.
 
@@ -178,7 +179,7 @@ Everything is in one data folder, which `config::data_dir` picks: `%LOCALAPPDATA
 | `icon.png` | Windows only: the icon on notifications |
 | `instance.lock`, `instance.sock` | Linux only: keep a second copy from opening |
 
-`usage.db` is mostly a cache. If it is damaged, `Store` replaces it, and the next refresh fills it again from the tools.
+`usage.db` is mostly a cache, but it is the only place with the usage of files that a tool has deleted. If it is damaged, `Store` starts a new one, and the next refresh fills it again from the files that are left. The damaged one stays beside it as `usage.db.damaged`.
 
 The app and the `usage` command share this folder. The command never changes the settings, but a refresh it runs does update `usage.db`.
 
@@ -187,7 +188,7 @@ Outside the folder are the [Windows install](DEVELOPMENT.md#windows-install) wit
 ## Before you change something
 
 - **The order of `Provider` is part of the settings file.** `settings.json` stores the tools' switches and folders as lists in that order. Add a new tool at the end, and never reorder them.
-- **A changed parser needs a new database version.** Cached records are reused while a file stays the same. Raise `user_version` in `src/store.rs`, or old results remain. If record IDs changed too, look at `forget_renamed_records` there.
+- **A changed parser needs a new database version.** Cached records are reused while a file stays the same. Raise `user_version` in `src/store.rs`, or old results remain. Set `size` to -1 in `files` there, and do not drop the table: it holds the usage of deleted files. If record IDs changed too, look at `forget_renamed_records` there.
 - **Error wording has an effect.** `outlook::gap` in `src/ui/outlook.rs` reads words such as "command-line tool" and "could not" in a tool's `detail` to choose between "install it", "try again" and "sign in". Settings also recognizes some lines by their exact text, in `reported_error` in `src/connections.rs`.
 - **Display privacy is applied where a value is drawn.** Use `Dashboard::money`, `number` and `count` for new figures, so they are hidden with the rest.
 - **System-specific code is not compiled everywhere.** Much of the install, update, tray and notification code is behind `cfg`. A build on one system says nothing about the others.

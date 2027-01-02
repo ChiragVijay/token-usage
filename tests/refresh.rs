@@ -196,71 +196,191 @@ fn saved(home: &Path) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn saved_results_go_with_their_history_file() {
-    let home = TempDir::new().unwrap();
-    sessions(home.path());
-    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1300);
-    assert_eq!(saved(home.path()), ["one", "two", "three", "four"]);
-    let projects = home.path().join("claude/projects");
-    fs::remove_file(projects.join("atlas/one.jsonl")).unwrap();
-    fs::remove_dir_all(projects.join("borealis")).unwrap();
-    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1100);
-    assert_eq!(saved(home.path()), ["two", "four"]);
-    // All of a tool's history at once.
-    fs::remove_dir_all(&projects).unwrap();
-    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1000);
-    assert_eq!(saved(home.path()), ["four"]);
+fn claude(id: &str, input: u64, at: chrono::DateTime<Utc>) -> String {
+    let line = json!({"type":"assistant","sessionId":id,"requestId":id,"timestamp":at.to_rfc3339(),
+        "message":{"id":id,"model":"claude","usage":{"input_tokens":input,"output_tokens":20}}});
+    format!("{line}\n")
+}
+fn configure(home: &Path, config: &Config) {
+    write(
+        &home.join("data/settings.json"),
+        &serde_json::to_string(config).unwrap(),
+    );
 }
 
 #[test]
-fn saved_results_stay_while_their_folder_is_out_of_reach() {
+fn usage_stays_when_its_history_file_is_deleted() {
+    let home = TempDir::new().unwrap();
+    sessions(home.path());
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1300);
+    let projects = home.path().join("claude/projects");
+    fs::remove_file(projects.join("atlas/one.jsonl")).unwrap();
+    fs::remove_dir_all(projects.join("borealis")).unwrap();
+    for _ in 0..2 {
+        let report = refresh(home.path(), false);
+        assert_eq!(report["tokens"]["input"], 1300);
+        assert_eq!(report["notices"], json!([]));
+    }
+    // New usage adds to it.
+    write(
+        &projects.join("atlas/five.jsonl"),
+        &claude("five", 7, Utc::now()),
+    );
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1307);
+    // All of a tool's history at once, and then its whole folder.
+    fs::remove_dir_all(&projects).unwrap();
+    fs::remove_file(home.path().join("codex/sessions/four.jsonl")).unwrap();
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1307);
+    fs::remove_dir_all(home.path().join("claude")).unwrap();
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1307);
+}
+
+#[test]
+fn a_moved_or_copied_file_counts_once_after_the_first_is_deleted() {
     let home = TempDir::new().unwrap();
     sessions(home.path());
     refresh(home.path(), false);
-    let all = ["one", "two", "three", "four"];
+    let projects = home.path().join("claude/projects");
+    fs::rename(projects.join("atlas"), projects.join("renamed")).unwrap();
+    fs::create_dir_all(home.path().join("codex/archived_sessions")).unwrap();
+    fs::rename(
+        home.path().join("codex/sessions/four.jsonl"),
+        home.path().join("codex/archived_sessions/four.jsonl"),
+    )
+    .unwrap();
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1300);
+    // A session that was resumed in a new file, with the old lines copied.
+    let old = fs::read_to_string(projects.join("renamed/one.jsonl")).unwrap();
+    fs::remove_file(projects.join("renamed/one.jsonl")).unwrap();
+    write(
+        &projects.join("renamed/resumed.jsonl"),
+        &(old + &claude("next", 5, Utc::now())),
+    );
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1305);
+}
+
+#[test]
+fn a_fork_does_not_count_its_deleted_parent_again() {
+    let home = TempDir::new().unwrap();
+    let start = Utc::now() - Duration::hours(2);
+    let at = |minutes| (start + Duration::minutes(minutes)).to_rfc3339();
+    let count = |time: String, total: u64| {
+        json!({"timestamp":time,"type":"event_msg","payload":{"type":"token_count","info":{
+            "total_token_usage":{"input_tokens":total,"output_tokens":0,"total_tokens":total}}}})
+    };
+    let text = |lines: &[Value]| {
+        lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
+    };
+    let parent = home.path().join("codex/sessions/parent.jsonl");
+    write(
+        &parent,
+        &text(&[
+            json!({"timestamp":at(0),"type":"session_meta","payload":{"id":"parent","cwd":"/work/atlas"}}),
+            count(at(1), 100),
+            count(at(2), 300),
+        ]),
+    );
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 300);
+    fs::remove_file(&parent).unwrap();
+    write(
+        &home.path().join("codex/sessions/child.jsonl"),
+        &text(&[
+            json!({"timestamp":at(30),"type":"session_meta","payload":{"id":"child","forked_from_id":"parent","cwd":"/work/atlas"}}),
+            count(at(30), 100),
+            count(at(30), 300),
+            count(at(31), 350),
+        ]),
+    );
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 350);
+}
+
+#[test]
+fn a_file_with_an_unreadable_line_leaves_its_usage_behind() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join("claude/projects/atlas/cut.jsonl");
+    write(
+        &path,
+        &format!("{}{{\"cut\":", claude("cut", 100, Utc::now())),
+    );
+    let report = refresh(home.path(), false);
+    assert_eq!(report["tokens"]["input"], 100);
+    assert_eq!(report["notices"].as_array().unwrap().len(), 1);
+    fs::remove_file(&path).unwrap();
+    for _ in 0..2 {
+        let report = refresh(home.path(), false);
+        assert_eq!(report["tokens"]["input"], 100);
+        assert_eq!(report["notices"], json!([]));
+    }
+}
+
+#[test]
+fn saved_usage_follows_the_settings() {
+    let home = TempDir::new().unwrap();
+    sessions(home.path());
+    let extra = home.path().join("extra");
+    write(
+        &extra.join("projects/work/six.jsonl"),
+        &claude("six", 40, Utc::now()),
+    );
+    let mut config = Config::default();
+    config.custom_homes[Provider::Claude.index()] = vec![extra.clone()];
+    configure(home.path(), &config);
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1340);
+    fs::remove_file(extra.join("projects/work/six.jsonl")).unwrap();
+    fs::remove_file(home.path().join("claude/projects/atlas/one.jsonl")).unwrap();
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1340);
+    // A folder that is removed takes its usage along, and so does a tool that is off.
+    configure(home.path(), &Config::default());
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1300);
+    config.enabled[Provider::Claude.index()] = false;
+    configure(home.path(), &config);
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1000);
+    // Neither is lost for good.
+    config.enabled[Provider::Claude.index()] = true;
+    configure(home.path(), &config);
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1340);
+}
+
+#[test]
+fn usage_stays_while_its_folder_is_out_of_reach() {
+    let home = TempDir::new().unwrap();
+    sessions(home.path());
+    refresh(home.path(), false);
     // The whole folder is away, as on a drive that is not connected.
     let (claude, away) = (home.path().join("claude"), home.path().join("away"));
     fs::rename(&claude, &away).unwrap();
-    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1000);
-    assert_eq!(saved(home.path()), all);
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1300);
     // Only the history is on that drive, behind a link.
     #[cfg(unix)]
     {
         fs::create_dir(&claude).unwrap();
         std::os::unix::fs::symlink(home.path().join("drive"), claude.join("projects")).unwrap();
-        refresh(home.path(), false);
-        assert_eq!(saved(home.path()), all);
+        assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1300);
         fs::remove_dir_all(&claude).unwrap();
     }
     fs::rename(&away, &claude).unwrap();
     assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1300);
-    // A tool that is switched off is not looked at.
-    let mut config = Config::default();
-    config.enabled[Provider::Claude.index()] = false;
-    write(
-        &home.path().join("data/settings.json"),
-        &serde_json::to_string(&config).unwrap(),
-    );
-    fs::remove_file(claude.join("projects/atlas/one.jsonl")).unwrap();
-    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1000);
-    assert_eq!(saved(home.path()), all);
 }
 
 #[test]
-fn the_database_shrinks_when_much_of_it_is_unused() {
+fn usage_of_deleted_files_goes_after_a_year_and_gives_its_space_back() {
     let home = TempDir::new().unwrap();
     sessions(home.path());
-    let large = home.path().join("claude/projects/atlas/large.jsonl");
+    let projects = home.path().join("claude/projects");
+    let large = projects.join("atlas/large.jsonl");
+    let old = Utc::now() - Duration::days(400);
     let lines = (0..10_000)
-        .map(|index| {
-            let line = json!({"type":"assistant","sessionId":"large","requestId":format!("r{index}"),
-                "timestamp":Utc::now().to_rfc3339(),
-                "message":{"id":format!("m{index}"),"model":"claude","usage":{"input_tokens":1,"output_tokens":1}}});
-            format!("{line}\n")
-        })
+        .map(|index| claude(&format!("m{index}"), 1, old))
         .collect::<String>();
     write(&large, &lines);
+    let recent = projects.join("atlas/recent.jsonl");
+    write(
+        &recent,
+        &claude("recent", 1, Utc::now() - Duration::days(300)),
+    );
     refresh(home.path(), false);
     let size = || {
         fs::metadata(home.path().join("data/usage.db"))
@@ -269,7 +389,25 @@ fn the_database_shrinks_when_much_of_it_is_unused() {
     };
     let before = size();
     assert!(before > 4_000_000, "{before}");
+    // Old usage stays as long as its file does.
+    refresh(home.path(), false);
+    assert!(saved(home.path()).contains(&"large".to_owned()));
     fs::remove_file(&large).unwrap();
+    fs::remove_file(&recent).unwrap();
     assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1300);
+    assert_eq!(
+        saved(home.path()),
+        ["one", "recent", "two", "three", "four"]
+    );
     assert!(size() < 100_000, "{}", size());
+}
+
+#[test]
+fn a_damaged_database_is_set_aside() {
+    let home = TempDir::new().unwrap();
+    sessions(home.path());
+    write(&home.path().join("data/usage.db"), "not a database");
+    assert_eq!(refresh(home.path(), false)["tokens"]["input"], 1300);
+    let aside = fs::read_to_string(home.path().join("data/usage.db.damaged")).unwrap();
+    assert_eq!(aside, "not a database");
 }

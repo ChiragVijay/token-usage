@@ -44,6 +44,21 @@ pub fn fingerprint(path: &Path) -> Result<(u64, u64)> {
         u64::from_le_bytes(digest.finalize()[..8].try_into().unwrap()),
     ))
 }
+/// The folders as they stand in saved paths, which have links resolved. For a folder
+/// that is gone, that is done for the part of its path that is still there.
+pub fn resolved(homes: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    homes
+        .iter()
+        .map(|home| {
+            home.ancestors()
+                .find_map(|place| {
+                    let found = place.canonicalize().ok()?;
+                    Some(found.join(home.strip_prefix(place).ok()?))
+                })
+                .unwrap_or_else(|| home.clone())
+        })
+        .collect()
+}
 /// Whether a history file was deleted from one of these folders, and is not just
 /// out of reach. Its folder must still be there, with nothing but missing names on
 /// the way to the file: a link may lead to a drive that is not connected.

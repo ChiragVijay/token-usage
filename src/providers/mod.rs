@@ -186,7 +186,9 @@ pub fn collect_with(
             continue;
         }
         let directories = homes(provider, config);
-        scanned.extend(directories.iter().cloned());
+        if !scan::keeps_deleted(provider) {
+            scanned.extend(directories.iter().cloned());
+        }
         let check_account = config.online
             && (snapshot.providers[provider.index()].detected
                 || snapshot.providers[provider.index()].connected

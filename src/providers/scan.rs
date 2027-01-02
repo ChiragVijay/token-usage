@@ -105,6 +105,40 @@ fn complete(records: Vec<UsageRecord>) -> history::Parsed {
     }
 }
 
+/// How long the usage of a deleted file is kept after its last record. It is more
+/// than any period shows, and keeps the database from growing forever.
+const KEPT_DAYS: i64 = 366;
+
+/// Tools that write a file for each session. Claude Code deletes them after a month.
+/// OpenCode has one database for everything, and a new one takes the old one's path.
+pub(super) fn keeps_deleted(provider: Provider) -> bool {
+    matches!(
+        provider,
+        Provider::Codex | Provider::Claude | Provider::Antigravity
+    )
+}
+
+/// The usage read earlier from files that this scan did not find. Record IDs tell
+/// a file that was only moved or copied, so its usage does not count again.
+fn deleted_files(
+    provider: Provider,
+    directories: &[PathBuf],
+    found: &BTreeSet<String>,
+    store: &Mutex<Store>,
+) -> Result<Vec<(PathBuf, history::Parsed)>> {
+    let homes = local::resolved(directories);
+    store
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .kept(
+            provider,
+            chrono::Utc::now() - chrono::Duration::days(KEPT_DAYS),
+            |path| {
+                !found.contains(path) && homes.iter().any(|home| Path::new(path).starts_with(home))
+            },
+        )
+}
+
 /// Cache only complete parses of sources that stayed unchanged throughout the read.
 /// The lock covers storage access, never parsing an agent-owned source. A cache
 /// that cannot be used costs time, never the usage itself.
@@ -128,8 +162,12 @@ fn read_cached(
         });
     }
     let parsed = parse()?;
-    if parsed.skipped == 0 && local::fingerprint(path).is_ok_and(|after| after == (size, modified))
-    {
+    if parsed.skipped > 0 {
+        let _ = store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .cache_incomplete(path, &parsed.records, parsed.fork.as_ref());
+    } else if local::fingerprint(path).is_ok_and(|after| after == (size, modified)) {
         let _ = store
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -231,6 +269,10 @@ pub(super) fn scan_local(
             };
             match paths {
                 Ok(paths) => {
+                    let found = paths
+                        .iter()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .collect();
                     for path in paths {
                         scan.sources += 1;
                         let result = read_cached(&path, store, || {
@@ -247,6 +289,17 @@ pub(super) fn scan_local(
                             }
                         });
                         scan.accept(&path, result, previous);
+                    }
+                    if keeps_deleted(provider) {
+                        match deleted_files(provider, directories, &found, store) {
+                            Ok(files) => {
+                                for (path, parsed) in files {
+                                    scan.sources += 1;
+                                    scan.accept(&path, Ok(parsed), previous);
+                                }
+                            }
+                            Err(_) => scan.discovery_failed(previous),
+                        }
                     }
                 }
                 Err(_) => scan.discovery_failed(previous),
@@ -305,6 +358,17 @@ pub(super) fn scan_local(
                         files.push((entry.into_path(), result));
                     }
                 }
+            }
+            let found = files
+                .iter()
+                .map(|(path, _)| path.to_string_lossy().into_owned())
+                .collect();
+            match deleted_files(provider, directories, &found, store) {
+                Ok(deleted) => {
+                    scan.sources += deleted.len();
+                    files.extend(deleted.into_iter().map(|(path, parsed)| (path, Ok(parsed))));
+                }
+                Err(_) => scan.discovery_failed(previous),
             }
             remove_copied_usage(&mut files);
             for (path, result) in files {

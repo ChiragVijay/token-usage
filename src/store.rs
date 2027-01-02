@@ -1,11 +1,12 @@
 use crate::{
     config::private_data_dir,
     model::{Provider, Snapshot, UsageRecord},
-    providers::history::Fork,
+    providers::history::{Fork, Parsed},
 };
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// ChatGPT and Claude records changed IDs. A file that cannot be read in full
 /// keeps its older usage, which would then count beside the new records.
@@ -44,13 +45,20 @@ impl Store {
                 })
         };
         match Self::connect(path) {
-            // It only holds what the next refresh reads again, so a damaged file
-            // is replaced instead of failing every refresh from then on.
+            // The next refresh reads the tools' files again, so a damaged file is
+            // replaced instead of failing every refresh from then on. It is set
+            // aside, as nothing else holds the usage of files that were deleted.
             Err(error) if damaged(&error) => {
+                let path = path.to_string_lossy();
                 for suffix in ["", "-wal", "-shm"] {
-                    let _ = std::fs::remove_file(format!("{}{suffix}", path.to_string_lossy()));
+                    let file = format!("{path}{suffix}");
+                    let aside = format!("{path}.damaged{suffix}");
+                    let _ = std::fs::remove_file(&aside);
+                    if std::fs::rename(&file, &aside).is_err() {
+                        let _ = std::fs::remove_file(&file);
+                    }
                 }
-                Self::connect(path)
+                Self::connect(Path::new(path.as_ref()))
             }
             result => result,
         }
@@ -61,6 +69,8 @@ impl Store {
             CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id=1), json TEXT NOT NULL);
             ")?;
         // Re-read normalized history when parser semantics change, preserving the account snapshot.
+        // These versions never kept usage of deleted files. A later step must not drop it: set
+        // `size` to -1 instead, which reads every file that is still there again.
         let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version < 5 {
             let transaction = connection.unchecked_transaction()?;
@@ -125,6 +135,68 @@ impl Store {
     ) -> Result<()> {
         self.0.execute("INSERT INTO files VALUES(?1,?2,?3,?4,?5) ON CONFLICT(path) DO UPDATE SET size=excluded.size,modified=excluded.modified,records=excluded.records,fork=excluded.fork", params![path.to_string_lossy(), size as i64, modified as i64, serde_json::to_string(records)?, fork.map(serde_json::to_string).transpose()?])?;
         Ok(())
+    }
+    /// Saves what could be read of a file with unreadable lines, in case the file is
+    /// deleted. Its size never matches, so the file is still read each time. A
+    /// fuller reading from before is not replaced.
+    pub fn cache_incomplete(
+        &self,
+        path: &Path,
+        records: &[UsageRecord],
+        fork: Option<&Fork>,
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO files VALUES(?1,-1,0,?2,?3) ON CONFLICT(path) DO UPDATE
+                SET size=excluded.size,modified=excluded.modified,records=excluded.records,fork=excluded.fork
+                WHERE excluded.records<>files.records
+                    AND json_array_length(excluded.records)>=json_array_length(files.records)",
+            params![
+                path.to_string_lossy(),
+                serde_json::to_string(records)?,
+                fork.map(serde_json::to_string).transpose()?
+            ],
+        )?;
+        Ok(())
+    }
+    /// The saved records of a tool's files that `missing` picks by their path. Files
+    /// with nothing newer than `since` are dropped for good, so this cannot grow forever.
+    pub fn kept(
+        &self,
+        provider: Provider,
+        since: DateTime<Utc>,
+        missing: impl Fn(&str) -> bool,
+    ) -> Result<Vec<(PathBuf, Parsed)>> {
+        let paths = self
+            .0
+            .prepare("SELECT path FROM files")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut kept = vec![];
+        let mut query = self
+            .0
+            .prepare("SELECT records,fork FROM files WHERE path=?1")?;
+        for path in paths.into_iter().filter(|path| missing(path)) {
+            let (records, fork): (String, Option<String>) =
+                query.query_row([&path], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            // One unreadable row must not hide the other files.
+            let Ok(records) = serde_json::from_str::<Vec<UsageRecord>>(&records) else {
+                continue;
+            };
+            if records.iter().any(|record| record.provider != provider) {
+                continue;
+            }
+            if records.iter().all(|record| record.timestamp < since) {
+                self.0.execute("DELETE FROM files WHERE path=?1", [&path])?;
+                continue;
+            }
+            let parsed = Parsed {
+                records,
+                skipped: 0,
+                fork: fork.and_then(|fork| serde_json::from_str(&fork).ok()),
+            };
+            kept.push((PathBuf::from(path), parsed));
+        }
+        Ok(kept)
     }
     /// Drops the saved records of history files that `gone` says were deleted.
     pub fn forget(&self, gone: impl Fn(&Path) -> bool) -> Result<()> {
